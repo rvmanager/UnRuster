@@ -424,6 +424,11 @@ pub struct Finding {
     pub line: usize,
     /// Human-readable identity, for the diff listing.
     pub label: String,
+    /// Whether this row held the exit code open in the run that recorded it:
+    /// a gating section's row, or any row under `--strict`. Always false for
+    /// a baseline (its battery runs with no gates) and for a baseline file,
+    /// which never stored it — only the *current* side of a diff asks.
+    pub gating: bool,
 }
 
 impl Out {
@@ -567,6 +572,7 @@ impl Out {
             file,
             line,
             label,
+            gating: self.gates(cells),
         }
     }
 

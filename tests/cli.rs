@@ -5716,6 +5716,10 @@ fn a_touched_old_finding_points_at_fail_on_new() {
     let text = String::from_utf8_lossy(&out.stdout);
     assert_eq!(out.status.code(), Some(0), "no new finding, no failure:\n{text}");
     assert!(!text.contains("compares findings against"), "no hint once it is in use:\n{text}");
+    assert!(
+        text.contains("(baseline: 0 gone, 0 new"),
+        "the baseline is scoped like the run — nothing outside the diff reads as gone:\n{text}"
+    );
 }
 
 /// Every re-run command is printed, the reason for it once: the sentence under
@@ -5822,9 +5826,27 @@ fn a_baseline_file_round_trips_and_gates_on_regressions() {
     ur().args(["--root", s, "audit", "--baseline", b, "--fail-on-new"])
         .assert()
         .success();
+    // A new *advisory* row (a narrowing cast) is listed but does not fail it,
+    // exactly as the plain audit would not; `--strict` counts it.
     std::fs::write(
         src.join("lib.rs"),
-        format!("{BODY}pub fn e(v: u64) -> u32 {{ v as u32 }}\n"),
+        format!("{BODY}pub fn e(v: u64) -> u32 {{ v as u32 }}\nfn main() {{ println!(\"{{}}\", e(1)); }}\n"),
+    )
+    .unwrap();
+    let out = ur()
+        .args(["--root", s, "--all-stdout", "audit", "--baseline", b, "--fail-on-new"])
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(0), "a new advisory row must not fail it:\n{text}");
+    assert!(text.contains("new advisory row(s)"), "and it says what it did not count:\n{text}");
+    ur().args(["--root", s, "audit", "--baseline", b, "--fail-on-new", "--strict"])
+        .assert()
+        .failure();
+    // A new *gating* row (a private fn nothing calls) fails it.
+    std::fs::write(
+        src.join("lib.rs"),
+        format!("{BODY}fn never_called() -> u8 {{ 1 }}\n"),
     )
     .unwrap();
     ur().args(["--root", s, "audit", "--baseline", b, "--fail-on-new"])

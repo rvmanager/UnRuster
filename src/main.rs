@@ -790,6 +790,13 @@ struct AuditArgs {
     /// With `--since` / `--baseline`: exit 1 only when findings appeared that
     /// were not there before. The gate an agent actually wants — "did I make
     /// it worse" rather than "is it perfect".
+    ///
+    /// Counts the new rows that *gate*, as the plain audit does: a new
+    /// advisory row is listed in the comparison but does not fail the run,
+    /// and `--strict` counts those too. Counting every new row made this the
+    /// strictest gate in the tool while being sold as the most lenient — one
+    /// new `stringly` comparison failed a pre-commit hook that a plain
+    /// `audit` would have passed.
     #[arg(long)]
     fail_on_new: bool,
 
@@ -2431,12 +2438,25 @@ fn dispatch(
             }) else {
                 return Ok(gating);
             };
+            // The current side is scoped to the changed files, so the baseline
+            // has to be too: unscoped, every finding outside the diff read as
+            // `gone` — "372 gone, 0 new" on an edit that fixed nothing.
+            let base: Vec<emit::Finding> = base.into_iter().filter(|f| ctx.in_scope(&f.file)).collect();
             let d = baseline::diff(&base, &current);
             audit::print_diff(ctx, &label, &d);
             // `--fail-on-new` asks "did I make it worse", which is the gate an
             // agent wants mid-change; the default keeps asking "is it clean".
             if a.fail_on_new {
-                return Ok(d.new.len());
+                let gating_new = d.new.iter().filter(|f| f.gating).count();
+                let advisory_new = d.new.len() - gating_new;
+                if advisory_new > 0 {
+                    ctx.out.note(&format!(
+                        "note: --fail-on-new: {} new row(s) gate, {} new advisory row(s) are \
+                         listed above and not counted (`--strict` counts them)",
+                        gating_new, advisory_new
+                    ));
+                }
+                return Ok(gating_new);
             }
             Ok(gating)
         }

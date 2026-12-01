@@ -133,8 +133,9 @@ changed line falls inside gates even when it is years old. One string
 rewritten inside an old `validation-drift` row held two sessions' gates
 open, and both waived a finding they had not created. `--fail-on-new`
 compares *findings* — by fingerprint, against the same ref — and is the
-gate that asks only "did I make it worse". Every new row counts, advisory
-ones included: a new advisory you accept is waived like any other finding.
+gate that asks only "did I make it worse". It counts the new rows that
+gate, as the plain audit does; new advisory rows are listed in the
+comparison and do not fail the run (`--strict` counts them too).
 
 In a gate script (`check.sh`, `release.sh`, a pre-commit hook), write the
 gate once and let it carry its own verdict:

@@ -207,6 +207,7 @@ pub fn read(path: &Path) -> Result<Vec<Finding>> {
             file: c[2].to_string(),
             line: c[3].parse().unwrap_or(0),
             label: c[4].to_string(),
+            gating: false,
         });
     }
     Ok(out)
@@ -360,6 +361,7 @@ mod tests {
             file: file.into(),
             line,
             label: label.into(),
+            gating: false,
         }
     }
 
