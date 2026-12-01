@@ -311,6 +311,11 @@ pub struct Waiver {
     /// Which checks those hits came from — the evidence `--upgrade` uses to
     /// qualify a legacy waiver.
     hit_checks: RefCell<BTreeSet<String>>,
+    /// Keys of findings of this waiver's *own check*, on the lines it covers,
+    /// that its key did not match. Non-empty on a zero-hit waiver means the
+    /// key is misspelled or was renamed — not that the finding is gone. See
+    /// [`Waiver::is_mis_keyed`].
+    near_keys: RefCell<BTreeSet<String>>,
 }
 
 impl Waiver {
@@ -334,6 +339,28 @@ impl Waiver {
 
     pub fn hit_checks(&self) -> Vec<String> {
         self.hit_checks.borrow().iter().cloned().collect()
+    }
+
+    /// The keys a finding of this waiver's check carried on its lines, where
+    /// the waiver's own key matched none of them.
+    pub fn near_keys(&self) -> Vec<String> {
+        self.near_keys.borrow().iter().cloned().collect()
+    }
+
+    /// Suppresses nothing, and nothing of its check is on its lines: the
+    /// finding is gone and the comment now lies. The one case `--remove` is
+    /// for.
+    pub fn is_dead(&self) -> bool {
+        self.hits() == 0 && self.below_audit() == 0 && self.near_keys.borrow().is_empty()
+    }
+
+    /// Suppresses nothing, but a finding of its own check *is* on its lines,
+    /// under another key. `ok(error-swallows/let-underscore)` over a row keyed
+    /// `let-_` was reported as "the finding is gone" and stripped by
+    /// `--orphaned --remove`, which threw away a verified judgment whose only
+    /// fault was its spelling. The fix is the key, never the deletion.
+    pub fn is_mis_keyed(&self) -> bool {
+        self.hits() == 0 && self.below_audit() == 0 && !self.near_keys.borrow().is_empty()
     }
 
     /// Legacy = written before the grammar carried a check name. Honoured
@@ -478,6 +505,9 @@ impl Suppressions {
                 continue;
             }
             if !key_matches(w.key.as_deref(), site.key) {
+                if let Some(k) = site.key {
+                    w.near_keys.borrow_mut().insert(k.to_string());
+                }
                 continue;
             }
             if self.mode.get() == MODE_GATING {
@@ -1212,6 +1242,7 @@ fn scan_source(out: &mut Suppressions, display: &str, src: &str, spans: &FileSpa
             hits: Cell::new(0),
             below_audit: Cell::new(0),
             hit_checks: RefCell::new(BTreeSet::new()),
+            near_keys: RefCell::new(BTreeSet::new()),
         });
         i = end + 1;
     }

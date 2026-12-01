@@ -367,11 +367,9 @@ fn list(ctx: &AnalysisCtx, chosen: &[&Waiver], opts: &WaiverOpts) {
     }
 
     let orphaned = all.iter().filter(|w| w.hits() == 0).count();
-    let dead = all
-        .iter()
-        .filter(|w| w.hits() == 0 && w.below_audit() == 0)
-        .count();
-    let sub_threshold = orphaned - dead;
+    let dead = all.iter().filter(|w| w.is_dead()).count();
+    let mis_keyed: Vec<&Waiver> = all.iter().filter(|w| w.is_mis_keyed()).collect();
+    let sub_threshold = orphaned - dead - mis_keyed.len();
     let legacy = ctx.suppressions.legacy_count();
     let undated = all.iter().filter(|w| w.date.is_none()).count();
     let item_scoped = all.iter().filter(|w| w.scope == Scope::Item).count();
@@ -383,7 +381,7 @@ fn list(ctx: &AnalysisCtx, chosen: &[&Waiver], opts: &WaiverOpts) {
     let breakdown: Vec<String> = by_check.iter().map(|(k, n)| format!("{}={}", k, n)).collect();
     ctx.out.summary(&format!(
         "({} of {} waiver(s) shown; {}; {} item-scoped; {} orphaned — earning nothing in \
-         `audit` ({} suppress nothing at all, {} only below audit thresholds); {} legacy; \
+         `audit` ({} suppress nothing at all, {} only below audit thresholds{}); {} legacy; \
          {} undated; widest suppresses {} finding(s))",
         chosen.len(),
         all.len(),
@@ -392,6 +390,11 @@ fn list(ctx: &AnalysisCtx, chosen: &[&Waiver], opts: &WaiverOpts) {
         orphaned,
         dead,
         sub_threshold,
+        if mis_keyed.is_empty() {
+            String::new()
+        } else {
+            format!(", {} mis-keyed", mis_keyed.len())
+        },
         legacy,
         undated,
         widest,
@@ -408,6 +411,19 @@ fn list(ctx: &AnalysisCtx, chosen: &[&Waiver], opts: &WaiverOpts) {
              comment now lies. `waivers --orphaned --remove` previews the cleanup; add \
              --write to apply)",
             dead
+        ));
+    }
+    for w in &mis_keyed {
+        ctx.out.note(&format!(
+            "(note: {}:{} — `ok({}/{})` matches nothing, but `{}` reports {} on the lines \
+             it covers: the key is misspelled or was renamed. Fix the key; `--remove` \
+             leaves it alone)",
+            w.file,
+            w.comment_line,
+            w.check.as_deref().unwrap_or(""),
+            w.key.as_deref().unwrap_or(""),
+            w.check.as_deref().unwrap_or(""),
+            w.near_keys().iter().map(|k| format!("`{k}`")).collect::<Vec<_>>().join(", "),
         ));
     }
     if sub_threshold > 0 && opts.orphaned && !opts.include_below_audit {
@@ -483,6 +499,17 @@ fn mutate(
         // A safety rail nobody can lower is a rail that gets stepped around,
         // and stepping around it means hand-editing source the tool could have
         // edited correctly.
+        if what == Mutation::Remove && w.is_mis_keyed() {
+            skipped.push(format!(
+                "{}:{} — its key matches nothing, but `{}` reports {} on its lines: fix \
+                 the key rather than delete the judgment",
+                w.file,
+                w.comment_line,
+                w.check.as_deref().unwrap_or(""),
+                w.near_keys().iter().map(|k| format!("`{k}`")).collect::<Vec<_>>().join(", "),
+            ));
+            continue;
+        }
         if what == Mutation::Remove
             && !opts.include_below_audit
             && w.hits() == 0
@@ -637,7 +664,9 @@ fn mutate(
                 "; {} left alone{}",
                 skipped.len(),
                 match what {
-                    Mutation::Remove => " as still suppressing",
+                    // A mis-keyed waiver suppresses nothing, but its finding
+                    // is still there — "still standing" covers both reasons.
+                    Mutation::Remove => " as still standing",
                     Mutation::Upgrade => " as ambiguous",
                 }
             )

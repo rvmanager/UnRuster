@@ -5686,6 +5686,85 @@ pub fn many(a: u8, b: u8, c: u8, d: u8, e: u8, f: u8, g: u8, h: u8) -> u8 { a ^ 
     assert!(line.contains("0 gone, 0 new"), "an unchanged tree compared to itself: {line}");
 }
 
+/// A `concepts` cluster spans files, and `--changed-since` keeps it when *any*
+/// member's file changed — while the row's own site is the first member. The
+/// baseline used to be scoped by that site alone, so an edit to the second
+/// member's file dropped the cluster from the baseline but not from the run,
+/// and an untouched cluster read as `new` (Merquette: three `*ServiceImpl`
+/// structs, none of them edited).
+#[test]
+fn a_cluster_touched_through_another_member_is_not_new() {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("cluster-other-member");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::write(dir.join("src/lib.rs"), "pub mod a;\npub mod b;\n").unwrap();
+    std::fs::write(
+        dir.join("src/a.rs"),
+        "pub struct UserRec { pub id: u64, pub name: String, pub email: String }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/b.rs"),
+        "pub struct Account { pub id: u64, pub name: String, pub email: String }\n",
+    )
+    .unwrap();
+    for args in [
+        vec!["init", "-q", "."],
+        vec!["config", "user.email", "t@t"],
+        vec!["config", "user.name", "t"],
+        vec!["add", "-A"],
+        vec!["commit", "-qm", "base"],
+    ] {
+        assert!(std::process::Command::new("git").args(&args).current_dir(&dir).status().unwrap().success());
+    }
+    let src = dir.join("src");
+    let root = src.to_str().unwrap();
+    let plain = String::from_utf8(ur_stdout_allow_findings(&[
+        "--root", root, "--all-stdout", "audit", "--full", "--only", "concepts",
+    ]))
+    .unwrap();
+    assert!(plain.contains("UserRec") && plain.contains("Account"), "fixture must cluster:\n{plain}");
+
+    // Touch only the *second* member's file, nowhere near the struct.
+    std::fs::write(
+        src.join("b.rs"),
+        "pub struct Account { pub id: u64, pub name: String, pub email: String }\npub const X: u8 = 1;\n",
+    )
+    .unwrap();
+    let out = ur_stdout_allow_findings(&[
+        "--root", root, "--all-stdout", "audit", "--changed-since", "HEAD", "--fail-on-new",
+    ]);
+    let line = baseline_line(&out);
+    assert!(line.contains(" 0 new"), "an unchanged cluster must not be new: {line}\n{}", String::from_utf8_lossy(&out));
+}
+
+/// A waiver whose key is misspelled (or was renamed) suppresses nothing, but
+/// its finding is not gone — the same check still reports a row on its lines
+/// under another key. It must be called mis-keyed, named with the right key,
+/// and left alone by `--remove`; deleting it throws away a verified judgment.
+#[test]
+fn a_mis_keyed_waiver_is_reported_and_never_removed() {
+    let dir = scratch("waiver-mis-keyed");
+    let body = "pub fn purge(p: &std::path::Path) {\n    \
+                // unruster: ok(error-swallows/let-underscore) 2026-01-01 — may already be gone\n    \
+                let _ = std::fs::remove_file(p);\n}\n";
+    std::fs::write(dir.join("src/lib.rs"), body).unwrap();
+    let root = dir.to_str().unwrap();
+    let w = String::from_utf8(ur_stdout_allow_findings(&["--root", root, "--all-stdout", "waivers"])).unwrap();
+    assert!(w.contains("mis-keyed") || w.contains("misspelled"), "{w}");
+    assert!(w.contains("`let-_`"), "the right key must be named:\n{w}");
+    assert!(w.contains("0 suppress nothing at all"), "it is not a dead waiver:\n{w}");
+    let r = String::from_utf8(ur_stdout_allow_findings(&[
+        "--root", root, "--all-stdout", "waivers", "--orphaned", "--remove", "--write",
+    ]))
+    .unwrap();
+    assert!(r.contains("0 waiver(s) removed"), "{r}");
+    assert!(
+        std::fs::read_to_string(dir.join("src/lib.rs")).unwrap().contains("let-underscore"),
+        "the waiver must still be in the source"
+    );
+}
+
 /// A one-string edit inside an old finding puts it "in changed lines", which
 /// is all `--changed-since` compares — so the gate fails on a row the edit did
 /// not create. The run says so and names `--fail-on-new`, which compares
@@ -6133,9 +6212,13 @@ fn audit_separates_dead_waivers_from_merely_below_threshold_ones() {
         .find(|l| l.starts_with("(audit:"))
         .unwrap_or_else(|| panic!("no audit summary line:\n{a}"));
     assert!(
-        line.contains("2 of them suppressing nothing"),
-        "the genuinely dead ones, named as such:\n{line}"
+        line.contains("1 of them suppressing nothing"),
+        "the genuinely dead one, named as such:\n{line}"
     );
+    // `ok(error-swallows/.ok)` over a `let-_` row — "deliberately the wrong
+    // kind" — suppresses nothing, but its finding is not gone: it is
+    // mis-keyed, and must not be counted with the dead.
+    assert!(line.contains("1 mis-keyed"), "the wrong-key waiver, told apart:\n{line}");
     assert!(
         line.contains("1 suppressing only below audit's thresholds"),
         "and the working one, not accused:\n{line}"
@@ -6145,13 +6228,13 @@ fn audit_separates_dead_waivers_from_merely_below_threshold_ones() {
         .lines()
         .find(|l| l.starts_with("note: waiver(s) suppressing nothing"))
         .unwrap_or_else(|| panic!("the dead waivers were counted but not named:\n{a}"));
-    assert_eq!(named.matches(".rs:").count(), 2, "both dead sites, file:line:\n{named}");
+    assert_eq!(named.matches(".rs:").count(), 1, "the dead site, file:line:\n{named}");
     // The same two numbers `waivers` reports, from a run that costs one extra
     // pass instead of a second command.
     let w = ur_stdout(&["--root", WV, "--all-stdout", "waivers", "--today", TODAY]);
     let w = String::from_utf8_lossy(&w);
     assert!(
-        w.contains("2 waiver(s) suppress nothing at all"),
+        w.contains("1 waiver(s) suppress nothing at all"),
         "waivers must still agree:\n{w}"
     );
     assert!(
@@ -6261,7 +6344,9 @@ fn orphan_detection_agrees_with_the_audit_line() {
             .and_then(|p| p.trim().split(' ').next()?.parse().ok())
             .unwrap_or(0)
     };
-    let dead = count_before("suppressing nothing");
+    // Mis-keyed waivers suppress nothing too, so `--orphaned` lists them —
+    // with the right key — though they are not dead.
+    let dead = count_before("suppressing nothing") + count_before("mis-keyed");
     let below_only = count_before("suppressing only below audit's thresholds");
     let orphaned = rows_of(&ur_stdout(&["--root", WV, "waivers", "--orphaned", "--today", TODAY]));
     assert_eq!(

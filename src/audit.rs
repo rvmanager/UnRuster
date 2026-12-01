@@ -1441,10 +1441,8 @@ pub fn run(
             // permanent: nothing the reader could do would clear it, because
             // nothing was wrong. `below_audit` is the column that separates the
             // two, and it is on the same struct — this line just never asked.
-            let dead = ledger
-                .iter()
-                .filter(|w| w.hits() == 0 && w.below_audit() == 0)
-                .count();
+            let dead = ledger.iter().filter(|w| w.is_dead()).count();
+            let mis_keyed = ledger.iter().filter(|w| w.is_mis_keyed()).count();
             let below_only = ledger
                 .iter()
                 .filter(|w| w.hits() == 0 && w.below_audit() > 0)
@@ -1470,6 +1468,9 @@ pub fn run(
             let mut tail = String::new();
             if dead > 0 {
                 tail.push_str(&format!(", {} of them suppressing nothing", dead));
+            }
+            if mis_keyed > 0 {
+                tail.push_str(&format!(", {} mis-keyed", mis_keyed));
             }
             if undated > 0 {
                 tail.push_str(&format!(", {} undated", undated));
@@ -1506,7 +1507,7 @@ pub fn run(
                 // decision: `waivers` is where the empty reason column and the
                 // `N undated` count are, and it is the only command that can
                 // rewrite them (`--upgrade`, `--remove`).
-                if dead > 0 || undated > 0 || unexplained > 0 {
+                if dead > 0 || mis_keyed > 0 || undated > 0 || unexplained > 0 {
                     " — `unruster waivers` to review"
                 } else {
                     ""
@@ -1536,7 +1537,7 @@ pub fn run(
     // `waivers --orphaned`'s job, and the digest already points there.
     let dead_sites: Vec<String> = ledger
         .iter()
-        .filter(|w| w.hits() == 0 && w.below_audit() == 0)
+        .filter(|w| w.is_dead())
         .map(|w| format!("{}:{}", w.file, w.comment_line))
         .collect();
     if (1..=DEAD_WAIVERS_NAMED).contains(&dead_sites.len()) {

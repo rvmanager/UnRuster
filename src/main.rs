@@ -2438,11 +2438,37 @@ fn dispatch(
             }) else {
                 return Ok(gating);
             };
-            // The current side is scoped to the changed files, so the baseline
-            // has to be too: unscoped, every finding outside the diff read as
-            // `gone` — "372 gone, 0 new" on an edit that fixed nothing.
-            let base: Vec<emit::Finding> = base.into_iter().filter(|f| ctx.in_scope(&f.file)).collect();
-            let d = baseline::diff(&base, &current);
+            // The current side is scoped to the changed files, so `gone` has to
+            // be judged against a baseline scoped the same way: unscoped, every
+            // finding outside the diff read as gone — "372 gone, 0 new" on an
+            // edit that fixed nothing.
+            //
+            // But `new` is judged against the *whole* baseline. A check keeps a
+            // row when any of its sites changed, and a `concepts` cluster's row
+            // carries only its first member's file — so scoping by that file
+            // dropped a cluster from the baseline whenever only another
+            // member's file changed, and an untouched cluster read as new.
+            let full: std::collections::HashMap<String, usize> =
+                base.iter().fold(Default::default(), |mut m, f| {
+                    *m.entry(f.fp.clone()).or_insert(0) += 1;
+                    m
+                });
+            let scoped: Vec<emit::Finding> =
+                base.into_iter().filter(|f| ctx.in_scope(&f.file)).collect();
+            let mut d = baseline::diff(&scoped, &current);
+            if ctx.changed.is_some() {
+                let mut seen: std::collections::HashMap<&str, usize> = Default::default();
+                for f in &current {
+                    *seen.entry(f.fp.as_str()).or_insert(0) += 1;
+                }
+                let before = d.new.len();
+                d.new.retain(|f| {
+                    // New only if the current run has more of this fingerprint
+                    // than the whole baseline did.
+                    seen.get(f.fp.as_str()).copied().unwrap_or(0) > full.get(&f.fp).copied().unwrap_or(0)
+                });
+                d.unchanged += before - d.new.len();
+            }
             audit::print_diff(ctx, &label, &d);
             // `--fail-on-new` asks "did I make it worse", which is the gate an
             // agent wants mid-change; the default keeps asking "is it clean".
