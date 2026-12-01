@@ -129,11 +129,6 @@ impl<'a> RefVisitor<'a> {
 impl<'ast, 'a> Visit<'ast> for RefVisitor<'a> {
     scope_visits!(item_mod, item_impl, item_trait, item_fn, impl_item_fn, trait_item_fn);
 
-    // unruster: ok(near-clones/visit_type_path/visit_expr_struct) 2026-08-12 —
-    // after `path_line` was extracted, what these two still share is the
-    // three-line shape of "match the path, record the reference"; what they do
-    // not share is the reference *kind* (`type` against `ctor`), which is the
-    // column the whole check exists to fill in. Two syn node kinds, two answers.
     fn visit_type_path(&mut self, t: &'ast syn::TypePath) {
         if let Some(via) = self.matches_path_last(&t.path) {
             let line = path_line(&t.path);

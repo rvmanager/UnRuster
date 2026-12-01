@@ -70,11 +70,6 @@ struct Group<'a> {
 }
 
 impl Group<'_> {
-    // unruster: ok(concepts/signature:score) 2026-08-12 — five ranked checks,
-    // five different formulas over five unrelated structs. What they share is
-    // an output *contract* — a 0..1 score, gated at the check's own
-    // `GATING_SCORE` — which each module already states in that constant's own
-    // doc. A trait would add a vtable and share no code.
     /// Rank: how much is duplicated, how many times, and how easy the fix is.
     ///
     /// Size and copy count multiply because they compound — four copies of a
