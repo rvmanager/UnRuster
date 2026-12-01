@@ -46,7 +46,14 @@ use crate::emit::Val;
 /// workspace fingerprint moved. Single-crate baselines are unaffected in
 /// content and are still invalidated by this bump — one `--write-baseline` is
 /// a far cheaper mistake than a workspace being told its whole codebase is new.
-pub const SCHEME: u32 = 2;
+///
+/// v3: `file.rs` / `file.rs:N` tokens inside text cells are dropped (see
+/// [`normalize`]). `concepts` lists a cluster's other members as
+/// `path:line qpath` pairs in one cell, so its fingerprints moved whenever a
+/// line was inserted above *another* member — and under `--since`, where the
+/// ref is scanned from a temp directory, the cell carried that directory's
+/// absolute path, so every concepts row read as gone-and-new on every run.
+pub const SCHEME: u32 = 3;
 
 pub const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
 pub const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
@@ -73,13 +80,30 @@ pub fn fnv1a(bytes: &[u8]) -> u64 {
 ///   identity of that row is "this fn is over the threshold", not the exact
 ///   number, which shifts on any edit inside the fn.
 /// * whitespace collapses, so reindentation is not a change.
+/// * a token that is a source location — `src/a.rs` or `src/a.rs:120` — is
+///   dropped. Where a cell embeds one it sits beside the qualified name that
+///   identifies the item, and the location is both line numbers (which shift
+///   on an edit elsewhere) and a path (which, for a `--since` snapshot, is a
+///   temp directory).
 pub fn normalize(s: &str) -> String {
     let s = s.split('@').next().unwrap_or(s);
     let s = match s.rsplit_once(':') {
         Some((head, tail)) if !tail.is_empty() && tail.bytes().all(|b| b.is_ascii_digit()) => head,
         _ => s,
     };
-    s.split_whitespace().collect::<Vec<_>>().join(" ")
+    s.split_whitespace()
+        .filter(|t| !is_location(t))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// `path.rs` or `path.rs:N` — a whole token naming a source location.
+fn is_location(token: &str) -> bool {
+    let path = match token.rsplit_once(':') {
+        Some((head, tail)) if !tail.is_empty() && tail.bytes().all(|b| b.is_ascii_digit()) => head,
+        _ => token,
+    };
+    path.ends_with(".rs") && path.len() > 3
 }
 
 /// Cells a flag *adds* to a row that is already a row without them: what the
@@ -153,6 +177,19 @@ mod tests {
         assert_eq!(normalize("  a   b  "), "a b");
         // A qualified name ending in a segment, not a number, survives intact.
         assert_eq!(normalize("NodeContent::Group"), "NodeContent::Group");
+    }
+
+    /// `concepts` puts a cluster's other members in one cell as `path:line
+    /// qpath`; the qpath is the identity, the location is noise — and under
+    /// `--since` it is a temp directory's absolute path.
+    #[test]
+    fn embedded_source_locations_are_dropped() {
+        let here = "duplicate | a::f src/a.rs:553 b::g src/b.rs";
+        let snap = "duplicate | a::f /var/folders/x/T/unruster-baseline-1-HEAD/src/a.rs:571 b::g /var/folders/x/T/unruster-baseline-1-HEAD/src/b.rs";
+        assert_eq!(normalize(here), normalize(snap));
+        assert_eq!(normalize(here), "duplicate | a::f b::g");
+        // Not a location: no `.rs`, or `.rs` is the whole token.
+        assert_eq!(normalize("foo.rsx bar.rs.bak .rs"), "foo.rsx bar.rs.bak .rs");
     }
 
     #[test]

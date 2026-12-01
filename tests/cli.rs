@@ -5658,6 +5658,85 @@ fn git_fixture(name: &str, body: &str) -> std::path::PathBuf {
     dir
 }
 
+/// `--since` scans the ref from a temp directory. Two checks used to make
+/// every run against an unchanged tree report findings as gone-and-new:
+/// `concepts`, whose members cell carried the temp directory's path (and every
+/// other member's line number), and `metrics-params`, which `audit` showed but
+/// the baseline battery never ran. A shift of every line must be invisible.
+#[test]
+fn since_reports_nothing_new_for_an_unchanged_tree() {
+    let body = "\
+pub mod a { pub fn parse_user(s: &str) -> Result<u64, ()> { s.parse().map_err(|_| ()) } }
+pub mod b { pub fn parse_owner(s: &str) -> Result<u64, ()> { s.trim().parse().map_err(|_| ()) } }
+pub fn many(a: u8, b: u8, c: u8, d: u8, e: u8, f: u8, g: u8, h: u8) -> u8 { a ^ b ^ c ^ d ^ e ^ f ^ g ^ h }
+";
+    let dir = git_fixture("since-unchanged", body);
+    let src = dir.join("src");
+    let root = src.to_str().unwrap();
+    // The fixture must actually exercise both checks, or this proves nothing.
+    let plain = String::from_utf8(ur_stdout_allow_findings(&[
+        "--root", root, "--all-stdout", "audit", "--full", "--only", "concepts,metrics-params",
+    ]))
+    .unwrap();
+    assert!(plain.contains("parse_owner") && plain.contains("many"), "fixture finds nothing:\n{plain}");
+
+    std::fs::write(src.join("lib.rs"), format!("//! 1\n//! 2\n{body}")).unwrap();
+    let out = ur_stdout_allow_findings(&["--root", root, "--all-stdout", "audit", "--since", "HEAD"]);
+    let line = baseline_line(&out);
+    assert!(line.contains("0 gone, 0 new"), "an unchanged tree compared to itself: {line}");
+}
+
+/// A one-string edit inside an old finding puts it "in changed lines", which
+/// is all `--changed-since` compares — so the gate fails on a row the edit did
+/// not create. The run says so and names `--fail-on-new`, which compares
+/// findings instead and lets the same edit through.
+#[test]
+fn a_touched_old_finding_points_at_fail_on_new() {
+    let body = "pub fn b(n: u64) -> u32 {\n    let _m = \"old\";\n    n as u32\n}\n";
+    let dir = git_fixture("touched-old-finding", body);
+    let src = dir.join("src");
+    std::fs::write(src.join("lib.rs"), body.replace("old", "new")).unwrap();
+    let root = src.to_str().unwrap();
+
+    let out = ur()
+        .args(["--root", root, "--all-stdout", "audit", "--changed-since", "HEAD"])
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(1), "the touched row gates by lines:\n{text}");
+    assert!(
+        text.contains("--changed-since HEAD --fail-on-new"),
+        "the gate that answers 'did I make it worse' must be named:\n{text}"
+    );
+
+    let out = ur()
+        .args(["--root", root, "--all-stdout", "audit", "--changed-since", "HEAD", "--fail-on-new"])
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(0), "no new finding, no failure:\n{text}");
+    assert!(!text.contains("compares findings against"), "no hint once it is in use:\n{text}");
+}
+
+/// Every re-run command is printed, the reason for it once: the sentence under
+/// all twelve sections was boilerplate readers learned to skip.
+#[test]
+fn audit_explains_section_commands_once() {
+    let text = String::from_utf8(ur_stdout_allow_findings(&[
+        "--root", FIXTURE, "--all-stdout", "audit", "--full",
+    ]))
+    .unwrap();
+    let notes: Vec<&str> = text.lines().filter(|l| l.starts_with("(note: this section is")).collect();
+    assert!(notes.len() >= 2, "expected several sections with their own commands:\n{text}");
+    assert_eq!(
+        notes.iter().filter(|l| l.contains("runs on its own defaults")).count(),
+        1,
+        "the explanation once, on the first:\n{}",
+        notes.join("\n")
+    );
+    assert!(notes[0].contains("runs on its own defaults"), "{}", notes[0]);
+}
+
 fn baseline_line(out: &[u8]) -> String {
     String::from_utf8_lossy(out)
         .lines()
@@ -6039,6 +6118,12 @@ fn audit_separates_dead_waivers_from_merely_below_threshold_ones() {
         line.contains("1 suppressing only below audit's thresholds"),
         "and the working one, not accused:\n{line}"
     );
+    // Two is few enough to name: the count alone sent nobody to the ledger.
+    let named = a
+        .lines()
+        .find(|l| l.starts_with("note: waiver(s) suppressing nothing"))
+        .unwrap_or_else(|| panic!("the dead waivers were counted but not named:\n{a}"));
+    assert_eq!(named.matches(".rs:").count(), 2, "both dead sites, file:line:\n{named}");
     // The same two numbers `waivers` reports, from a run that costs one extra
     // pass instead of a second command.
     let w = ur_stdout(&["--root", WV, "--all-stdout", "waivers", "--today", TODAY]);
@@ -10959,6 +11044,79 @@ fn scratch_crate(name: &str, sub: &str) -> std::path::PathBuf {
     std::fs::write(dir.join("src/lib.rs"), "pub fn only_item() -> u8 { 7 }\n").unwrap();
     std::fs::create_dir_all(dir.join(sub)).unwrap();
     dir
+}
+
+/// `show` took several names and `callers` one, so `callers a b` was a clap
+/// error in five sessions. It is a batch now, with `show`'s rules: every row
+/// names its target, a miss is reported and the rest still run, and only a
+/// batch where every name missed exits 2.
+#[test]
+fn callers_and_callees_take_several_names() {
+    let dir = scratch("callers-batch");
+    std::fs::write(
+        dir.join("src/lib.rs"),
+        "pub fn open() {}\npub fn close() {}\npub fn run() { open(); close(); }\n",
+    )
+    .unwrap();
+    let out = ur().current_dir(&dir).args(["callers", "open", "close"]).output().unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{stdout}{}", String::from_utf8_lossy(&out.stderr));
+    assert!(stdout.contains("open") && stdout.contains("close"), "{stdout}");
+
+    let out = ur().current_dir(&dir).args(["callers", "open", "no_such_fn"]).output().unwrap();
+    assert!(out.status.success(), "one miss in a batch must not fail the run");
+    let out = ur().current_dir(&dir).args(["callers", "nope_a", "nope_b"]).output().unwrap();
+    assert_eq!(out.status.code(), Some(2), "every name missed: exit 2");
+
+    let out = ur().current_dir(&dir).args(["callees", "run", "open"]).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+}
+
+/// `outline` and `inventory` take `--name`, so `show --name x` is the natural
+/// guess; it used to get clap's tip to use `--number` instead.
+#[test]
+fn show_accepts_the_name_as_a_flag() {
+    let dir = scratch("show-name-flag");
+    std::fs::write(dir.join("src/lib.rs"), "pub fn amend() -> u8 { 1 }\npub fn other() {}\n").unwrap();
+    let out = ur()
+        .current_dir(&dir)
+        .args(["show", "--name", "amend", "--part", "span"])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{stdout}{}", String::from_utf8_lossy(&out.stderr));
+    assert!(stdout.contains("src/lib.rs:1"), "{stdout}");
+    let out = ur().current_dir(&dir).args(["show"]).output().unwrap();
+    assert!(!out.status.success(), "a name is still required");
+}
+
+/// A workspace member in folder `my-crate` is `my_crate` in Rust source, and
+/// a query spelled the Rust way must resolve rather than be "corrected" to a
+/// hyphenated path no source can write.
+#[test]
+fn an_underscore_crate_path_resolves_a_hyphenated_folder() {
+    let dir = scratch("dash-crate");
+    std::fs::create_dir_all(dir.join("my-crate/src")).unwrap();
+    std::fs::write(dir.join("my-crate/src/lines.rs"), "pub struct Card { pub n: u8 }\n").unwrap();
+    for q in ["my_crate::lines::Card", "my-crate::lines::Card"] {
+        let out = ur()
+            .current_dir(&dir)
+            .args(["show", q, "--part", "span"])
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success(), "`show {q}` did not resolve:\n{stdout}{}", String::from_utf8_lossy(&out.stderr));
+        assert!(stdout.contains("my-crate/src/lines.rs:1"), "`show {q}`:\n{stdout}");
+    }
+    let out = ur()
+        .current_dir(&dir)
+        .args(["inventory", "--name", "my_crate::*"])
+        .output()
+        .unwrap();
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("Card"),
+        "`--name my_crate::*` missed the hyphenated folder"
+    );
 }
 
 /// A cwd that drifted into a directory with no `.rs` in it is the same question

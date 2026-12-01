@@ -95,11 +95,14 @@ impl NameIndex {
             return Vec::new();
         };
         if query.contains("::") {
+            // Hyphens fold either way round: see [`crate::ast::fold_crate_dashes`].
+            let query = crate::ast::fold_crate_dashes(query);
             let suffix = format!("::{}", query);
             ids.iter()
                 .filter_map(|&i| {
                     let d = &self.defns[i];
-                    if d.qpath == query || d.qpath.ends_with(&suffix) {
+                    let qpath = crate::ast::fold_crate_dashes(&d.qpath);
+                    if *qpath == *query || qpath.ends_with(&suffix) {
                         Some(d)
                     } else {
                         None

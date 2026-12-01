@@ -380,6 +380,25 @@ pub fn enum_variant_of_path(
     None
 }
 
+/// Fold `-` to `_`, so a path spelled the way Rust spells a crate
+/// (`mq_estimate::lines::Card`) meets the one a folder named `mq-estimate`
+/// produces.
+///
+/// A module path's leading segments are directory names, and a workspace
+/// member's directory is usually the package name with its hyphens, while the
+/// crate as code imports it has underscores. No identifier can contain a `-`,
+/// so folding loses nothing a real item name could carry. Before this, three
+/// sessions in one project asked for `mq_estimate::lines::Card` and were told
+/// it was "declared here: `mq-estimate::lines::Card`" — a path no Rust source
+/// can write, offered as the correction.
+pub fn fold_crate_dashes(path: &str) -> std::borrow::Cow<'_, str> {
+    if path.contains('-') {
+        std::borrow::Cow::Owned(path.replace('-', "_"))
+    } else {
+        std::borrow::Cow::Borrowed(path)
+    }
+}
+
 /// Last `::`-segment of a path string (the bare name). One shared
 /// implementation for a pattern that had drifted into 18 copies.
 pub fn last_segment(path: &str) -> &str {

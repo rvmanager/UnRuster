@@ -96,6 +96,10 @@ pub(crate) fn name_matches(pat: &str, qpath: &str) -> bool {
     if !pat.contains("::") {
         return glob_match_smart(pat, last_segment(qpath));
     }
+    // `--name 'mq_estimate::*'` and `--name 'mq-estimate::*'` both select the
+    // crate in folder `mq-estimate` — see [`crate::ast::fold_crate_dashes`].
+    let pat = &*crate::ast::fold_crate_dashes(pat);
+    let qpath = &*crate::ast::fold_crate_dashes(qpath);
     std::iter::once(qpath)
         .chain(qpath.match_indices("::").map(|(i, _)| &qpath[i + 2..]))
         .any(|suffix| glob_match_smart(pat, suffix))

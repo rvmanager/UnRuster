@@ -786,6 +786,36 @@ fn is_accessor_shape(params: &[String], ret: &str) -> bool {
     params.is_empty() && SCALAR_RETURNS.contains(&ret)
 }
 
+/// Is this item a target's `fn main` — of a binary, an example, a bench or a
+/// build script?
+///
+/// Every binary has its own, and the language fixes its name, so two of them
+/// sharing an interface records no decision anyone made. The `() -> ()` skip in
+/// [`signature_clusters`] already let the plain form through quietly, but
+/// `#[tokio::main] async fn main() -> Result<()>` is not nullary-unit, and the
+/// same `ok(concepts/signature:main) — every binary has its own main` waiver
+/// had been hand-carried into eight repositories before this existed.
+///
+/// Only a free fn in a file a target starts from: `main.rs`, `build.rs`, or a
+/// file under `bin/`, `examples/` or `benches/`. A method or a nested helper
+/// called `main` elsewhere is still an ordinary fn.
+fn is_entry_point(i: &ItemFact) -> bool {
+    if i.kind != "fn" || i.name != "main" {
+        return false;
+    }
+    let path = std::path::Path::new(&i.file);
+    let file = path.file_name().and_then(|f| f.to_str()).unwrap_or("");
+    if file == "main.rs" || file == "build.rs" {
+        return true;
+    }
+    path.components().any(|c| {
+        matches!(
+            c.as_os_str().to_str(),
+            Some("bin" | "examples" | "benches")
+        )
+    })
+}
+
 /// The same operation, written twice, over the same types.
 ///
 /// This is the shape `clones` cannot see. `clones` groups on the body, and two
@@ -829,6 +859,11 @@ fn signature_clusters<'a>(c: &'a Corpus) -> Vec<Cluster<'a>> {
         }
         // Nor does any other nullary accessor. See [`is_accessor_shape`].
         if is_accessor_shape(params, ret) {
+            continue;
+        }
+        // Nor does a binary's entry point, whatever it returns. See
+        // [`is_entry_point`].
+        if is_entry_point(i) {
             continue;
         }
         if exact_cloned.contains(&(i.file.as_str(), i.line)) {
@@ -1316,6 +1351,38 @@ mod tests {
         let cl = signature_clusters(&c);
         assert_eq!(cl.len(), 1);
         assert_eq!(cl[0].word.as_deref(), Some("parse"));
+    }
+
+    /// Every binary has its own `main`; two that return `Result<()>` share an
+    /// interface only because the language names the entry point.
+    #[test]
+    fn binary_entry_points_do_not_cluster() {
+        let c = corpus_of(&[
+            (
+                "server/src/main.rs",
+                "async fn main() -> Result<(), E> { serve().await?; Ok(()) }",
+            ),
+            (
+                "src/bin/migrate.rs",
+                "fn main() -> Result<(), E> { migrate()?; Ok(()) }",
+            ),
+            (
+                "examples/demo.rs",
+                "fn main() -> Result<(), E> { let x = demo()?; show(x); Ok(()) }",
+            ),
+        ]);
+        assert!(signature_clusters(&c).is_empty());
+    }
+
+    /// The exemption is for entry points, not for the name: two library fns
+    /// called `main` are still a cluster.
+    #[test]
+    fn a_library_fn_named_main_still_clusters() {
+        let c = corpus_of(&[
+            ("src/a.rs", "pub fn main(s: &str) -> Result<u64, E> { s.parse().map_err(E::from) }"),
+            ("src/b.rs", "pub fn main(s: &str) -> Result<u64, E> { Ok(s.trim().parse()?) }"),
+        ]);
+        assert_eq!(signature_clusters(&c).len(), 1);
     }
 
     /// And the hand-off: when the bodies *are* identical, `clones` owns the

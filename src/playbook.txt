@@ -127,6 +127,27 @@ one session's loop was held open by a dead `pub fn` in a file it had opened
 for an unrelated reason. Pre-existing rows still print, are still marked
 `!` and are still counted; `--gate-pre-existing` restores the old verdict,
 and `--fail-on-new` compares against the ref instead.
+
+"Changed lines" is a line test, not an age test: a finding whose span a
+changed line falls inside gates even when it is years old. One string
+rewritten inside an old `validation-drift` row held two sessions' gates
+open, and both waived a finding they had not created. `--fail-on-new`
+compares *findings* — by fingerprint, against the same ref — and is the
+gate that asks only "did I make it worse". Every new row counts, advisory
+ones included: a new advisory you accept is waived like any other finding.
+
+In a gate script (`check.sh`, `release.sh`, a pre-commit hook), write the
+gate once and let it carry its own verdict:
+
+  unruster audit --changed-since HEAD --fail-on-new --gating-only
+
+One run, the exit code is the gate's, and the output is the gating rows
+plus the closing line — nothing to `tail`. The two shapes it replaces were
+both in real gate scripts: `unruster audit >/dev/null || { unruster audit
+| tail -20; }` runs the whole battery twice and its `tail` keeps the
+footer while the gating rows are at the top; `unruster audit | tail -1`
+reports `tail`'s exit code. For a release gate pinned to the last
+release rather than to `HEAD`, `--since <tag> --fail-on-new`.
 `unruster explain <topic>` prints one repair recipe instead of this whole
 text.
 

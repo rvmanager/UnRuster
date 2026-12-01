@@ -466,7 +466,7 @@ pub fn run_silent_battery(
     // `sel` is honoured here as well as in `run`. It has to be: this is the
     // baseline half of `--since`, and a baseline that ran a check the current
     // run skipped reports every one of that check's findings as `gone`.
-    let checks: [(&str, &dyn Fn() -> anyhow::Result<usize>); 20] = [
+    let checks: [(&str, &dyn Fn() -> anyhow::Result<usize>); 21] = [
         ("divergence", &|| {
             divergence::run(ctx, None, cfg.divergence_min_score)
         }),
@@ -548,6 +548,11 @@ pub fn run_silent_battery(
         }),
         ("metrics", &|| {
             metrics::run(ctx, SortKey::Cyclo, Some(CYCLO_THRESHOLD), true, crate::context::GroupBy::Fn, None)
+        }),
+        // Missing from this list while `audit` showed it, so every
+        // `--since`/`--fail-on-new` run reported each params row as new.
+        ("metrics-params", &|| {
+            metrics::run(ctx, SortKey::Params, Some(PARAMS_THRESHOLD), true, crate::context::GroupBy::Fn, None)
         }),
         ("pass-through", &|| pass_through::run(ctx, 1)),
     ];
@@ -719,6 +724,8 @@ pub fn run(
             Gate::Tiered => Some(tier_floor(check)),
         }
     };
+    // Whether a section has already said why it names its own command.
+    let explained_rerun = std::cell::Cell::new(false);
     let mut section = |title: &str,
                        check: &str,
                        gate: Gate,
@@ -851,10 +858,19 @@ pub fn run(
                     cmd.push_str(&format!(" --since {}", m.cyclo.git_ref));
                 }
                 if cmd != check {
+                    // The command, every time — it is what a re-run needs. The
+                    // reason, once: the same sentence under every section of a
+                    // 200-row report is the boilerplate readers learn to skip,
+                    // and it was in every CodeBis and KnowBr gate log.
+                    let why = if explained_rerun.replace(true) {
+                        ""
+                    } else {
+                        " — the bare command runs on its own defaults, which are a \
+                         different question"
+                    };
                     ctx.out.row_note(&format!(
-                        "(note: this section is `unruster {}` — the bare command runs on its \
-                         own defaults, which are a different question)",
-                        cmd
+                        "(note: this section is `unruster {}`{})",
+                        cmd, why
                     ));
                 }
             }
@@ -1513,8 +1529,46 @@ pub fn run(
         }
     ));
     ctx.out.set_summary_stdout(prev_summary_stream);
+
+    // "1 of them suppressing nothing" was a count with nowhere to go: the
+    // sessions that saw it moved on, because finding the one comment meant a
+    // second command. A handful is cheap to name on the spot; a long list is
+    // `waivers --orphaned`'s job, and the digest already points there.
+    let dead_sites: Vec<String> = ledger
+        .iter()
+        .filter(|w| w.hits() == 0 && w.below_audit() == 0)
+        .map(|w| format!("{}:{}", w.file, w.comment_line))
+        .collect();
+    if (1..=DEAD_WAIVERS_NAMED).contains(&dead_sites.len()) {
+        ctx.out.note(&format!(
+            "note: waiver(s) suppressing nothing — the finding is gone and the comment now \
+             lies: {} (`unruster waivers --orphaned --remove --write` strips them)",
+            dead_sites.join(", ")
+        ));
+    }
+
+    // A gating row the edit only *touched* — one changed string inside a
+    // finding that was already there — counts as "in changed lines", because
+    // lines are all `--changed-since` compares. Twice in one project a message
+    // rewrite held the gate on an old `validation-drift` row, and the agent
+    // waived a finding it had not created. `--fail-on-new` compares findings
+    // against the same ref instead, so name it at the moment it would help.
+    if gate_count > 0 && !gate_deferred {
+        if let Some(c) = ctx.changed.as_ref() {
+            ctx.out.note(&format!(
+                "note: `--changed-since` gates any finding a changed line falls inside, old or \
+                 new — if these rows pre-date the edit, `--changed-since {r} --fail-on-new` \
+                 compares findings against {r} and exits 1 only on new ones",
+                r = c.git_ref
+            ));
+        }
+    }
     Ok(gate_count)
 }
+
+/// How many dead waivers the audit digest names inline before leaving the
+/// list to `waivers --orphaned`.
+const DEAD_WAIVERS_NAMED: usize = 3;
 
 /// The rows that hold the exit code open, printed before everything else.
 ///

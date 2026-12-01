@@ -2,7 +2,7 @@ Query a Rust codebase via syntactic (syn) analysis. Finds candidates; you judge 
 
 AGENT QUICKSTART
   unruster audit                     ranked battery: `## gating` first, `!` marks gating rows; exit 1 on gating; `--gating-only` = that digest plus the verdict, nothing else
-  unruster audit --changed-since HEAD~1    scoped to your last commit — highest yield; only rows in changed *lines* gate
+  unruster audit --changed-since HEAD~1    scoped to your last commit — highest yield; only rows in changed *lines* gate; `--fail-on-new` gates only *new* findings (the pre-commit gate)
   unruster divergence                sibling paths that disagree — highest yield, start here
   unruster clones                    the same body written out more than once
   unruster near-clones               ...and the copies that have already drifted apart
@@ -16,7 +16,7 @@ AGENT QUICKSTART
   unruster explain <topic>           one repair recipe (cheap); `playbook` for all
   unruster module-uses <mod>         what the rest of the tree takes from a module (removals)
   unruster outline <f>… [--sig] [--name 'T::*']  at <f>:<n>  files' (or a dir's) items, or one type's; which owns a line
-  unruster show <name>               one item's exact source; a type prints over its own impls
+  unruster show <name>…              one item's exact source; a type prints over its own impls; `callers`/`callees` take several names too
   --json                             every command; named keys (TSV has no header row)
 
 HIGHEST-SIGNAL FIRST

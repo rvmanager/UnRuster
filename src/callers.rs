@@ -1539,6 +1539,51 @@ pub fn run_co_call(ctx: &AnalysisCtx, a: &str, b: &str) -> anyhow::Result<usize>
     Ok(a_only.len() + b_only.len())
 }
 
+/// Answer one usage query per name, in one parse.
+///
+/// `show` took several names from the start and `callers` took one, so agents
+/// wrote `callers open void_one` by analogy and got clap's `unexpected argument
+/// 'void_one'` — five sessions across four projects, and one of them fell back
+/// to a `grep --include=*.rs` that zsh then rejected. The batch rules are
+/// `show`'s: a single name behaves exactly as before (its miss is the run's
+/// exit 2), a miss inside a batch is reported by the query itself and the rest
+/// still run, and only a batch where *every* name missed exits 2.
+pub fn run_each(
+    ctx: &AnalysisCtx,
+    queries: &[String],
+    mut one: impl FnMut(&str) -> anyhow::Result<usize>,
+) -> anyhow::Result<usize> {
+    if let [q] = queries {
+        return one(q);
+    }
+    let mut total = 0usize;
+    let mut missed = 0usize;
+    for (i, q) in queries.iter().enumerate() {
+        if i > 0 && ctx.out.format != crate::emit::Format::Json {
+            ctx.out.line("");
+        }
+        match one(q) {
+            Ok(n) => total += n,
+            Err(e) if e.downcast_ref::<TargetNotFound>().is_some() => missed += 1,
+            Err(e) => return Err(e),
+        }
+    }
+    if missed == queries.len() {
+        return Err(TargetNotFound::err("fn, method, or macro matching", &queries.join(", ")));
+    }
+    ctx.out.summary(&format!(
+        "({} row(s) from {} name(s){})",
+        total,
+        queries.len(),
+        if missed > 0 {
+            format!("; {} unresolved", missed)
+        } else {
+            String::new()
+        }
+    ));
+    Ok(total)
+}
+
 /// `callees <fn>` — what one function calls.
 ///
 /// "One" is the contract. A bare name used to pool every function that bears

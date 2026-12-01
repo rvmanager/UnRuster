@@ -1095,8 +1095,18 @@ struct ShowArgs {
     /// parsed once per invocation, so a batch is dramatically cheaper than the
     /// same names one call at a time. A name that doesn't resolve is reported
     /// and the rest still run.
-    #[arg(required = true, num_args = 1..)]
+    #[arg(required_unless_present = "name_flag", num_args = 1..)]
     name: Vec<String>,
+
+    /// The same as the positional name, spelled as a flag (repeatable).
+    ///
+    /// `outline` and `inventory` take `--name`, so `show --name amend` is the
+    /// natural guess — and clap's answer to it was "a similar argument exists:
+    /// '--number'", which prints line numbers and sent the session that hit it
+    /// to `grep -n`. Here it is an exact name, not a glob: `show` prints items,
+    /// and a glob that selected forty of them is `inventory --name`'s job.
+    #[arg(long = "name", id = "name_flag", value_name = "NAME")]
+    name_flag: Vec<String>,
 
     /// How much of the item to print. `full` = docs + signature + body;
     /// `sig` = docs + signature — a fn's through the return type, and for a
@@ -1240,7 +1250,12 @@ struct CallersArgs {
     ///   `.method` (e.g. `.write`)           — matches method calls only
     ///   `::name` (e.g. `::open`)            — matches free-fn paths only (skip methods/macros)
     ///   `name!` (e.g. `eprintln!`)          — matches macro invocations only
-    name: String,
+    ///
+    /// Repeatable — `callers a b c` answers all three in one pass, the way
+    /// `show a b c` does: the tree is parsed once, every row names its target,
+    /// and a name that doesn't resolve is reported while the rest still run.
+    #[arg(required = true, num_args = 1..)]
+    name: Vec<String>,
     /// Include indirect callers via the static call graph (last-segment name matching).
     #[arg(long)]
     transitive: bool,
@@ -1275,7 +1290,11 @@ struct CalleesArgs {
     /// Containing function (last-segment match: `translate` or `Doc::translate`).
     /// A name that selects several functions lists them instead of pooling
     /// their callees; re-run with a qualified name from the `fn` column.
-    name: String,
+    ///
+    /// Repeatable — `callees a b c` answers each in one pass, as `show` and
+    /// `callers` do.
+    #[arg(required = true, num_args = 1..)]
+    name: Vec<String>,
     /// Pool the callees of every function the name selects into one list —
     /// what a bare name used to do silently.
     #[arg(long)]
@@ -2265,8 +2284,8 @@ fn query_targets(cmd: &Cmd) -> Option<Vec<String>> {
         crate::ast::last_segment(q.trim_start_matches('.').trim_end_matches('!')).to_string()
     }
     let names = match cmd {
-        Cmd::Callers(a) => vec![last(&a.name)],
-        Cmd::Callees(a) => vec![last(&a.name)],
+        Cmd::Callers(a) => a.name.iter().map(|n| last(n)).collect(),
+        Cmd::Callees(a) => a.name.iter().map(|n| last(n)).collect(),
         Cmd::CoCall(a) => vec![last(&a.a), last(&a.b)],
         Cmd::FieldUses(a) => vec![last(&a.ty), a.field.clone()],
         Cmd::Fields(a) => vec![last(&a.ty)],
@@ -2494,7 +2513,7 @@ fn dispatch(
         ),
         Cmd::Show(a) => show::run(
             ctx,
-            &a.name,
+            &[a.name.as_slice(), a.name_flag.as_slice()].concat(),
             &show::ShowOpts {
                 part: a.part,
                 kind: a.kind.map(inventory::ItemKind::as_str),
@@ -2529,13 +2548,13 @@ fn dispatch(
                 include_docs: !a.no_docs,
             },
         ),
-        Cmd::Callers(a) => {
+        Cmd::Callers(a) => callers::run_each(ctx, &a.name, |name| {
             if let Some(pattern) = a.among.as_deref() {
-                callers::run_callers_among(ctx, &a.name, pattern)
+                callers::run_callers_among(ctx, name, pattern)
             } else {
                 callers::run_callers(
                     ctx,
-                    &a.name,
+                    name,
                     a.transitive,
                     a.depth,
                     a.by,
@@ -2543,8 +2562,8 @@ fn dispatch(
                     a.with_imports,
                 )
             }
-        }
-        Cmd::Callees(a) => callers::run_callees(ctx, &a.name, a.all),
+        }),
+        Cmd::Callees(a) => callers::run_each(ctx, &a.name, |name| callers::run_callees(ctx, name, a.all)),
         Cmd::CoCall(a) => callers::run_co_call(ctx, &a.a, &a.b),
         Cmd::FieldUses(a) => field_uses::run(
             ctx,
@@ -2816,6 +2835,10 @@ fn battery_at_ref(
     audit::run_silent_battery(&sctx, &files, audit::BatteryConfig::gating(), sel);
     // Rewrite the temp-dir paths back to how the caller spells them, so a
     // `gone` row names a file the reader can actually open.
+    //
+    // Joined as paths, not glued as strings: `--root .` displays as `.`, and
+    // `format!("{want}{rest}")` turned `<snap>/src/a.rs` into `.src/a.rs` — a
+    // file nobody can open, beside the current run's `src/a.rs`.
     let prefix = snap.scan_root.to_string_lossy().into_owned();
     let want = parse::display_path(root);
     Ok(out
@@ -2823,7 +2846,12 @@ fn battery_at_ref(
         .into_iter()
         .map(|mut f| {
             if let Some(rest) = f.file.strip_prefix(&prefix) {
-                f.file = format!("{}{}", want, rest);
+                let rest = rest.trim_start_matches('/');
+                f.file = if want.is_empty() || want == "." {
+                    rest.to_string()
+                } else {
+                    format!("{}/{}", want.trim_end_matches('/'), rest)
+                };
             }
             f
         })
