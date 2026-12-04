@@ -55,6 +55,7 @@ mod takes_mut;
 mod tests_cmd;
 mod type_refs;
 mod validation;
+mod uuid_not_v7;
 mod variants;
 mod vocabulary;
 mod waivers_cmd;
@@ -209,7 +210,7 @@ struct Cli {
 #[derive(Subcommand)]
 enum Cmd {
     /// One-shot ranked sweep: run the whole check battery (divergence,
-    /// enum-coverage --all, dead-code, conversion-pairs, error-swallows,
+    /// enum-coverage --all, dead-code, conversion-pairs, uuid-not-v7, error-swallows,
     /// clones, config-drift, builder-drift, data-loss casts, stringly, god
     /// fns, pass-through) as severity-ordered sections. Exits 1 while gating
     /// findings remain — the agent-loop entry point:
@@ -472,6 +473,12 @@ enum Cmd {
     /// concept in two shapes, prime merge candidates: collapse to one type,
     /// or make one a view (`AsRef`) of the other.
     ConversionPairs,
+    /// Find UUIDs minted with a version that is not time-ordered
+    /// (`Uuid::new_v4()`, `Uuid::new_v1()`, `Uuid::now_v1()`) where
+    /// `Uuid::now_v7()` belongs: a random key scatters every insert across the
+    /// btree. Values headed for a secret-named binding (`token`, `nonce`,
+    /// `key`, …) are left as v4. Gating in `audit`.
+    UuidNotV7,
     /// Find stringly-typed code: branching/matching on string literals.
     /// Catches `x == "lit"`, `x.eq("lit")`, `match x { "lit" => ... }`,
     /// `assert_eq!(x, "lit")`. Each row = candidate for an enum or newtype
@@ -638,6 +645,7 @@ fn cmd_name(cmd: &Cmd) -> &'static str {
         Cmd::Casts(_) => "casts",
         Cmd::Conversions(_) => "conversions",
         Cmd::ConversionPairs => "conversion-pairs",
+        Cmd::UuidNotV7 => "uuid-not-v7",
         Cmd::Stringly(_) => "stringly",
         Cmd::Tests(_) => "tests",
         Cmd::Waivers(_) => "waivers",
@@ -695,6 +703,7 @@ impl Cmd {
             | Cmd::Casts(_)
             | Cmd::Conversions(_)
             | Cmd::ConversionPairs
+            | Cmd::UuidNotV7
             | Cmd::Stringly(_)
             | Cmd::Tests(_)
             | Cmd::Waivers(_) => false,
@@ -760,6 +769,7 @@ impl Cmd {
             | Cmd::Casts(_)
             | Cmd::Conversions(_)
             | Cmd::ConversionPairs
+            | Cmd::UuidNotV7
             | Cmd::Stringly(_)
             | Cmd::Tests(_) => false,
             // `waivers` returns a count only for `--fail-on-stale`, which is
@@ -1942,6 +1952,7 @@ fn traits_of(cmd: &Cmd) -> CmdTraits {
     match cmd {
         Cmd::Audit(_) => t.waivers().corpus(),
         Cmd::Divergence(_) | Cmd::DeadCode(_) | Cmd::ConversionPairs => t.waivers(),
+        Cmd::UuidNotV7 => t.waivers(),
         Cmd::ConfigDrift(_) | Cmd::BuilderDrift(_) => t.waivers(),
         // Groups `facts` bodies by their canonical form, so it needs the corpus.
         Cmd::Clones(_) => t.waivers().corpus(),
@@ -2035,6 +2046,7 @@ const WAIVER_AWARE_NAMES: &[&str] = &[
     "panics",
     "pass-through",
     "stringly",
+    "uuid-not-v7",
     "validation-drift",
     "vocabulary",
     "waivers",
@@ -2730,6 +2742,7 @@ fn dispatch(
         Cmd::Casts(a) => casts::run(ctx, &a.class, a.by, a.hide_widen, a.include_unsafe_ptr),
         Cmd::Conversions(a) => conversions::run(ctx, &a.class, a.by),
         Cmd::ConversionPairs => conversion_pairs::run(ctx),
+        Cmd::UuidNotV7 => uuid_not_v7::run(ctx),
         Cmd::Stringly(a) => {
             stringly::run(ctx, a.include_substring, a.include_map_keys, a.by)
         }

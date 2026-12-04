@@ -620,6 +620,7 @@ pub const WAIVABLE_CHECKS: &[&str] = &[
     "panics",
     "pass-through",
     "stringly",
+    "uuid-not-v7",
     "validation-drift",
     "vocabulary",
 ];

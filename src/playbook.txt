@@ -1066,6 +1066,39 @@ loss from casts and conversions.
   candidates (prove safe or use checked helper); fn with 5+ conversion
   calls = surrounding API wants the wrong type.
 
+◇ UUID-NOT-V7 (random keys where a time-ordered v7 belongs)
+  unruster uuid-not-v7                            # gating in `audit`
+  Flags `Uuid::new_v4()`, `Uuid::new_v1()` and `Uuid::now_v1()` in
+  production code — called, or passed as `Uuid::new_v4` to
+  `unwrap_or_else` and friends, and inside `format!`/`json!`/`query!`.
+  Why it matters: a v4 is random, so used as a key every insert lands
+  on a random leaf page of each btree that indexes it — random I/O
+  once the index outgrows memory, half-full pages from splits, and a
+  full-page WAL image after each checkpoint. A v1 stores the LOW bits
+  of its timestamp first, so it is not time-ordered either. A v7
+  starts with a millisecond timestamp: it appends like a sequence and
+  sorts by creation time.
+  Fix: `Uuid::now_v7()`. It needs the uuid crate's `v7` feature:
+    uuid = { version = "1", features = ["v7"] }
+  Not flagged:
+    - secrets. A v7 reveals when it was made and has 74 random bits
+      where a v4 has 122, so a value headed for a name with a word in
+      token, secret, nonce, salt, password, passwd, passphrase, otp,
+      csrf, apikey, key stays v4 — unless the name's last word is `id`
+      (`api_key_id` is an id). The name is the nearest `let`, struct
+      field, assignment or const the value flows into, plus any call it
+      passes through on the way (`SessionToken::new(Uuid::new_v4())`),
+      or the fn whose value it is (`fn new_token() -> String`). The
+      `into` column shows the names that were read.
+    - `new_v3` / `new_v5`: name-based and deterministic on purpose.
+    - tests (`--scope production`, the default, strips them).
+  A row that is a secret under a name the list does not know (a bearer
+  `session_id`, an `invite_code`), or a v4 that is never stored
+  (a temp-file name, a correlation id in a log line), is a verdict:
+    // unruster: ok(uuid-not-v7/new_v4) <date> — <why>
+  The SQL side (column defaults, uuid_generate_v4() in queries) is
+  dbsqler's `uuid-not-v7`; the two use the same secret vocabulary.
+
 ──── 5. AUDIT META ─────────────────────────────────────────────────
 Auditing the test suite itself — coverage imbalance, near-duplicates,
 missing flag combos.
@@ -1195,6 +1228,7 @@ today's date already filled in.
     divergence-handling        the callee being handled
     dead-code                  the item's own name
     conversion-pairs           the type pair, `A<->B` (alphabetical)
+    uuid-not-v7                the generator (new_v4, new_v1, now_v1)
   For divergence and enum-coverage the key is subtracted from the gap
   rather than matching the row whole, so two waivers can jointly clear
   a site whose delta spans two variants.

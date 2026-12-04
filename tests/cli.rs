@@ -13647,3 +13647,72 @@ fn summary_mode_agrees_with_the_full_run_on_the_verdict() {
         "--summary lost the changed/pre-existing split:\n{s}"
     );
 }
+
+// ─── uuid-not-v7 ───────────────────────────────────────────────────────────
+
+const UUID_FIXTURE: &str = "tests/fixtures/uuid";
+
+/// The fixture marks every line that must be reported with `// FLAG`; the rest
+/// are the exemptions (secret names, v7, v5, entropy use, tests). Comparing
+/// line sets catches a miss and a false positive alike.
+#[test]
+fn uuid_not_v7_flags_exactly_the_marked_lines() {
+    let src = std::fs::read_to_string(format!("{}/src/lib.rs", UUID_FIXTURE)).unwrap();
+    let want: Vec<usize> = src
+        .lines()
+        .enumerate()
+        .filter(|(_, l)| l.trim_end().ends_with("// FLAG"))
+        .map(|(i, _)| i + 1)
+        .collect();
+    let out = ur_stdout(&["--root", UUID_FIXTURE, "uuid-not-v7"]);
+    let mut got: Vec<usize> = rows_of(&out)
+        .iter()
+        .map(|r| {
+            let at = r.rsplit('\t').next().unwrap();
+            at.rsplit(':').next().unwrap().parse().unwrap()
+        })
+        .collect();
+    got.sort();
+    assert_eq!(got, want, "{}", String::from_utf8_lossy(&out));
+}
+
+#[test]
+fn uuid_not_v7_names_the_destination_and_version() {
+    let out = String::from_utf8(ur_stdout(&["--root", UUID_FIXTURE, "uuid-not-v7"])).unwrap();
+    assert!(out.contains("v4\tUuid::new_v4\torder_id\t"), "{}", out);
+    assert!(out.contains("v1\tuuid::Uuid::now_v1\tlegacy\t"), "{}", out);
+    // A JSON key inside an unparsed macro body is read as the destination.
+    assert!(out.contains("request ← json!"), "{}", out);
+}
+
+#[test]
+fn uuid_not_v7_gates_the_audit() {
+    let out = ur().args(["--root", UUID_FIXTURE, "audit", "--only", "uuid-not-v7"]).output().unwrap();
+    assert_eq!(out.status.code(), Some(1), "{}", all_output(&out));
+    assert!(all_output(&out).contains("uuid-not-v7"));
+}
+
+#[test]
+fn uuid_not_v7_explain_carries_the_fix_and_the_rationale() {
+    let out = String::from_utf8(ur_stdout(&["explain", "uuid-not-v7"])).unwrap();
+    assert!(out.contains("features = [\"v7\"]"), "{}", out);
+    assert!(out.contains("leaf page"), "{}", out);
+}
+
+#[test]
+fn uuid_not_v7_waiver_is_keyed_by_generator() {
+    let root = std::env::temp_dir().join("unruster_uuid_waiver");
+    std::fs::remove_dir_all(&root).ok();
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(root.join("Cargo.toml"), "[package]\nname = \"w\"\nversion = \"0.0.0\"\n").unwrap();
+    std::fs::write(
+        root.join("src/lib.rs"),
+        "pub fn a() -> uuid::Uuid {\n    // unruster: ok(uuid-not-v7/new_v4) 2026-12-04 — a log correlation id, never stored\n    let id = uuid::Uuid::new_v4();\n    id\n}\n\
+         pub fn b() -> uuid::Uuid {\n    // unruster: ok(uuid-not-v7/now_v1) 2026-12-04 — wrong key, must not match\n    let id = uuid::Uuid::new_v4();\n    id\n}\n",
+    )
+    .unwrap();
+    let out = ur_stdout_allow_findings(&["--root", root.to_str().unwrap(), "uuid-not-v7"]);
+    let rows = rows_of(&out);
+    assert_eq!(rows.len(), 1, "{:?}", rows);
+    assert!(rows[0].contains("\tb\t") || rows[0].contains("::b\t") || rows[0].contains(":8"), "{:?}", rows);
+}

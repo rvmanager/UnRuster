@@ -470,7 +470,7 @@ impl<'ast, 'a> Visit<'ast> for TypeInferVisitor<'a> {
     }
 }
 
-fn pat_first_ident(p: &syn::Pat) -> Option<String> {
+pub(crate) fn pat_first_ident(p: &syn::Pat) -> Option<String> {
     match p {
         syn::Pat::Ident(i) => Some(i.ident.to_string()),
         syn::Pat::Type(pt) => pat_first_ident(&pt.pat),

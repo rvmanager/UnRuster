@@ -29,7 +29,7 @@ use crate::metrics::SortKey;
 use crate::parse::ParsedFile;
 use crate::{
     arith_drift, casts, concepts, conversion_pairs, dead_code, doc_drift, error_swallows, metrics,
-    near_clones, panics, parallel_matches, pass_through, stringly, validation, vocabulary,
+    near_clones, panics, parallel_matches, pass_through, stringly, uuid_not_v7, validation, vocabulary,
 };
 
 /// Cyclomatic-complexity threshold above which a fn counts as an audit
@@ -115,6 +115,7 @@ pub const CHECKS: &[&str] = &[
     "enum-coverage",
     "dead-code",
     "conversion-pairs",
+    "uuid-not-v7",
     "error-swallows",
     "panics",
     "clones",
@@ -466,7 +467,7 @@ pub fn run_silent_battery(
     // `sel` is honoured here as well as in `run`. It has to be: this is the
     // baseline half of `--since`, and a baseline that ran a check the current
     // run skipped reports every one of that check's findings as `gone`.
-    let checks: [(&str, &dyn Fn() -> anyhow::Result<usize>); 21] = [
+    let checks: [(&str, &dyn Fn() -> anyhow::Result<usize>); 22] = [
         ("divergence", &|| {
             divergence::run(ctx, None, cfg.divergence_min_score)
         }),
@@ -480,6 +481,7 @@ pub fn run_silent_battery(
             dead_code::run(ctx, dead_call_source, None, false, false)
         }),
         ("conversion-pairs", &|| conversion_pairs::run(ctx)),
+        ("uuid-not-v7", &|| uuid_not_v7::run(ctx)),
         ("clones", &|| {
             clones::run(ctx, clones::DEFAULT_MIN_TOKENS)
         }),
@@ -932,6 +934,14 @@ pub fn run(
             ctx.out.set_context_lines(prev);
             Ok(Counts::flat(r?))
         },
+    )?;
+    section(
+        "[high] uuid-not-v7 — random/v1 UUIDs where a time-ordered v7 belongs; gating: every row \
+         (explain: uuid-not-v7)",
+        "uuid-not-v7",
+        Gate::Gating,
+        None,
+        &mut || Ok(Counts::flat(uuid_not_v7::run(ctx)?)),
     )?;
     section(
         &format!(
