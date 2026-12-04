@@ -972,7 +972,7 @@ dispatch, oversized functions that should split.
 
 ──── 4. CORRECTNESS & SAFETY ────────────────────────────────────────
 Runtime risks hidden in the code: silent error-swallowing, silent data
-loss from casts and conversions.
+loss from casts and conversions, processes that will not stop.
 
 ◇ SILENT FALLBACKS (Result/Option error swallowing)
   Three families are idiomatic rather than defective, and dominated this
@@ -1098,6 +1098,61 @@ loss from casts and conversions.
     // unruster: ok(uuid-not-v7/new_v4) <date> — <why>
   The SQL side (column defaults, uuid_generate_v4() in queries) is
   dbsqler's `uuid-not-v7`; the two use the same secret vocabulary.
+
+◇ SHUTDOWN (a process that will not stop when asked)
+  unruster shutdown                     # every rule, every score
+  unruster shutdown --min-score 0.8     # the tier `audit` gates on
+  Written for a gRPC service that caught SIGTERM, stopped accepting, and
+  then waited ninety seconds for systemd's SIGKILL: graceful shutdown
+  waits for every open response, and one endpoint was a server stream
+  clients hold open for as long as they run. Nothing in it watched the
+  stop signal, so it never ended. It compiled, it passed its tests; the
+  only symptom was a slow `systemctl stop`.
+  The fact that orders the rules: WITHOUT a SIGTERM handler a process
+  does not hang — the kernel ends it at once. A hang needs a handler
+  that runs and then something that keeps the process alive.
+    stream-holds-shutdown  a gRPC server stream (a service-impl fn
+                           returning `Response<…Stream>`, alias or not),
+                           `Sse::new` or `on_upgrade` that keeps producing
+                           (a loop, a receiver, a subscription, a client
+                           stream) and never watches a stop signal, within
+                           two calls, while a graceful shutdown
+                           (`with_graceful_shutdown`, `serve_with_shutdown`)
+                           waits. 0.90 with no deadline (gates), 0.60 when
+                           a timeout or a sleep-then-`exit` bounds it. A
+                           stream that yields one reply and ends is skipped.
+    sigint-only            a binary that starts a server and handles
+                           Ctrl-C but not SIGTERM. Works on a laptop; under
+                           systemd every stop cuts requests off. 0.90.
+    blocking-forever       a `spawn_blocking` body that loops with no
+                           exit: dropping a tokio runtime waits for it. 0.70.
+    no-signal              a server binary that handles no signal at
+                           all — killed mid-request, never drained. 0.60.
+    stop-blind-loop        an awaiting `loop` in a fn that holds a stop
+                           signal (a parameter or local, not its name) and
+                           never consults it: an accept loop, a worker
+                           round. 0.50, or 0.30 when the loop has an exit
+                           of its own (`audit` hides those). Not inside
+                           `spawn(…)`: the runtime cancels a spawned task
+                           when `main` returns. Not inside a loop that
+                           itself checks the stop signal every pass.
+  Repair: end every long-lived response on the stop signal
+  (`stream.take_until(stop.changed())`, a `select!` arm, a
+  `CancellationToken` cloned into the handler), handle
+  `SignalKind::terminate()` beside `ctrl_c()`, and bound the graceful
+  wait with a timeout so a stream nobody thought of still ends.
+  BEST-EFFORT: "watches the stop signal" means an identifier such as
+  `stop`, `shutdown`, `cancel`, `take_until` or `.changed()` appears.
+  Calls are followed by shape: `f(…)` and `module::f(…)` to free fns,
+  `Type::f(…)` to an impl of `Type` in the tree (a library type resolves
+  to nothing), `self.f(…)` to the caller's own type. Measured on 32 real
+  repositories: KeyMoot's revocation stream reported before its fix and
+  silent after, and every remaining row a real defect. A clean run is
+  not proof: the proof is a test that starts the binary, sends SIGTERM,
+  and asserts it exits within a few seconds. actix-web's `HttpServer` handles SIGTERM itself (unless
+  `disable_signals()`), and `ctrlc` does when its `termination` feature
+  is on; both count as handled.
+  Waive per rule: `ok(shutdown/sigint-only)`.
 
 ──── 5. AUDIT META ─────────────────────────────────────────────────
 Auditing the test suite itself — coverage imbalance, near-duplicates,

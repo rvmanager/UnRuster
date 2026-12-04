@@ -619,6 +619,7 @@ pub const WAIVABLE_CHECKS: &[&str] = &[
     "near-clones",
     "panics",
     "pass-through",
+    "shutdown",
     "stringly",
     "uuid-not-v7",
     "validation-drift",

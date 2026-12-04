@@ -7749,6 +7749,174 @@ fn an_even_split_is_below_the_audit_floor() {
     );
 }
 
+// ── shutdown: a process that will not stop when asked ─────────────────────
+
+const SHUTDOWN_FIXTURE: &str = "tests/fixtures/shutdown";
+
+/// The rows of `shutdown` on its fixture, every score.
+fn shutdown_rows() -> String {
+    String::from_utf8_lossy(&ur_stdout(&["--root", SHUTDOWN_FIXTURE, "shutdown"])).to_string()
+}
+
+/// The row for `kind` in `in` (the enclosing fn), if any.
+fn shutdown_row<'a>(s: &'a str, kind: &str, in_fn: &str) -> Option<&'a str> {
+    s.lines().find(|l| {
+        let c: Vec<&str> = l.split('\t').collect();
+        c.len() == 5 && c[0] == kind && c[3] == in_fn
+    })
+}
+
+/// The defect the check was written for: a server-streaming RPC that never
+/// watches the stop signal, under `serve_with_shutdown` with no deadline. The
+/// service caught SIGTERM and then waited ninety seconds for SIGKILL.
+#[test]
+fn a_stream_that_never_watches_stop_holds_a_graceful_shutdown_open() {
+    let s = shutdown_rows();
+    let row = shutdown_row(&s, "stream-holds-shutdown", "Revocations::watch")
+        .unwrap_or_else(|| panic!("the revocation stream must be reported:\n{s}"));
+    assert!(row.contains("\t0.90\t"), "no deadline is the gating tier:\n{row}");
+    assert!(row.contains("grpc.rs:8"), "the row names the shutdown that waits:\n{row}");
+    assert!(shutdown_row(&s, "stream-holds-shutdown", "events").is_some(), "SSE too:\n{s}");
+}
+
+/// The repair, and the shapes that hold nothing open, must stay quiet: a
+/// stream with `take_until(stop…)`, a unary RPC, and a WebSocket whose pump
+/// (one call away) selects on the shutdown token.
+#[test]
+fn a_stream_that_ends_on_stop_is_not_reported() {
+    let s = shutdown_rows();
+    for quiet in ["Revocations::follow", "Revocations::status", "ws"] {
+        assert!(
+            !s.lines().any(|l| l.split('\t').nth(3) == Some(quiet)),
+            "`{quiet}` ends on the stop signal or holds nothing open:\n{s}"
+        );
+    }
+}
+
+/// Ctrl-C works on a laptop; `systemctl stop` sends SIGTERM. A server that
+/// drains on the one and not the other is killed mid-request in production.
+#[test]
+fn a_server_that_handles_ctrl_c_and_not_sigterm_is_reported() {
+    let s = shutdown_rows();
+    let row = shutdown_row(&s, "sigint-only", "bin::laptop::main")
+        .unwrap_or_else(|| panic!("laptop.rs handles ctrl_c only:\n{s}"));
+    assert!(row.contains("\t0.90\t"), "{row}");
+    // The gRPC binary handles both, through a helper `main` calls.
+    assert!(!s.contains("bin::grpc::main"), "on_terminate handles SIGTERM:\n{s}");
+    // actix-web's HttpServer installs its own SIGTERM handling.
+    assert!(!s.contains("bin::actix"), "{s}");
+    assert!(shutdown_row(&s, "no-signal", "bin::bare::main").is_some(), "{s}");
+}
+
+/// A fn's own signature is not a call. `fn main(` read as a call to `main`
+/// joined every binary's graph to every other's, so one binary's SIGTERM
+/// handler silenced the rule for all of them.
+#[test]
+fn one_binarys_signal_handler_does_not_cover_another() {
+    let s = shutdown_rows();
+    assert!(shutdown_row(&s, "sigint-only", "bin::laptop::main").is_some(), "{s}");
+    assert!(shutdown_row(&s, "no-signal", "bin::bare::main").is_some(), "{s}");
+}
+
+#[test]
+fn loops_that_outlive_the_stop_signal_are_reported() {
+    let s = shutdown_rows();
+    let blind = shutdown_row(&s, "stop-blind-loop", "bin::worker::rounds")
+        .unwrap_or_else(|| panic!("`rounds` holds `stop` and never reads it:\n{s}"));
+    assert!(blind.contains("\t0.50\t"), "{blind}");
+    let retry = shutdown_row(&s, "stop-blind-loop", "bin::worker::connect_until_up")
+        .unwrap_or_else(|| panic!("{s}"));
+    assert!(retry.contains("\t0.30\t"), "a loop with an exit of its own ranks lower:\n{retry}");
+    assert!(!s.contains("careful_rounds"), "a select! arm on `stop` reads it:\n{s}");
+    // One `spawn_blocking` loop has no exit; the other breaks.
+    let blocking: Vec<&str> = s.lines().filter(|l| l.starts_with("blocking-forever\t")).collect();
+    assert_eq!(blocking.len(), 1, "{s}");
+    assert!(blocking[0].contains("worker.rs:11"), "{s}");
+}
+
+/// Moothall's own shape, which the first version of this check missed on the
+/// real tree: the stream type is an alias (`Response<EventStream>`), not
+/// tonic's associated `…Stream`, and the loop feeding it is in a spawned helper.
+#[test]
+fn a_stream_behind_a_type_alias_fed_by_a_spawned_helper_is_reported() {
+    let s = shutdown_rows();
+    assert!(shutdown_row(&s, "stream-holds-shutdown", "Feed::subscribe").is_some(), "{s}");
+}
+
+/// A stream that yields one reply and ends holds a shutdown no longer than a
+/// unary call. On a real tree this was the only false positive of its rule.
+#[test]
+fn a_one_shot_stream_is_not_reported() {
+    let s = shutdown_rows();
+    assert!(!s.contains("Feed::reply"), "{s}");
+}
+
+/// Calls resolve by shape. `stopping::Shutdown::on_signal()` must reach the
+/// SIGTERM handler in `impl Shutdown` — dropping `Type::f(…)` calls to keep
+/// `ReceiverStream::new` out of the graph lost exactly this on a real server.
+#[test]
+fn a_handler_behind_an_associated_fn_counts() {
+    let s = shutdown_rows();
+    assert!(!s.contains("bin::chassis"), "Shutdown::on_signal handles SIGTERM:\n{s}");
+}
+
+/// `Some("serve") => serve_http()`: a call after `=>` is a call. Treating a
+/// lone `>` as the end of a path cut `main` off from its server.
+#[test]
+fn a_server_reached_through_a_match_arm_is_followed() {
+    let s = shutdown_rows();
+    assert!(shutdown_row(&s, "no-signal", "bin::dispatch::serve_http").is_some(), "{s}");
+}
+
+/// A spawned task is cancelled when `main` returns, so its loop cannot make a
+/// stop wait; and a fn whose *name* is a stop word (`drain`) holds no signal.
+/// Both were false positives on real trees.
+#[test]
+fn a_spawned_loop_and_a_batch_drain_are_not_reported() {
+    let s = shutdown_rows();
+    assert!(!s.contains("accept_in_background"), "{s}");
+    assert!(!s.contains("bin::worker::drain"), "{s}");
+}
+
+/// `audit` hides the loops that have an exit of their own and gates on the two
+/// rules that leave a stop hanging with nothing to bound it.
+#[test]
+fn audit_gates_shutdown_on_its_top_tier() {
+    let out = ur()
+        .args(["--root", SHUTDOWN_FIXTURE, "--all-stdout", "audit", "--only", "shutdown"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "four rows gate");
+    let s = String::from_utf8_lossy(&out.stdout);
+    assert!(s.contains("audit: 4 gating"), "{s}");
+    assert!(!s.contains("connect_until_up"), "0.30 is below the audit floor:\n{s}");
+}
+
+#[test]
+fn shutdown_rows_can_be_waived_per_rule() {
+    let out = ur_stdout(&["--root", SHUTDOWN_FIXTURE, "shutdown", "--suggest-waivers"]);
+    let s = String::from_utf8_lossy(&out);
+    assert!(s.contains("// unruster: ok(shutdown/sigint-only)"), "{s}");
+}
+
+/// Without a graceful shutdown nothing waits for a stream: SIGTERM either
+/// kills the process or the handler drops the server. No row either way.
+#[test]
+fn a_stream_without_a_graceful_shutdown_is_not_reported() {
+    let dir = scratch("shutdown-no-graceful");
+    std::fs::write(
+        dir.join("src/lib.rs"),
+        r#"
+pub async fn events(State(s): State<AppState>) -> Sse<impl Stream> {
+    Sse::new(BroadcastStream::new(s.tx.listen()))
+}
+"#,
+    )
+    .unwrap();
+    let out = ur_stdout(&["--root", dir.to_str().unwrap(), "shutdown"]);
+    assert!(rows_of(&out).is_empty(), "{}", String::from_utf8_lossy(&out));
+}
+
 // ── scope: test-support crates ────────────────────────────────────────────
 
 /// Every package in `tests/fixtures/testcrate`, as `unruster inventory` sees it.

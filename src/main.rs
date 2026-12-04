@@ -49,6 +49,7 @@ mod pass_through;
 mod self_check;
 mod semantic;
 mod show;
+mod shutdown;
 mod stringly;
 mod suppress;
 mod takes_mut;
@@ -211,7 +212,7 @@ struct Cli {
 enum Cmd {
     /// One-shot ranked sweep: run the whole check battery (divergence,
     /// enum-coverage --all, dead-code, conversion-pairs, uuid-not-v7, error-swallows,
-    /// clones, config-drift, builder-drift, data-loss casts, stringly, god
+    /// shutdown, clones, config-drift, builder-drift, data-loss casts, stringly, god
     /// fns, pass-through) as severity-ordered sections. Exits 1 while gating
     /// findings remain — the agent-loop entry point:
     /// `until unruster audit; do <fix>; done`. `error-swallows` and `clones`
@@ -453,6 +454,13 @@ enum Cmd {
     /// outnumbered the raw one is — three-to-one is someone who missed a line,
     /// one-to-one is two different jobs in one scope.
     ArithDrift(ArithDriftArgs),
+    /// Find processes that will not stop when asked: a streaming endpoint
+    /// (gRPC server stream, SSE, WebSocket) that never watches the stop signal
+    /// while a graceful shutdown waits for it, a server that handles Ctrl-C
+    /// but not SIGTERM (what `systemctl stop` sends), an awaiting `loop` that
+    /// ignores the stop signal its fn holds, a `spawn_blocking` loop with no
+    /// exit. BEST-EFFORT: prove a fix with a test that sends SIGTERM.
+    Shutdown(ShutdownArgs),
     /// Find pass-through wrappers: fns whose body is a single call/expression.
     PassThrough(PassThroughArgs),
     /// Print one design-audit playbook section (repair recipe) by topic,
@@ -640,6 +648,7 @@ fn cmd_name(cmd: &Cmd) -> &'static str {
         Cmd::ErrorSwallows(_) => "error-swallows",
         Cmd::Panics(_) => "panics",
         Cmd::ArithDrift(_) => "arith-drift",
+        Cmd::Shutdown(_) => "shutdown",
         Cmd::PassThrough(_) => "pass-through",
         Cmd::Explain(_) => "explain",
         Cmd::Casts(_) => "casts",
@@ -698,6 +707,7 @@ impl Cmd {
             | Cmd::ErrorSwallows(_)
             | Cmd::Panics(_)
             | Cmd::ArithDrift(_)
+            | Cmd::Shutdown(_)
             | Cmd::PassThrough(_)
             | Cmd::Explain(_)
             | Cmd::Casts(_)
@@ -764,6 +774,7 @@ impl Cmd {
             | Cmd::ErrorSwallows(_)
             | Cmd::Panics(_)
             | Cmd::ArithDrift(_)
+            | Cmd::Shutdown(_)
             | Cmd::PassThrough(_)
             | Cmd::Explain(_)
             | Cmd::Casts(_)
@@ -1664,6 +1675,16 @@ struct ArithDriftArgs {
 }
 
 #[derive(Args)]
+struct ShutdownArgs {
+    /// Drop rows below this score. `audit` uses 0.4, which hides the loops
+    /// that have an exit of their own (just not on stop); 0.8 is the tier it
+    /// gates on — a stream that holds a deadline-less graceful shutdown open,
+    /// or a server that handles Ctrl-C and not SIGTERM.
+    #[arg(long, default_value_t = 0.0)]
+    min_score: f64,
+}
+
+#[derive(Args)]
 struct ContractDriftArgs {
     /// The function, method, or macro whose contract to reconstruct. Same
     /// target forms as `callers`: bare name, `Type::method`, `.method`,
@@ -2006,7 +2027,9 @@ fn traits_of(cmd: &Cmd) -> CmdTraits {
         // A reader who believes the note goes off and invents a parallel
         // `// NOTE (unruster … false positive)` convention this tool cannot
         // read, which is exactly what happened on a real codebase.
-        Cmd::Panics(_) | Cmd::ArithDrift(_) | Cmd::PassThrough(_) => t.waivers(),
+        Cmd::Panics(_) | Cmd::ArithDrift(_) | Cmd::PassThrough(_) | Cmd::Shutdown(_) => {
+            t.waivers()
+        }
 
         Cmd::Inventory(_)
         | Cmd::Impls(_)
@@ -2045,6 +2068,7 @@ const WAIVER_AWARE_NAMES: &[&str] = &[
     "near-clones",
     "panics",
     "pass-through",
+    "shutdown",
     "stringly",
     "uuid-not-v7",
     "validation-drift",
@@ -2737,6 +2761,7 @@ fn dispatch(
             },
         ),
         Cmd::ArithDrift(a) => arith_drift::run(ctx, a.min_score),
+        Cmd::Shutdown(a) => shutdown::run(ctx, a.min_score),
         Cmd::PassThrough(a) => pass_through::run(ctx, a.max_loc),
         Cmd::Explain(_) => unreachable!("handled before the tree scan"),
         Cmd::Casts(a) => casts::run(ctx, &a.class, a.by, a.hide_widen, a.include_unsafe_ptr),

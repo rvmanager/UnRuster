@@ -29,7 +29,8 @@ use crate::metrics::SortKey;
 use crate::parse::ParsedFile;
 use crate::{
     arith_drift, casts, concepts, conversion_pairs, dead_code, doc_drift, error_swallows, metrics,
-    near_clones, panics, parallel_matches, pass_through, stringly, uuid_not_v7, validation, vocabulary,
+    near_clones, panics, parallel_matches, pass_through, shutdown, stringly, uuid_not_v7,
+    validation, vocabulary,
 };
 
 /// Cyclomatic-complexity threshold above which a fn counts as an audit
@@ -118,6 +119,7 @@ pub const CHECKS: &[&str] = &[
     "uuid-not-v7",
     "error-swallows",
     "panics",
+    "shutdown",
     "clones",
     "near-clones",
     "concepts",
@@ -205,6 +207,7 @@ pub fn rerun_cmd(check: &str) -> String {
         "config-drift" => format!("config-drift --min-score {}", CONFIG_DRIFT_MIN_SCORE),
         "builder-drift" => format!("builder-drift --min-score {}", BUILDER_DRIFT_MIN_SCORE),
         "arith-drift" => format!("arith-drift --min-score {}", ARITH_DRIFT_MIN_SCORE),
+        "shutdown" => format!("shutdown --min-score {}", shutdown::AUDIT_MIN_SCORE),
         "casts" => format!(
             "casts --class {}",
             CAST_CLASSES
@@ -238,6 +241,7 @@ fn tier_floor(check: &str) -> f64 {
     match check {
         "error-swallows" => crate::error_swallows::GATING_SCORE,
         "panics" => crate::panics::GATING_SCORE,
+        "shutdown" => crate::shutdown::GATING_SCORE,
         "clones" => crate::clones::GATING_SCORE,
         "near-clones" => crate::near_clones::GATING_SCORE,
         "concepts" => crate::concepts::GATING_SCORE,
@@ -467,7 +471,7 @@ pub fn run_silent_battery(
     // `sel` is honoured here as well as in `run`. It has to be: this is the
     // baseline half of `--since`, and a baseline that ran a check the current
     // run skipped reports every one of that check's findings as `gone`.
-    let checks: [(&str, &dyn Fn() -> anyhow::Result<usize>); 22] = [
+    let checks: [(&str, &dyn Fn() -> anyhow::Result<usize>); 23] = [
         ("divergence", &|| {
             divergence::run(ctx, None, cfg.divergence_min_score)
         }),
@@ -530,6 +534,7 @@ pub fn run_silent_battery(
         }),
         ("error-swallows", &|| error_swallows::run(ctx, cfg.swallows)),
         ("panics", &|| panics::run(ctx, cfg.panics)),
+        ("shutdown", &|| shutdown::run(ctx, shutdown::AUDIT_MIN_SCORE)),
         ("casts", &|| {
             casts::run(ctx, cfg.cast_classes, None, false, cfg.include_unsafe_ptr)
         }),
@@ -977,6 +982,22 @@ pub fn run(
         Gate::Tiered,
         Some(ERROR_SWALLOWS_TOP),
         &mut || panics::run_counted(ctx, panic_opts()),
+    )?;
+    section(
+        &format!(
+            "[high] shutdown — a process that will not stop when asked; gating at score \
+             >= {:.2} (explain: shutdown)",
+            shutdown::GATING_SCORE
+        ),
+        "shutdown",
+        // Tiered: the rows that gate are the stops that hang with nothing to
+        // bound them (a stream holding a deadline-less graceful shutdown open)
+        // and the server whose graceful path systemd never triggers. The loop
+        // rules are leads — reading tokens cannot tell a loop that ends with
+        // its channel from one that runs forever.
+        Gate::Tiered,
+        Some(20),
+        &mut || shutdown::run_counted(ctx, shutdown::AUDIT_MIN_SCORE),
     )?;
     section(
         &format!(
