@@ -13,7 +13,7 @@ struct Hit {
     ///   ".ok" | ".err" | ".unwrap_or_default" | ".unwrap_or_else" |
     ///   ".unwrap_or" | ".map_err(|_|...)"
     /// Syntactic swallows:
-    ///   "match-err-wild" | "if-let-ok" | "while-let-ok" | "let-_"
+    ///   "match-err-wild" | "match-err-return" | "if-let-ok" | "while-let-ok" | "let-_"
     kind: &'static str,
     file: String,
     line: usize,
@@ -70,7 +70,7 @@ impl Hit {
             // still in the type, so it can still be acted on.
             ".ok" | ".err" | "if-let-ok" | "while-let-ok" => 0.20,
             // Cause replaced, failure still propagates — the sanitization shape.
-            ".map_err(|_|)" => 0.05,
+            ".map_err(|_|)" | "match-err-return" => 0.05,
             _ => 0.15,
         };
         // A site the benign classifier already cleared contributes no effect
@@ -402,6 +402,7 @@ struct SwallowVisitor<'a> {
     /// control never continues past it, so nothing is silently swallowed. On
     /// this codebase six of the seven `.ok` rows were this idiom.
     propagated: HashSet<(usize, usize)>,
+    options: OptionOracle<'a>,
     hits: Vec<Hit>,
 }
 
@@ -448,30 +449,198 @@ const SHAPE_PRESERVING: &[&str] = &[
     "and_then", "flatten", "inspect",
 ];
 
-/// Is this call chain's value definitively an `Option`?
+/// What the visitor can tell about which values are `Option`s — the question
+/// every `.unwrap_or_*` row turns on, since an `Option` has no error to
+/// swallow.
 ///
-/// `.unwrap_or_default()` on an `Option` is not error swallowing — there is no
-/// error. The check cannot infer types, but it does not need to: a chain that
-/// bottoms out in `.last()` / `.get()` / `.find()` has no `Result` anywhere in
-/// it. Nine of twenty-two rows on this codebase were
-/// `path.segments.last().map(…).unwrap_or_default()`.
-fn receiver_is_option(mut e: &syn::Expr) -> bool {
-    for _ in 0..8 {
-        let syn::Expr::MethodCall(mc) = peel_grouping(e) else {
-            return false;
-        };
-        let name = mc.method.to_string();
-        if OPTION_SOURCES.contains(&name.as_str()) {
-            return true;
-        }
-        if !SHAPE_PRESERVING.contains(&name.as_str()) {
-            return false;
-        }
-        e = &mc.receiver;
-    }
-    false
+/// The check infers no types. It reads the evidence the source writes down:
+/// the method a chain bottoms out in, the declared return type of a crate fn,
+/// the declared type of a parameter or field, and the arity of the fallback a
+/// call is handed. BEST-EFFORT throughout — names are matched by last segment
+/// and a name declared two ways is dropped as ambiguous, so the answer is
+/// "provably an `Option`" or "no claim", never a guess in the other direction.
+struct OptionOracle<'a> {
+    sigs: &'a crate::semantic::FnSigIndex,
+    /// Crate fn last-name → takes no arguments (receiverless, no params).
+    /// A name declared both ways is absent.
+    nullary_fns: &'a std::collections::HashMap<String, bool>,
+    /// This file's names bound by `let name = || …` / `move || …` and never
+    /// bound any other way.
+    nullary_locals: HashSet<String>,
+    /// This file's parameter names declared `Option<…>` and never declared
+    /// otherwise.
+    option_params: HashSet<String>,
 }
 
+/// Zero-argument fns outside the tree that are passed to `.unwrap_or_else` by
+/// name: the clock, fresh ids, empty values. None of them could be handed an
+/// error, so a fallback naming one is an `Option`'s.
+const KNOWN_NULLARY: &[&str] = &[
+    "now", "now_v7", "now_v1", "new_v4", "new_v7", "new", "default", "today", "nil", "empty",
+];
+
+/// Fallbacks that consume one `Option`/`Result` layer: a value that is
+/// defaulted *again* after one of them is the inner `Option` the first one
+/// left (`.unwrap_or_else(|e| { warn!(..); None }).map(..).unwrap_or_default()`).
+const FALLBACKS: &[&str] = &["unwrap_or_else", "unwrap_or", "unwrap_or_default"];
+
+impl OptionOracle<'_> {
+    /// Is this expression's value definitively an `Option`?
+    ///
+    /// `.unwrap_or_default()` on an `Option` is not error swallowing — there
+    /// is no error. Nine of twenty-two rows on the codebase this was first
+    /// built against were `path.segments.last().map(…).unwrap_or_default()`;
+    /// the later shapes are each a field report (FIELD_REPORTS 2026-12-06 #5,
+    /// #6, #12): a branch whose arms are lookups, the `Option` left after `?`,
+    /// a crate fn declared `-> Option<…>`, a parameter declared `Option<…>`.
+    fn is_option(&self, e: &syn::Expr) -> bool {
+        self.is_option_at(e, 0)
+    }
+
+    fn is_option_at(&self, e: &syn::Expr, depth: usize) -> bool {
+        if depth > 8 {
+            return false;
+        }
+        let d = depth + 1;
+        match peel_grouping(e) {
+            syn::Expr::MethodCall(mc) => {
+                let name = mc.method.to_string();
+                OPTION_SOURCES.contains(&name.as_str())
+                    || FALLBACKS.contains(&name.as_str())
+                    || self.sigs.return_type(&name) == Some("Option")
+                    || (SHAPE_PRESERVING.contains(&name.as_str()) && self.is_option_at(&mc.receiver, d))
+            }
+            // `….await?` — the error went to the caller; what is left is the
+            // success value, and defaulting it is defaulting an `Option`.
+            syn::Expr::Try(_) => true,
+            syn::Expr::Await(a) => self.is_option_at(&a.base, d),
+            syn::Expr::Call(c) => match peel_grouping(&c.func) {
+                syn::Expr::Path(p) => p.path.segments.last().is_some_and(|s| {
+                    s.ident == "Some" || self.sigs.return_type(&s.ident.to_string()) == Some("Option")
+                }),
+                _ => false,
+            },
+            syn::Expr::Path(p) => p
+                .path
+                .get_ident()
+                .is_some_and(|i| self.option_params.contains(&i.to_string())),
+            // A field whose every declaration in the tree is `Option<…>`.
+            syn::Expr::Field(f) => match &f.member {
+                syn::Member::Named(n) => {
+                    let name = n.to_string();
+                    let mut decls = self.sigs.field_types.iter().filter(|((_, f), _)| *f == name).peekable();
+                    decls.peek().is_some() && decls.all(|(_, ty)| ty == "Option")
+                }
+                syn::Member::Unnamed(_) => false,
+            },
+            syn::Expr::If(i) => match &i.else_branch {
+                Some((_, els)) => self.block_is_option(&i.then_branch, d) && self.is_option_at(els, d),
+                None => false,
+            },
+            syn::Expr::Block(b) => self.block_is_option(&b.block, d),
+            syn::Expr::Match(m) => !m.arms.is_empty() && m.arms.iter().all(|a| self.is_option_at(&a.body, d)),
+            _ => false,
+        }
+    }
+
+    fn block_is_option(&self, b: &syn::Block, depth: usize) -> bool {
+        matches!(b.stmts.last(), Some(syn::Stmt::Expr(tail, None)) if self.is_option_at(tail, depth))
+    }
+
+    /// `Option::unwrap_or_else` takes `||`; `Result::unwrap_or_else` receives
+    /// the error as `|e|`. The arity alone settles which one this is — the same
+    /// free discriminator that distinguishes `.ok()?` from a bare `.ok()`. A
+    /// fallback passed by name has an arity too: a local `let value = move ||
+    /// …`, a crate fn with no parameters (`Self::defaults`), or the clock
+    /// (`Utc::now`) could not be handed an error.
+    fn fallback_is_nullary(&self, e: &syn::ExprMethodCall) -> bool {
+        match e.args.first().map(peel_grouping) {
+            Some(syn::Expr::Closure(c)) => c.inputs.is_empty(),
+            Some(syn::Expr::Path(p)) => {
+                let Some(last) = p.path.segments.last().map(|s| s.ident.to_string()) else {
+                    return false;
+                };
+                if p.path.segments.len() == 1 && self.nullary_locals.contains(&last) {
+                    return true;
+                }
+                match self.nullary_fns.get(&last) {
+                    Some(nullary) => *nullary,
+                    None => KNOWN_NULLARY.contains(&last.as_str()),
+                }
+            }
+            _ => false,
+        }
+    }
+}
+
+/// Every crate fn's last name → whether it takes no arguments at all. A name
+/// declared with and without arguments maps to `false`, so only an
+/// unambiguous nullary fn reads as one.
+fn nullary_fns(files: &[crate::parse::ParsedFile]) -> std::collections::HashMap<String, bool> {
+    struct V<'a>(&'a mut std::collections::HashMap<String, bool>);
+    impl<'ast> Visit<'ast> for V<'_> {
+        fn visit_signature(&mut self, sig: &'ast syn::Signature) {
+            let nullary = sig.inputs.is_empty();
+            self.0
+                .entry(sig.ident.to_string())
+                .and_modify(|n| *n &= nullary)
+                .or_insert(nullary);
+        }
+    }
+    let mut out = std::collections::HashMap::new();
+    for f in files {
+        V(&mut out).visit_file(&f.ast);
+    }
+    out
+}
+
+/// One file's nullary local closures and `Option`-typed parameters, each name
+/// kept only if it is never bound another way in the file. File-wide rather
+/// than per fn: a name bound two ways is dropped, which is the safe direction.
+fn file_option_names(file: &syn::File) -> (HashSet<String>, HashSet<String>) {
+    #[derive(Default)]
+    struct V {
+        nullary: HashSet<String>,
+        option: HashSet<String>,
+        other: HashSet<String>,
+    }
+    impl<'ast> Visit<'ast> for V {
+        fn visit_local(&mut self, l: &'ast syn::Local) {
+            if let syn::Pat::Ident(p) = &l.pat {
+                let name = p.ident.to_string();
+                match l.init.as_ref().map(|i| peel_grouping(&i.expr)) {
+                    Some(syn::Expr::Closure(c)) if c.inputs.is_empty() => {
+                        self.nullary.insert(name);
+                    }
+                    _ => {
+                        self.other.insert(name);
+                    }
+                }
+            }
+            visit::visit_local(self, l);
+        }
+        fn visit_fn_arg(&mut self, a: &'ast syn::FnArg) {
+            if let syn::FnArg::Typed(pt) = a {
+                if let syn::Pat::Ident(p) = &*pt.pat {
+                    let name = p.ident.to_string();
+                    if crate::ast::type_last_segment(&pt.ty).as_deref() == Some("Option") {
+                        self.option.insert(name);
+                    } else {
+                        self.other.insert(name);
+                    }
+                }
+            }
+            visit::visit_fn_arg(self, a);
+        }
+    }
+    let mut v = V::default();
+    v.visit_file(file);
+    let mut nullary = v.nullary;
+    let mut option = v.option;
+    nullary.retain(|n| !v.other.contains(n) && !option.contains(n));
+    option.retain(|n| !v.other.contains(n));
+    (nullary, option)
+}
 
 /// Does every path out of this block leave the enclosing function or loop?
 /// Only the last statement is inspected: an early `return` buried mid-block
@@ -493,13 +662,6 @@ fn block_diverges(b: &syn::Block) -> bool {
             let n = s.ident.to_string();
             n == "panic" || n == "unreachable" || n == "todo"
         }))
-}
-
-/// `Option::unwrap_or_else` takes `||`; `Result::unwrap_or_else` receives the
-/// error as `|e|`. The arity alone settles which one this is — the same free
-/// discriminator that distinguishes `.ok()?` from a bare `.ok()`.
-fn fallback_closure_is_nullary(e: &syn::ExprMethodCall) -> bool {
-    matches!(e.args.first(), Some(syn::Expr::Closure(c)) if c.inputs.is_empty())
 }
 
 impl<'a> SwallowVisitor<'a> {
@@ -696,6 +858,30 @@ fn map_err_discards(e: &syn::ExprMethodCall) -> bool {
     c.inputs.first().map(pat_is_discarded).unwrap_or(false)
 }
 
+/// Does this match arm's value carry an error onward: `return Err(…)`,
+/// `Err(…)` as the arm's value, `bail!(…)`, or a block ending in one of them?
+/// Such an arm drops the cause, not the failure.
+fn arm_yields_err(body: &syn::Expr) -> bool {
+    fn is_err_call(e: &syn::Expr) -> bool {
+        matches!(peel_grouping(e), syn::Expr::Call(c)
+            if matches!(peel_grouping(&c.func), syn::Expr::Path(p)
+                if p.path.segments.last().is_some_and(|s| s.ident == "Err")))
+    }
+    match peel_grouping(body) {
+        e if is_err_call(e) => true,
+        syn::Expr::Return(r) => r.expr.as_deref().is_some_and(is_err_call),
+        syn::Expr::Macro(m) => m.mac.path.segments.last().is_some_and(|s| s.ident == "bail"),
+        syn::Expr::Block(b) => match b.block.stmts.last() {
+            Some(syn::Stmt::Expr(tail, None)) => arm_yields_err(tail),
+            // With a `;` only a `return` still carries the value out.
+            Some(syn::Stmt::Expr(tail @ syn::Expr::Return(_), Some(_))) => arm_yields_err(tail),
+            Some(syn::Stmt::Macro(m)) => m.mac.path.segments.last().is_some_and(|s| s.ident == "bail"),
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
 /// `Err(_)` / `Err(_e)` — the error contents are discarded by the pattern.
 /// `Err(e)` is NOT flagged because the body may reference `e`.
 fn pat_is_err_swallow(p: &syn::Pat) -> bool {
@@ -743,7 +929,7 @@ impl<'ast, 'a> Visit<'ast> for SwallowVisitor<'a> {
         };
         if let Some(k) = kind {
             let benign = if matches!(k, ".unwrap_or_else" | ".unwrap_or_default")
-                && (fallback_closure_is_nullary(e) || receiver_is_option(&e.receiver))
+                && (self.options.fallback_is_nullary(e) || self.options.is_option(&e.receiver))
             {
                 // An Option has no error to swallow.
                 Some("option-default")
@@ -794,7 +980,15 @@ impl<'ast, 'a> Visit<'ast> for SwallowVisitor<'a> {
         for arm in &e.arms {
             if pat_is_err_swallow(&arm.pat) {
                 let line = line_of_span(arm.fat_arrow_token.spans[0]);
-                self.record("match-err-wild", line, &e.expr);
+                // `Err(_) => return Err(Unreadable(name))` replaces the cause
+                // and propagates the failure — `.map_err(|_| …)?` spelled as a
+                // match, and scored like it (FIELD_REPORTS 2026-12-06 #2).
+                let kind = if arm_yields_err(&arm.body) {
+                    "match-err-return"
+                } else {
+                    "match-err-wild"
+                };
+                self.record(kind, line, &e.expr);
                 break; // one report per match site
             }
         }
@@ -852,6 +1046,11 @@ impl<'ast, 'a> Visit<'ast> for SwallowVisitor<'a> {
             if let Some(init) = &l.init {
                 let benign = if is_infallible_write(&init.expr) {
                     Some("infallible-write")
+                } else if matches!(peel_grouping(&init.expr), syn::Expr::Try(_)) {
+                    // `let _ = call().map_err(..)?;` — the `?` sent the error
+                    // to the caller; `let _` drops only the success value
+                    // (FIELD_REPORTS 2026-12-06 #13).
+                    Some("propagated")
                 } else {
                     None
                 };
@@ -943,13 +1142,21 @@ pub fn run_counted(
     let files = ctx.files;
     let summary = ctx.summary;
     let mut all: Vec<Hit> = Vec::new();
+    let nullary = nullary_fns(files);
     for f in files {
+        let (nullary_locals, option_params) = file_option_names(&f.ast);
         let mut v = SwallowVisitor {
             include_unwrap_or,
             file: &display_path(&f.path),
             scope: ScopeTracker::new(f.module.as_str()).with_spans(ctx.spans),
             closure_tail: Vec::new(),
             propagated: HashSet::new(),
+            options: OptionOracle {
+                sigs: &ctx.sem.fn_sigs,
+                nullary_fns: &nullary,
+                nullary_locals,
+                option_params,
+            },
             hits: Vec::new(),
         };
         v.visit_file(&f.ast);

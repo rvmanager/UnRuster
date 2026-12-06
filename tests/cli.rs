@@ -13987,3 +13987,147 @@ fn a_fn_used_only_inside_view_or_json_is_not_dead_and_a_dead_one_still_is() {
         );
     }
 }
+
+// ── error-swallows: field reports 2026-12-06 #2, #5, #6, #12, #13 ──────────
+
+const SWALLOWS_FIXTURE: &str = "tests/fixtures/swallows";
+
+#[test]
+fn reported_option_defaults_and_propagations_do_not_gate_and_real_swallows_still_do() {
+    let out = String::from_utf8_lossy(&ur_stdout_allow_findings(&[
+        "--root",
+        SWALLOWS_FIXTURE,
+        "error-swallows",
+        "--top",
+        "0",
+    ]))
+    .to_string();
+    let rows = rows_of(out.as_bytes());
+    let gating: Vec<&str> = rows
+        .iter()
+        .filter(|r| r.split('\t').nth(1).and_then(|s| s.parse::<f64>().ok()).is_some_and(|s| s >= 0.55))
+        .map(String::as_str)
+        .collect();
+    // Only the three controls: `let _ = remove_file`, `Err(_) => {}` after a
+    // write, and a substituting fallback on a read.
+    assert_eq!(gating.len(), 3, "{out}");
+    assert!(gating.iter().all(|r| r.contains("\tcontrols\t")), "{out}");
+    // #2 is still listed, as the propagating kind, below the gate.
+    assert!(rows.iter().any(|r| r.starts_with("match-err-return\t0.40\t") && r.contains("load_from")), "{out}");
+    // #5, #6, #12, #13 are benign: Option defaults and a propagated `?`.
+    let all = ur_all(&["--root", SWALLOWS_FIXTURE, "error-swallows", "--top", "0"]);
+    assert!(all.contains("9 of these are benign"), "{all}");
+}
+
+#[test]
+fn audit_hides_the_reported_benign_swallows() {
+    let out = ur_all(&["--root", SWALLOWS_FIXTURE, "error-swallows", "--hide-infallible", "--hide-logged"]);
+    for fn_name in ["\tparam\t", "\tstepper\t", "\tmint\t", "\tensure\t", "\tConfig::load\t"] {
+        assert!(!out.contains(fn_name), "{fn_name} should be hidden as benign:\n{out}");
+    }
+}
+
+// ── dead-code: field reports 2026-12-06 #8 and #9 ──────────────────────────
+
+const DEADCODE_FIXTURE: &str = "tests/fixtures/deadcode";
+
+#[test]
+fn server_fns_live_through_their_struct_and_orphaned_methods_are_dead() {
+    let out = String::from_utf8_lossy(&ur_stdout_allow_findings(&["--root", DEADCODE_FIXTURE, "dead-code"]))
+        .to_string();
+    let dead: Vec<String> = rows_of(out.as_bytes())
+        .iter()
+        .filter_map(|r| r.split('\t').nth(2).map(str::to_string))
+        .collect();
+    // #8: used through `ServerAction::<OpenVisit>`, `SaveAll {}` (positional
+    // name) and `Ping {}` (`name = Ping`).
+    for live in ["open_visit", "save_everything", "ping_server"] {
+        assert!(!dead.iter().any(|d| d == live), "{live} is used through its struct:\n{out}");
+    }
+    // A local `check_in` inside a fully read `view!` is not a use of the fn.
+    assert!(dead.iter().any(|d| d == "check_in"), "{out}");
+    // Keyed by site: `OpenVisit` keeps the `#[server]` fn alive, not a plain
+    // `other::open_visit`.
+    assert!(dead.iter().any(|d| d == "other::open_visit"), "{out}");
+    // #9: nothing names `UserDomain`, so `Repo::new().get_user()` does not keep
+    // its `new` and `get_user` alive; `Repo`'s own stay alive.
+    for gone in ["UserDomain::new", "UserDomain::get_user", "UserDomain::only_here"] {
+        assert!(dead.iter().any(|d| d == gone), "{gone} should be dead:\n{out}");
+    }
+    assert!(!dead.iter().any(|d| d.starts_with("Repo::")), "{out}");
+    let all = ur_all(&["--root", DEADCODE_FIXTURE, "dead-code"]);
+    assert!(all.contains("2 a method of a type nothing in the tree names"), "{all}");
+}
+
+// ── validation-drift: field reports 2026-12-06 #10 and #11 ─────────────────
+
+const VALIDATION_FIXTURE: &str = "tests/fixtures/validation";
+
+#[test]
+fn only_a_write_that_skips_its_siblings_check_drifts() {
+    let out = String::from_utf8_lossy(&ur_stdout_allow_findings(&[
+        "--root",
+        VALIDATION_FIXTURE,
+        "validation-drift",
+        "--top",
+        "0",
+    ]))
+    .to_string();
+    let flagged: Vec<String> = rows_of(out.as_bytes())
+        .iter()
+        .filter_map(|r| r.split('\t').nth(3).map(str::to_string))
+        .collect();
+    // #10 `handle_get_sponsor` (siblings only mapped "" to None), #11
+    // `resume_session` (delegates), `session_shard` (private helper),
+    // `list_my_rewards` (a read beside writes): none of them drift.
+    assert_eq!(flagged, ["Rewards::redeem_reward"], "{out}");
+}
+
+#[test]
+fn a_none_that_is_the_fns_answer_is_still_a_guard() {
+    let out = String::from_utf8_lossy(&ur_stdout(&["--root", VALIDATION_FIXTURE, "asserts"])).to_string();
+    let none: Vec<String> = rows_of(out.as_bytes()).into_iter().filter(|r| r.starts_with("guard-return-none")).collect();
+    assert_eq!(none.len(), 1, "{out}");
+    assert!(none[0].contains("Discovery::sponsor_at"), "{out}");
+}
+
+// ── concepts: field reports 2026-12-06 #3 and #4 ───────────────────────────
+
+#[test]
+fn a_type_name_two_crates_declare_is_two_types() {
+    let out = String::from_utf8_lossy(&ur_stdout_allow_findings(&[
+        "--root",
+        "tests/fixtures/concepts",
+        "concepts",
+        "--top",
+        "0",
+    ]))
+    .to_string();
+    let rows = rows_of(out.as_bytes());
+    // #4: each crate's `Result` aliases its own `Error`.
+    assert!(!rows.iter().any(|r| r.starts_with("newtype\t")), "{out}");
+    // #3: `grant::KeyId` is not `seal::KeyId`, so `PublicKey::id` leaves the
+    // cluster; the two `seal` keys still share one, below the gate.
+    let sig: Vec<&String> = rows.iter().filter(|r| r.starts_with("signature\t")).collect();
+    assert_eq!(sig.len(), 1, "{out}");
+    assert!(sig[0].contains("\t2\t") && !sig[0].contains("grant/"), "{out}");
+    let score: f64 = sig[0].split('\t').nth(1).unwrap().parse().unwrap();
+    assert!(score < 0.70, "{out}");
+}
+
+// ── near-clones: field report 2026-12-06 #7 ────────────────────────────────
+
+#[test]
+fn a_per_rpc_wrapper_pair_ranks_below_the_gate_and_drift_still_gates() {
+    let out = ur_all(&["--root", "tests/fixtures/nearclones", "near-clones"]);
+    let score = |label: &str| -> f64 {
+        out.lines()
+            .find(|l| l.starts_with(label))
+            .and_then(|l| l.split('\t').nth(1))
+            .and_then(|s| s.parse().ok())
+            .unwrap_or_else(|| panic!("no {label} row:\n{out}"))
+    };
+    assert!(score("move_job/close_job\t") < 0.75, "{out}");
+    assert!(score("clamp_width/clamp_height\t") >= 0.75, "{out}");
+    assert!(out.contains("1 at score >= 0.75"), "{out}");
+}

@@ -49,7 +49,7 @@ adds the case to its tests (a not-a-finding case for a false positive, a seeded 
 - **Why it is wrong:** a missing capability, not a false row: every call, field use and closure inside a `view!` or `json!` body is invisible to callers, dead-code and the other checks, so the web portals are largely unanalysed while the gate says clean. Expected: parse `view!` (RSX-like) and `json!` bodies, at least for the Rust expressions inside them.
 - **Waived meanwhile:** nothing
 
-### 2026-12-06 #2 — error-swallows (match-err-wild): an `Err(_)` arm that returns an error — StoreBis   [open]
+### 2026-12-06 #2 — error-swallows (match-err-wild): an `Err(_)` arm that returns an error — StoreBis   [fixed in 0.1.100]
 
 - **Version:** unruster 0.1.98
 - **Command:** `unruster audit --gating-only`, from the StoreBis repository root
@@ -68,8 +68,9 @@ adds the case to its tests (a not-a-finding case for a false positive, a seeded 
 - **Why it is wrong:** `explain error-swallows` says `match … Err(_) =>` "drop error and value and carry on". This arm does not carry on: it returns an error, so the failure propagates and only its cause is replaced, which is exactly `.map_err(|_| Unreadable(name))?`, the kind the check ranks as "still propagates, so the caller can act" and keeps under the gate. Dropping the cause is deliberate here (a credential file's I/O error may quote its contents' path or more). Expected: an `Err(_)` arm whose body is `return Err(…)` (or `Err(…)` as the match's value in a `?`/return position) scores as `.map_err(|_|)`, not as a swallow.
 - **Waived meanwhile:** `// unruster: ok(error-swallows/match-err-wild) 2026-12-06 — the arm returns an error, only the cause is dropped (by design) — unruster FIELD_REPORTS 2026-12-06 #2`, above `Server/Toolbox/storebis-config/src/credentials.rs:99`
 - **Also in TorqStead** (same version and command): `Server/Toolbox/tq-config/src/credentials.rs:100` (the same code), and `Server/Dyno/src/yap.rs:127`, `match self.seen.lock() { Ok(seen) => pick(&seen), Err(_) => return Err("the stand-in's record is poisoned".into()) }`, scored `io` though a `Mutex::lock` is no I/O. Waived there with this report's number.
+- **Resolution (0.1.100):** an `Err(_)` arm whose value is an error (`return Err(…)`, `Err(…)`, `bail!`) is its own kind, `match-err-return`, scored like `.map_err(|_|)` (io: 0.40, below the gate). The waivers above no longer earn anything; `unruster waivers --orphaned` lists them. Test: `tests/fixtures/swallows`.
 
-### 2026-12-06 #3 — concepts (signature): two different `KeyId` types matched by name across crates — StoreBis   [open]
+### 2026-12-06 #3 — concepts (signature): two different `KeyId` types matched by name across crates — StoreBis   [fixed in 0.1.100]
 
 - **Version:** unruster 0.1.98
 - **Command:** `unruster audit --gating-only`, from the StoreBis repository root
@@ -87,8 +88,9 @@ adds the case to its tests (a not-a-finding case for a false positive, a seeded 
   ```
 - **Why it is wrong:** the "one interface" is two unrelated types that share a spelling: `storebis_grant::KeyId` is an 8-byte array alias, `storebis_seal::KeyId` a 16-byte newtype, for different keys under different specifications. No common declaration could serve both without coupling the grant crate to the sealed format. Within storebis-seal, `Key::id` computes a key's id and `Header::key_id` reads the reference to it a header carries: the concept is declared once (`KeyId`), and these are its producer and a reader, not two copies. Expected: resolve the return type's path (crate-qualified) before clustering signatures, so a type name declared separately in two crates is two types; and do not report a producer and an accessor of one newtype as cognates.
 - **Waived meanwhile:** `// unruster: ok(concepts/signature:id) 2026-12-06 — storebis_grant::KeyId and storebis_seal::KeyId are different types — unruster FIELD_REPORTS 2026-12-06 #3`, above `Server/Toolbox/storebis-grant/src/lib.rs:153`
+- **Resolution (0.1.100):** a type name declared in more than one crate is qualified by the declaring crate before signatures and newtype targets are compared, so `storebis_grant::KeyId` and `storebis_seal::KeyId` are two types. `Key::id` and `Header::key_id`, one crate and one type, still share a cluster, as an advisory pair at 0.58. Test: `tests/fixtures/concepts`.
 
-### 2026-12-06 #4 — concepts (newtype): two crates' `Result` aliases over their own `Error` reported as one concept — TorqStead   [open]
+### 2026-12-06 #4 — concepts (newtype): two crates' `Result` aliases over their own `Error` reported as one concept — TorqStead   [fixed in 0.1.100]
 
 - **Version:** unruster 0.1.98
 - **Command:** `unruster audit --gating-only`, from the TorqStead repository root
@@ -104,8 +106,9 @@ adds the case to its tests (a not-a-finding case for a false positive, a seeded 
   ```
 - **Why it is wrong:** the two aliases name different types: each `Error` is its own crate's enum, with unrelated variants. A crate-local `Result<T>` over the crate's `Error` is the standard Rust idiom (std::io::Result, fmt::Result), not a duplicated concept; merging them would couple a Wallet pass signer to the edge devices' link. Same root as #3: the alias's target is compared by spelling (`Error`) instead of by the resolved, crate-qualified path. Expected: resolve `Error` per crate before clustering; and treat `type Result<T> = std::result::Result<T, <this crate's Error>>` as idiomatic, never a duplicate.
 - **Waived meanwhile:** the line `--suggest-waivers` prints, above `Server/Toolbox/tq-edge/src/lib.rs:63`, reason naming this report.
+- **Resolution (0.1.100):** same fix as #3: each crate's `Error` is its own type, so the two `Result` aliases no longer cluster. Test: `tests/fixtures/concepts`.
 
-### 2026-12-06 #5 — error-swallows (.unwrap_or_default): a Leptos query-map lookup scored as I/O — TorqStead   [open]
+### 2026-12-06 #5 — error-swallows (.unwrap_or_default): a Leptos query-map lookup scored as I/O — TorqStead   [fixed in 0.1.100]
 
 - **Version:** unruster 0.1.98
 - **Command:** `unruster audit --gating-only`, from the TorqStead repository root
@@ -120,8 +123,9 @@ adds the case to its tests (a not-a-finding case for a false positive, a seeded 
   ```
 - **Why it is wrong:** nothing failed and nothing did I/O. `query.read()` is a Leptos signal read (a borrow of the current `ParamsMap`), and `ParamsMap::get` returns `Option<String>`: `None` means the address has no such parameter, and "" is exactly what the page means by an absent one. There is no `Result` anywhere in the chain. The `io` effect seems to come from the method name `read`. Expected: classify the effect from the receiver's type, or at least do not treat `.read()`/`.read_untracked()` on a signal (Leptos `use_query_map`, `RwSignal`, `Memo`) as I/O; an `Option` from a map `get` is absence, not a swallowed failure.
 - **Waived meanwhile:** the line `--suggest-waivers` prints, above `Server/Showroom/src/app.rs:1452`, reason naming this report.
+- **Resolution (0.1.100):** a receiver that is an `if`/`match`/block counts as an `Option` when every branch is one (here two map lookups), so the site is an `option-default` (benign). Test: `tests/fixtures/swallows`.
 
-### 2026-12-06 #6 — error-swallows (.unwrap_or_else): `Option` fallbacks with an `unknown` effect gate at 0.65 — TorqStead   [open]
+### 2026-12-06 #6 — error-swallows (.unwrap_or_else): `Option` fallbacks with an `unknown` effect gate at 0.65 — TorqStead   [fixed in 0.1.100]
 
 - **Version:** unruster 0.1.98
 - **Command:** `unruster audit --gating-only`, from the TorqStead repository root
@@ -140,8 +144,9 @@ adds the case to its tests (a not-a-finding case for a false positive, a seeded 
   ```
 - **Why it is wrong:** at 662 the effect is not unknown: `shift_day` is a local, visible, I/O-free function whose only fallible step is a `parse().ok()` of a string in hand, i.e. `decode`, the lowest tier; the fallback (the stepper stays on the shown day) is the documented behaviour of a function that answers "no such day". At 747 the dropped error is not lost: the component renders `day`'s `Err` in its view (app.rs, the `Transition` below), and these closures only pick the date to label the stepper with meanwhile. Both are UI display policies with no external effect, yet score above the 0.55 gate only because the effect is `unknown` and the fallback substitutes. Expected: infer the effect of a call to a crate-local function from its body (pure → decode); and once view! bodies are read (#1), count a resource's `Err` rendered in the same component as handled.
 - **Waived meanwhile:** the lines `--suggest-waivers` prints, above `Server/Showroom/src/app.rs:662` and `:747`, reason naming this report.
+- **Resolution (0.1.100):** a fallback passed by name has an arity: a local `let value = move || …`, a crate fn with no parameters, or a known nullary constructor (`Utc::now`, `Uuid::now_v7`, `…::new`, `…::default`) can only be an `Option`'s. A crate fn declared `-> Option<…>` (here `shift_day`) also makes the receiver an `Option`. Both sites are now `option-default` (benign). Test: `tests/fixtures/swallows`.
 
-### 2026-12-06 #7 — near-clones: typed wrappers over two different generated RPCs — TorqStead   [open]
+### 2026-12-06 #7 — near-clones: typed wrappers over two different generated RPCs — TorqStead   [fixed in 0.1.100]
 
 - **Version:** unruster 0.1.98
 - **Command:** `unruster audit --gating-only`, from the TorqStead repository root
@@ -161,8 +166,9 @@ adds the case to its tests (a not-a-finding case for a false positive, a seeded 
   ```
 - **Why it is wrong:** these are a client's one-method-per-RPC surface over tonic's generated `WorkServiceClient`: each takes its own request type and calls a different RPC (`MoveJob`, `CloseJob`), whose replies are different generated types that happen to share a `job` field. The shared part is already factored (`yaproom_id`, `request`); the rest cannot be written once without a macro (which unruster then cannot read) or a trait over generated request/response types, both worse than two five-line methods. Expected: do not report as near-clones two methods whose only differences are the generated RPC method they call and its request/response types; or rank such pairs below the gate.
 - **Waived meanwhile:** the line `--suggest-waivers` prints, above `Server/Toolbox/tq-yap/src/lib.rs:162`, reason naming this report.
+- **Resolution (0.1.100):** a pair whose only differences are each fn's own name in its body (`.move_job(…)` vs `.close_job(…)`, `MoveJobRequest` vs `CloseJobRequest`) is ranked down by 0.20, like trait boilerplate: 0.80 → 0.60, below the gate, still listed. Test: `tests/fixtures/nearclones`.
 
-### 2026-12-06 #8 — dead-code: Leptos `#[server]` functions used through their generated struct — TorqStead   [open]
+### 2026-12-06 #8 — dead-code: Leptos `#[server]` functions used through their generated struct — TorqStead   [fixed in 0.1.100]
 
 - **Version:** unruster 0.1.98
 - **Command:** `unruster audit --gating-only`, from the TorqStead repository root
@@ -181,8 +187,9 @@ adds the case to its tests (a not-a-finding case for a false positive, a seeded 
   ```
 - **Why it is wrong:** Leptos's `#[server]` turns `fn open_visit` into a server function whose client call is the generated struct `OpenVisit` (the PascalCase of the name, or `#[server(Name)]`): `ServerAction::<OpenVisit>`, `ActionForm`, `.dispatch(OpenVisit { … })` are its uses, and the function body runs when the browser posts to it. Pitwall has 39 `#[server]` functions; only these four are reported, and the others escape by accident: their action's local variable has the function's name (`let check_in = ServerAction::<CheckIn>::new()`), which dead-code appears to count as a use of `fn check_in` (a name match on a local binding, a miss waiting to happen the other way). Expected: for a `#[server]`/`#[server(…)]` fn, count references to its generated struct (`CamelCase(name)`, or the name given in the attribute) as uses of the fn; and do not count a same-named local variable as a use of a fn.
 - **Waived meanwhile:** the lines `--suggest-waivers` prints, above each of the four, reason naming this report.
+- **Resolution (0.1.100):** a `#[server]` fn is alive when its generated struct is referenced anywhere (the PascalCase of its name, `#[server(Name, …)]` or `#[server(name = Name)]`), keyed by the fn's own site so a plain fn of the same name elsewhere is not rescued. A `view!`/`json!` body read in full no longer has its raw identifiers counted, so a local `check_in` in a view no longer keeps `fn check_in` alive. KeelRoad's 176 dead-code waivers and TorqStead's 8 now earn nothing. Test: `tests/fixtures/deadcode`.
 
-### 2026-12-06 #9 — dead-code: methods of a never-constructed type escape when their names are called on other types — KnowBr   [open]
+### 2026-12-06 #9 — dead-code: methods of a never-constructed type escape when their names are called on other types — KnowBr   [fixed in 0.1.100]
 
 - **Version:** unruster 0.1.98
 - **Command:** `unruster dead-code --top 0`, from the KnowBr repository root
@@ -190,8 +197,9 @@ adds the case to its tests (a not-a-finding case for a false positive, a seeded 
 - **Code:** `Rust-Server/src/domain/user.rs` (now deleted): `pub struct UserDomain { shard_router: Arc<ShardRouter> }` with `impl UserDomain { pub fn new(..) -> Self; pub async fn get_user(&self, ..); pub async fn update_settings(&self, ..); … }`. The only reference to `UserDomain` in the whole tree was `pub use user::{UserDomain, …}` in `domain/mod.rs`. Other types do have called methods named `new`, `get_user`, `update_settings`, `get_profile` (`ShardRepo`, `UserServiceImpl`, …).
 - **Why it is wrong:** `UserDomain` is never constructed, so none of its methods can run, yet each one whose bare name is called on some other receiver counts as used. `callers UserDomain::get_user` itself answers 0 resolved sites, so the information is there. Expected: a type that is never constructed makes all its inherent methods dead; at least, when no site resolves to `<Type>::<method>`, a bare-name match on another receiver should not keep the method alive.
 - **Waived meanwhile:** nothing (the module was deleted).
+- **Resolution (0.1.100):** an inherent method of a type the tree never names, outside the type's own impls and `use` lines, is dead whatever other receivers call methods of the same name. The dead-code summary counts these rows. On KnowBr's current tree this newly reports `UserDomain`, `AuthDomain`, `RecommendationPushScheduler`, `SimulationRunner`, `OfferStrategy`/`PromotedContentStrategy` ("removed" per a comment in grpc_server.rs) and `AggregationType`, all named only in `pub use` lines. Test: `tests/fixtures/deadcode`.
 
-### 2026-12-06 #10 — validation-drift: `if s.is_empty() { None } else { Some(..) }` counted as validation — KnowBr   [open]
+### 2026-12-06 #10 — validation-drift: `if s.is_empty() { None } else { Some(..) }` counted as validation — KnowBr   [fixed in 0.1.100]
 
 - **Version:** unruster 0.1.98
 - **Command:** `unruster validation-drift --top 0`, from the KnowBr repository root
@@ -211,8 +219,9 @@ adds the case to its tests (a not-a-finding case for a false positive, a seeded 
   and `daily_learn_service.rs:98` (`if let Some(cid) = entry.content_header_id { … } else { None }`).
 - **Why it is wrong:** mapping an empty proto field to `None` refuses nothing; it is not the function deciding what it accepts. `explain validation-drift` lists `if … { return Err(…) }`, `bail!` and `if … { Err(e) } else { Ok(v) }`, not `None`. Counting it inverts the verdict: `handle_list_corporate_sponsors_by_category` does refuse input (`CorporateIndustryCategory::try_from(req.category).map_err(|_| Status::invalid_argument("Invalid category"))?`) and is reported as the unchecked one, while its sibling that silently drops a bad category filter is "checked". The flagged daily-learn handlers validate through `from_proto_uuid_required(..)?` and the domain call, exactly like their siblings. Expected: do not count `None`-returning guards (or `if … { None } else { Some(..) }` expressions) as validation.
 - **Waived meanwhile:** the lines `unruster validation-drift --suggest-waivers` prints, above each of the four fns, reason naming this report.
+- **Resolution (0.1.100):** a bare `None` in an `if`/`else` counts as a guard only when that `if` is the fn's own return value (`return None` still counts anywhere). `let q = if s.is_empty() { None } else { Some(s) }` refuses nothing. All four rows are gone. Test: `tests/fixtures/validation`.
 
-### 2026-12-06 #11 — validation-drift: siblings whose check is in the callee they delegate to, or that have nothing to check — KnowBr   [open]
+### 2026-12-06 #11 — validation-drift: siblings whose check is in the callee they delegate to, or that have nothing to check — KnowBr   [fixed in 0.1.100]
 
 - **Version:** unruster 0.1.98
 - **Command:** `unruster validation-drift --top 0`, from the KnowBr repository root
@@ -236,8 +245,9 @@ adds the case to its tests (a not-a-finding case for a false positive, a seeded 
   `handle_get_zone` and `handle_get_or_create_direct_zone` call `ZoneDomain::get_zone` / `get_or_create_one_on_one_zone`, which authorize; `get_zone_member_count` is a one-line count called after `list_zone_members` authorized; `get_zone_shard_repo` is a private routing helper; the two reward lists read rows scoped to the caller's own id, with no target resource to own.
 - **Why it is wrong:** none of these misses a line its siblings have. Either the check happens one call down (in a sibling, in the domain fn it delegates to, or as `.ok_or_else` because there is one row instead of two), or the function has no input to refuse (a caller-scoped list beside id-targeted mutations, a routing helper beside authorized operations). Expected: credit a fn whose validation is in a callee from the same impl/cohort (at minimum a callee the row itself lists as checked), and do not put caller-scoped reads with id-targeted mutations, or private helpers with public operations, in one cohort.
 - **Waived meanwhile:** the lines `unruster validation-drift --suggest-waivers` prints, above each of the eight fns, reason naming this report.
+- **Resolution (0.1.100):** three changes. A fn that calls a validating fn is spared from the unchecked side: one in its own scope, or a name whose every fn in the tree validates (iterated, by name, BEST-EFFORT). It does not count as a checked sibling, so delegation adds no rows. Private helpers and public operations are never siblings. Reads (`get`/`list`/`count`/…) and writes are never siblings. Gone: `get_session`, both zone handlers, `get_zone_shard_repo`, both reward lists. Two rows remain, and both are the check working as designed rather than defects. `lock_single_wallet_cash` checks with `.ok_or_else(NotFound)`, which validation-drift deliberately does not count (it would make almost every fn "validating"; see `explain validation-drift`). `get_zone_member_count` is a `pub` read that checks nothing beside `pub` reads that check; that its callers authorize first is not visible in the source. Keep their waivers. Test: `tests/fixtures/validation`.
 
-### 2026-12-06 #12 — error-swallows (.unwrap_or_else / .unwrap_or_default): an `Option` that means absence, defaulted, gates as a swallowed error — KnowBr   [open]
+### 2026-12-06 #12 — error-swallows (.unwrap_or_else / .unwrap_or_default): an `Option` that means absence, defaulted, gates as a swallowed error — KnowBr   [fixed in 0.1.100]
 
 - **Version:** unruster 0.1.98
 - **Command:** `unruster audit --gating-only` (and `unruster error-swallows --hide-infallible --hide-logged --min-score 0.55`), from the KnowBr repository root
@@ -262,8 +272,9 @@ adds the case to its tests (a not-a-finding case for a false positive, a seeded 
   ```
 - **Why it is wrong:** no failure is discarded in any of them. The `Option` is the parameter's or field's own optionality (a caller that supplies no id, a client that sends no timestamp, a session still open), or what is left after `?` propagated the error (`.await?.unwrap_or_*`) or an earlier logged `unwrap_or_else` handled it. The rows say "an external effect happened and the only report of whether it worked was discarded"; here there is either no effect in the expression (`unknown` effect + the substituting term reaches 0.65) or the effect's report was propagated. Related to #6 (Option fallbacks with an `unknown` effect) but a different cause: here there is no call to infer, or the `Result` was consumed by `?` / a handled `unwrap_or_else` before the fallback. Expected: only gate a fallback whose receiver is the `Result` of a fallible call (or its `.ok()`); do not gate one on a plain `Option` binding, parameter or field, nor on the `Option` that remains after `?` or after an earlier handled `unwrap_or_else`/`match` in the same chain.
 - **Waived meanwhile:** the lines `unruster error-swallows --suggest-waivers` prints, above each of the 17 sites, reason naming this report.
+- **Resolution (0.1.100):** the receiver counts as an `Option` after `?` (`.await?.unwrap_or_*`), after an earlier fallback in the same chain, when it is a parameter declared `Option<…>`, a field every declaration of which is `Option<…>`, or a call to a crate fn declared `-> Option<…>`; and a nullary fallback (`Uuid::now_v7`, `Utc::now`, `Self::defaults`) proves it too. All 17 sites are now benign. `zone_service/invitations.rs:404` has since been rewritten as `.ok().flatten()…unwrap_or_default()`; its `.ok()` is a real swallow and keeps its own row. Test: `tests/fixtures/swallows`.
 
-### 2026-12-06 #13 — error-swallows (let-_): `let _ = expr?;` where `?` propagates the error — KnowBr   [open]
+### 2026-12-06 #13 — error-swallows (let-_): `let _ = expr?;` where `?` propagates the error — KnowBr   [fixed in 0.1.100]
 
 - **Version:** unruster 0.1.98
 - **Command:** `unruster audit --gating-only`, from the KnowBr repository root
@@ -281,3 +292,117 @@ adds the case to its tests (a not-a-finding case for a false positive, a seeded 
   ```
 - **Why it is wrong:** the `?` returns the error to the caller (after logging it); `let _` discards only the `Ok` value, a profile the call is made for its side effect of creating. Nothing is swallowed. Expected: a `let _ = …?;` (the initializer's outermost expression is a `?`) is not an error swallow.
 - **Waived meanwhile:** the line `--suggest-waivers` prints, above `Rust-Server/src/services/user_service.rs:764`, reason naming this report.
+- **Resolution (0.1.100):** `let _ = expr?;` is benign (`propagated`): the `?` sent the error on, and `let _` drops only the success value. Test: `tests/fixtures/swallows`.
+
+### 2026-12-06 #14 — concepts (signature): `&self` getters and encoders on unrelated types clustered; crate-root and repository-root runs disagree — KnowBr   [open]
+
+- **Version:** unruster 0.1.99
+- **Command:** `unruster audit --gating-only`, from `KnowBr/Screamer` for the first row, from the KnowBr root for the second
+- **Rows:**
+  - from `Screamer/`: `concepts	signature	0.70	3	channel	() -> Channel	src/client/authenticated.rs:208	client::authenticated::AuthenticatedClient::channel	duplicate	client::authenticated::AuthenticatedClient::global_channel src/client/authenticated.rs:213  client::internal::InternalClient::channel src/client/internal.rs:82`
+  - from the KnowBr root: `concepts	signature	0.76	3	bytes	() -> Vec<u8>	Rust-Common/kbr-portal/src/id.rs:38	Rust-Common::kbr-portal::id::Id::to_bytes	duplicate	Rust-Server::types::composite_user_uuid::CompositeUserUuid::to_proto_bytes Rust-Server/src/types/composite_user_uuid.rs:52  Screamer::factories::learning::LearningAnswer::to_bytes Screamer/src/factories/learning.rs:280`
+- **Code:**
+  ```rust
+  pub struct AuthenticatedClient { pub(crate) global_channel: Channel, pub(crate) shard_channel: Channel, /* token, ids */ }
+  impl AuthenticatedClient {
+      pub fn channel(&self) -> Channel { self.shard_channel.clone() }        // most RPCs
+      pub fn global_channel(&self) -> Channel { self.global_channel.clone() } // auth RPCs
+  }
+  pub struct InternalClient { pub(crate) channel: Channel, api_key_base64: Option<String> }
+  impl InternalClient { pub fn channel(&self) -> Channel { self.channel.clone() } }
+  // second row: kbr_portal::Id::to_bytes (a portal id), Rust-Server CompositeUserUuid::to_proto_bytes,
+  // Screamer LearningAnswer::to_bytes (the bytes a learning answer contributes to the hash chain)
+  ```
+- **Why it is wrong:** these are `&self` field accessors, each returning a clone of a different field (shard node, global node, internal port), on two unrelated client types; no caller is generic over them, so there is no "one interface" to declare once — a trait would exist only to silence the row. The row also appeared only after the dead `AuthenticatedClient::shard_channel()` (an exact copy of `channel()`) was deleted: with it present the cluster scored 0.66 with two members, so removing a duplicate raised a duplication finding. Expected: do not cluster `signature` cognates that are plain field getters (`&self` → `self.<field>.clone()`/`&self.<field>`) on different types or different fields; and deleting an exact clone should not move a cluster over the gate. The second row is the same shape across three crates: `(&self) -> Vec<u8>` encoders of three unrelated types, one per crate, with no common interface to extract. Also, the two runs disagree: from the repository root (the gate) the `channel` cluster is only `{global_channel, InternalClient::channel}` at 0.66, below the gate, so a waiver added for the crate-root row is reported there as "suppressing nothing — the comment now lies"; a crate cannot carry a waiver that is right for both runs. Expected: the same tree gives the same rows for a crate whether run from its root or from the repository root, at least for clusters whose members are all inside that crate.
+- **Waived meanwhile:** nothing. The `channel` waiver was added for the crate-root run, then removed because the repository-root gate reports it as orphaned; the `bytes` row is anchored in `Rust-Common/kbr-portal/src/id.rs:38`, outside Screamer, and left to whoever owns that file.
+
+### 2026-12-06 #15 — orphan files: a `.rs` file no `mod` declaration reaches is analysed as live code — KnowBr   [open]
+
+- **Version:** unruster 0.1.98
+- **Command:** `unruster audit --gating-only`, from the KnowBr repository root
+- **Row:** `clones	emit_quiz	0.88	8	59	Rust-Server/src/bin/seed_generator/packs/old_math_grade_08_data_analysis.rs:33	…` (and 20 more `clones`, 13 `near-clones` rows on the same files); `unruster dead-code` reports nothing in them
+- **Code:** `Rust-Server/src/bin/seed_generator/packs/` held 103 `old_*.rs` files (63,400 lines) that `packs/mod.rs` does not declare, so rustc never compiled them. Smallest repro: a crate whose `src/lib.rs` is empty and a `src/stray.rs` with `fn a() { b() } fn b() {}` duplicated in `src/stray2.rs`: `clones` reports a()/b(), `dead-code` reports nothing.
+- **Why it is wrong:** a miss and a misleading row. Files outside every crate's module tree are dead as a whole, yet `dead-code` is silent about them (their items are used inside the file) while `clones`/`near-clones` rank them as live duplication, so the repair the rows suggest (a shared helper) is wrong: the files had to be deleted. Expected: resolve the module tree from each target root (`lib.rs`, `main.rs`, `src/bin/*`, `[[bin]] path`, `#[path]`), report each unreachable `.rs` file once as dead (an `orphan-file` row under `dead-code`), and leave its items out of the other checks.
+- **Waived meanwhile:** nothing (the files were deleted)
+
+### 2026-12-06 #16 — error-swallows (.unwrap_or_else): a fallback that calls a `-> !` function (exits) scored as a substituting swallow — KnowBr   [open]
+
+- **Version:** unruster 0.1.99
+- **Command:** `unruster audit --gating-only`, from the KnowBr repository root
+- **Rows (9, the same three in each portal's `main`):**
+  - `error-swallows	.unwrap_or_else	0.80	io	Argus::main	Argus/src/main.rs:59` (and `:77`; Chopper `:54` `:72`; Denarius `:55` `:73`)
+  - `error-swallows	.unwrap_or_else	0.65	unknown	Argus::main	Argus/src/main.rs:100` (Chopper `:95`, Denarius `:96`)
+- **Code:**
+  ```rust
+  /// Prints the error and exits; startup configuration problems are fatal.
+  fn fail(message: &str) -> ! { eprintln!("argus: {message}"); std::process::exit(1) }
+
+  let api_key = credentials.get(API_KEY_CREDENTIAL)
+      .map(|secret| ApiKey::from_hex(secret.expose()))
+      .unwrap_or_else(|| fail(&format!("credential `{API_KEY_CREDENTIAL}` not loaded")))
+      .unwrap_or_else(|e| fail(&format!("credential `{API_KEY_CREDENTIAL}`: {e}")));   // 0.80
+  let listener = TcpListener::bind(&addr).await
+      .unwrap_or_else(|e| fail(&format!("bind {addr}: {e}")));                          // 0.80
+  axum::serve(listener, app).with_graceful_shutdown(signal()).await
+      .unwrap_or_else(|e| fail(&format!("serve: {e}")));                               // 0.65
+  ```
+  Smallest repro (a binary crate with the `fail` above):
+  ```rust
+  let a = std::fs::read_to_string("a").unwrap_or_else(|e| fail(&format!("read a: {e}"))); // 0.80 io
+  let b = std::fs::read_to_string("b").unwrap_or_else(|_| fail("read b failed"));          // 0.60 io
+  let c = std::fs::read_to_string("c").unwrap_or_else(|e| fail(&e.to_string()));           // 0.25 io, hidden
+  ```
+- **Why it is wrong:** nothing is swallowed and nothing is substituted: `fail` returns `!`, so the closure never yields a value; the error is printed (it is in the message) and the process exits 1. This is `.expect()` with a clean message instead of a panic, the shape the panics check asks for. Two defects: the closure's call to a crate-local `-> !` fn (or `std::process::exit`) is not recognised as diverging, and the error used inside `format!` arguments (`{e}` or `, e`) is not seen as consulted, while `fail(&e.to_string())` is. Expected: a fallback whose body diverges (`-> !` callee, `process::exit`, `panic!`, `unreachable!`) is not a swallow; and an error named in a `format!`/`write!` argument counts as consulted.
+- **Waived meanwhile:** the line `--suggest-waivers` prints, above each of the nine sites, reason naming this report.
+
+### 2026-12-06 #17 — error-swallows (.ok / .unwrap_or_default): a Leptos `use_params` memo read (`params.get()`) scored as I/O — KnowBr   [open]
+
+- **Version:** unruster 0.1.99
+- **Command:** `unruster audit --gating-only`, from the KnowBr repository root
+- **Rows:**
+  - `error-swallows	.unwrap_or_default	0.60	io	Chopper::app::InvitationPage	Chopper/src/app.rs:1466` and `.ok	0.55	io` on the same line
+  - `error-swallows	.unwrap_or_default	0.60	io	Chopper::app::RewardDetailPage	Chopper/src/app.rs:2420` and `.ok	0.55	io` on the same line
+- **Code:**
+  ```rust
+  #[derive(Params, Clone, Debug, PartialEq)]
+  struct InviteParams { token: Option<String> }
+  let params = use_params::<InviteParams>();              // Memo<Result<InviteParams, ParamsError>>
+  let token = move || params.get().ok().and_then(|p| p.token).unwrap_or_default();
+  ```
+  Smallest repro: any local type with `fn get(&self) -> Result<T, E>`; `x.get().ok()…unwrap_or_default()` is `io` 0.55/0.60, while `"x".parse::<u8>().ok().unwrap_or_default()` is `decode` 0.25/0.30.
+- **Why it is wrong:** `params.get()` reads a memo of the current route's parameters, already in memory; no I/O happens and nothing outside the process moved. Its `Err` (`ParamsError`) cannot even occur for a struct whose only field is `Option<String>` (absent → `None`, any text parses as `String`), and an absent token renders the page's "invalid invitation" state. The `io` effect comes from the method name `get`. Same root as #5 (TorqStead, `.read()` on a query map): the effect is guessed from the method name, not the receiver. Expected: classify the effect from the receiver's type; at least, do not treat `.get()`/`.read()`/`.with()` on a Leptos signal or memo (`use_params`, `use_query`, `Memo`, `RwSignal`) as I/O.
+- **Waived meanwhile:** the lines `--suggest-waivers` prints, above `Chopper/src/app.rs:1466` and `:2420`, reason naming this report.
+
+### 2026-12-06 #18 — concepts (signature): each Leptos app's `shell(LeptosOptions) -> impl IntoView` entry point reported as one concept declared three times — KnowBr   [open]
+
+- **Version:** unruster 0.1.99
+- **Command:** `unruster audit --gating-only`, from the KnowBr repository root
+- **Row:** `concepts	signature	0.78	3	shell	(LeptosOptions) -> impl IntoView	Argus/src/app.rs:16	Argus::app::shell	duplicate	Chopper::app::shell Chopper/src/app.rs:29  Denarius::app::shell Denarius/src/app.rs:16`
+- **Code:**
+  ```rust
+  // in each of the three portal crates (separate binaries); the shared part is already
+  // one declaration, kbr_portal::page::document
+  #[cfg(feature = "ssr")]
+  pub fn shell(options: LeptosOptions) -> impl IntoView {
+      use kbr_portal::page::{document, ExternalSources, PageStyle};
+      document(&options, PageStyle { stylesheet: "/pkg/argus.css", css: ARGUS_CSS, external: ExternalSources::None }, view! { <App/> })
+  }
+  // main.rs: .leptos_routes(&opts, routes, move || shell(opts.clone())).fallback(file_and_error_handler(shell))
+  ```
+- **Why it is wrong:** `shell` is the per-application entry point leptos_axum calls by shape (`leptos_routes` and `file_and_error_handler` take `Fn(LeptosOptions) -> IV`), one per binary like `main`, and each one names its own `App` and styles. The three bodies are different; what they share has been extracted. The signature was the framework's decision, the same reason `concepts` already skips trait-impl methods. Expected: do not cluster one function per crate whose signature is a framework entry shape (Leptos `shell`, `App`, `main`) across separate binary crates; or require the bodies, not only the signatures, to be cognate before reporting a cross-crate `signature` cluster.
+- **Also, same root, `near-clones`:** `near-clones	shell	0.78	2	2	46	"/pkg/chopper.css"→"/pkg/denarius.css", CHOPPER_CSS→DENARIUS_CSS	Chopper/src/app.rs:31	Chopper::app::shell	Denarius/src/app.rs:18	Denarius::app::shell	free`. After the shared document was extracted, each `shell` is a single call whose only differences are its two arguments; there is nothing left to merge across two binaries. Expected: a near-clone pair whose bodies are one call to the same shared function, differing only in literal/const arguments, across separate binary crates, is not a finding.
+- **Waived meanwhile:** the lines `--suggest-waivers` prints, above `Argus/src/app.rs:16` (concepts) and `Chopper/src/app.rs:31` (near-clones), reason naming this report.
+
+### 2026-12-06 #19 — concepts (struct-shape): a browser view model matched by primitive field types to server config and DB row structs — KnowBr   [open]
+
+- **Version:** unruster 0.1.99
+- **Command:** `unruster audit --gating-only`, from the KnowBr repository root
+- **Row:** `concepts	struct-shape	0.74	4	DashboardStats	{i32, i32, i32, i64}	Denarius/src/app.rs:119	Denarius::app::DashboardStats	duplicate	Rust-Server::config::server_config::LearningSection Rust-Server/src/config/server_config.rs:1034  Rust-Server::db::global_repo::types::CorporateSponsorDashboardCounts Rust-Server/src/db/global_repo/types.rs:296  Rust-Server::db::shard_repo::individual_sponsor::RelationshipRewardStats Rust-Server/src/db/shard_repo/individual_sponsor.rs:19`
+- **Code:**
+  ```rust
+  // Denarius (Leptos portal): the payload of a #[server] fn, compiled into the WASM build too
+  #[derive(Clone, Debug, Serialize, Deserialize)]
+  pub struct DashboardStats { pub active_offers: i32, pub pending_claims: i32, pub total_claims_fulfilled: i32, pub total_points_redeemed: i64 }
+  ```
+- **Why it is wrong:** the four members share only a multiset of primitives. `LearningSection` is a server config section (unrelated numbers); `RelationshipRewardStats` is an individual-sponsor DB aggregate; `CorporateSponsorDashboardCounts` is the server's DB row behind the same dashboard, in another process. `DashboardStats` cannot be either server type nor the proto `GetCorporateSponsorDashboardResponse`: it crosses the Leptos server-function boundary into the hydrated WASM build, where neither Rust-Server's types nor the portal's generated proto code exist (they are `ssr`-only and not serde). A shape of four integers is not a concept. Expected: do not form `struct-shape` clusters from primitive-only field multisets (or require a shared field-name overlap, not just a shared name word with one member); and do not pair types across separate binaries/processes that are on opposite sides of a serialization boundary.
+- **Waived meanwhile:** the line `--suggest-waivers` prints, above `Denarius/src/app.rs:119`, reason naming this report.

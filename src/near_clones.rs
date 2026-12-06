@@ -91,6 +91,9 @@ struct Pair<'a> {
     /// Both bodies implement a trait method — the shape was dictated, not
     /// chosen. See [`Pair::score`].
     dictated: bool,
+    /// Every differing leaf is each fn's own name, projected into its body.
+    /// See [`self_named`].
+    self_named: bool,
     /// Waiver key and row identity.
     label: String,
 }
@@ -131,7 +134,10 @@ impl Pair<'_> {
         // Enough to move the boilerplate below the gate while leaving the
         // biggest, closest pairs — the `residuals` shape — above it.
         let dictated = if self.dictated { 0.20 } else { 0.0 };
-        (raw - dictated).clamp(0.0, 1.0)
+        // Same weight, same reasoning: a per-RPC wrapper surface has one body
+        // per method because the generated client has one method per RPC.
+        let self_named = if self.self_named { 0.20 } else { 0.0 };
+        (raw - dictated - self_named).clamp(0.0, 1.0)
     }
 
     /// `users→orders, 3→5` — the drift itself, capped so a row stays a row.
@@ -148,6 +154,25 @@ impl Pair<'_> {
             shown.join(", ")
         }
     }
+}
+
+/// Is every difference between two bodies just each fn's own name?
+///
+/// `move_job` calling `.move_job(…)` on a generated client and `close_job`
+/// calling `.close_job(…)`, each with its own `MoveJobRequest` /
+/// `CloseJobRequest`, differ only where each spells *itself*: a client's
+/// one-method-per-RPC surface (FIELD_REPORTS 2026-12-06 #7). Nothing can be
+/// factored out of that without a macro, and it is not the drift this check
+/// hunts — a fix that landed in one copy changes a leaf that is *not* the
+/// copy's own name. Ranked down rather than dropped, like trait boilerplate.
+fn self_named(a: &str, b: &str, diffs: &[(&str, &str)]) -> bool {
+    fn norm(s: &str) -> String {
+        s.chars().filter(|c| *c != '_').flat_map(char::to_lowercase).collect()
+    }
+    let (na, nb) = (norm(a), norm(b));
+    na != nb
+        && !diffs.is_empty()
+        && diffs.iter().all(|(x, y)| norm(x).contains(&na) && norm(y).contains(&nb))
 }
 
 fn dir_of(file: &str) -> &str {
@@ -297,8 +322,10 @@ pub fn run_counted(ctx: &AnalysisCtx, corpus: &Corpus, opts: &Opts) -> anyhow::R
             } else {
                 format!("{}/{}", a.name, b.name)
             };
+            let diffs = leaf_diffs(&a.leaves, &b.leaves).unwrap_or_default();
             pairs.push(Pair {
-                diffs: leaf_diffs(&a.leaves, &b.leaves).unwrap_or_default(),
+                self_named: self_named(&a.name, &b.name, &diffs),
+                diffs,
                 tokens: a.tokens,
                 same_name,
                 same_dir: dir_of(&a.file) == dir_of(&b.file),
@@ -497,6 +524,7 @@ mod tests {
             same_name: named,
             same_dir: true,
             dictated: false,
+            self_named: false,
             family: 2,
             label: "l".into(),
         }

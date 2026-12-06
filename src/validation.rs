@@ -59,7 +59,7 @@ use std::collections::BTreeMap;
 
 use syn::visit::{self, Visit};
 
-use crate::ast::{fn_visits, line_of_span, scope_visits, ScopeTracker};
+use crate::ast::{line_of_span, scope_visits, ScopeTracker};
 use crate::context::{AnalysisCtx, Counts, GroupBy};
 use crate::emit::{row, site};
 use crate::parse::display_path;
@@ -101,13 +101,29 @@ struct FnSeen {
     scope: String,
     file: String,
     line: usize,
+    /// Declared `pub` (any form). A private helper is called by operations
+    /// that have already checked, so it is not their sibling.
+    public: bool,
+    /// Bare names of everything its body calls — fn paths and methods — for
+    /// crediting a check one call down.
+    calls: std::collections::BTreeSet<String>,
+}
+
+/// The fn being walked: bare name, qualified path, line, `pub`, its calls,
+/// and the `if` expressions (by `if` token position) that are its return value.
+struct Current {
+    name: String,
+    qpath: String,
+    line: usize,
+    public: bool,
+    calls: std::collections::BTreeSet<String>,
+    tail_ifs: std::collections::BTreeSet<(usize, usize)>,
 }
 
 struct Collector<'a> {
     file: &'a str,
     scope: ScopeTracker,
-    /// Bare name and qualified path of the fn currently being walked.
-    current: Vec<(String, String, usize)>,
+    current: Vec<Current>,
     sites: Vec<Site>,
     /// Every fn seen, so `validation-drift` knows which ones validated *nothing*.
     fns: Vec<FnSeen>,
@@ -120,37 +136,93 @@ impl Collector<'_> {
         qpath.rsplit_once("::").map(|(s, _)| s.to_string()).unwrap_or_default()
     }
 
-    fn enter_fn(&mut self, sig: &syn::Signature, _block: Option<&syn::Block>) {
+    fn enter_fn(&mut self, sig: &syn::Signature, block: &syn::Block, public: bool) {
         let name = sig.ident.to_string();
-        let q = self.scope.qualify(&name);
-        self.current.push((name, q, crate::ast::line_of(&sig.ident)));
+        let qpath = self.scope.qualify(&name);
+        let mut tail_ifs = std::collections::BTreeSet::new();
+        tail_ifs_of_block(block, &mut tail_ifs);
+        self.current.push(Current {
+            name,
+            qpath,
+            line: crate::ast::line_of(&sig.ident),
+            public,
+            calls: std::collections::BTreeSet::new(),
+            tail_ifs,
+        });
     }
 
-    fn leave_fn(&mut self, _sig: &syn::Signature, _block: Option<&syn::Block>) {
-        if let Some((name, qpath, line)) = self.current.pop() {
-            let scope = Self::scope_of(&qpath);
+    fn leave_fn(&mut self) {
+        if let Some(c) = self.current.pop() {
+            let scope = Self::scope_of(&c.qpath);
             self.fns.push(FnSeen {
-                name,
-                qpath,
+                name: c.name,
+                qpath: c.qpath,
                 scope,
                 file: self.file.to_string(),
-                line,
+                line: c.line,
+                public: c.public,
+                calls: c.calls,
             });
+        }
+    }
+
+    fn call(&mut self, name: String) {
+        if let Some(c) = self.current.last_mut() {
+            c.calls.insert(name);
         }
     }
 
     fn hit(&mut self, kind: &'static str, line: usize) {
         // Only the innermost fn: a guard inside a closure belongs to the fn
         // that wrote the closure.
-        let Some((_, qpath, _)) = self.current.last() else {
+        let Some(c) = self.current.last() else {
             return;
         };
         self.sites.push(Site {
             kind,
-            owner: qpath.clone(),
+            owner: c.qpath.clone(),
             file: self.file.to_string(),
             line,
         });
+    }
+}
+
+fn if_key(i: &syn::ExprIf) -> (usize, usize) {
+    let s = i.if_token.span.start();
+    (s.line, s.column)
+}
+
+/// The `if` expressions that are this block's value, through `else if`
+/// chains, nested branch tails and `return if …`.
+fn tail_ifs_of_block(b: &syn::Block, out: &mut std::collections::BTreeSet<(usize, usize)>) {
+    if let Some(syn::Stmt::Expr(e, None)) = b.stmts.last() {
+        tail_ifs_of(e, out);
+    }
+    for st in &b.stmts {
+        if let syn::Stmt::Expr(syn::Expr::Return(r), _) = st {
+            if let Some(e) = &r.expr {
+                tail_ifs_of(e, out);
+            }
+        }
+    }
+}
+
+fn tail_ifs_of(e: &syn::Expr, out: &mut std::collections::BTreeSet<(usize, usize)>) {
+    match crate::ast::peel_expr(e) {
+        syn::Expr::If(i) => {
+            out.insert(if_key(i));
+            tail_ifs_of_block(&i.then_branch, out);
+            if let Some((_, els)) = &i.else_branch {
+                tail_ifs_of(els, out);
+            }
+        }
+        syn::Expr::Block(b) => tail_ifs_of_block(&b.block, out),
+        syn::Expr::Return(r) => {
+            if let Some(e) = &r.expr {
+                tail_ifs_of(e, out);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -212,7 +284,12 @@ fn error_exit(b: &syn::Block) -> Option<&'static str> {
                 }
             }
             other if is_err_call(other) => return Some("guard-return-err"),
-            other if is_none(other) => return Some("guard-return-none"),
+            // A bare `None` as the branch's value. It refuses input only when
+            // the `if` is the fn's own answer — the caller asked and got
+            // nothing. In `let q = if s.is_empty() { None } else { Some(s) }`
+            // it maps an empty field to an absent one and refuses nothing
+            // (FIELD_REPORTS 2026-12-06 #10); the caller decides which.
+            other if is_none(other) => return Some("tail-none"),
             _ => {}
         }
     }
@@ -222,7 +299,31 @@ fn error_exit(b: &syn::Block) -> Option<&'static str> {
 impl<'ast> Visit<'ast> for Collector<'_> {
     scope_visits!(item_mod, item_impl, item_trait);
 
-    fn_visits!(around enter_fn, leave_fn; item_fn, impl_item_fn);
+    fn visit_item_fn(&mut self, i: &'ast syn::ItemFn) {
+        self.enter_fn(&i.sig, &i.block, !matches!(i.vis, syn::Visibility::Inherited));
+        visit::visit_item_fn(self, i);
+        self.leave_fn();
+    }
+
+    fn visit_impl_item_fn(&mut self, i: &'ast syn::ImplItemFn) {
+        self.enter_fn(&i.sig, &i.block, !matches!(i.vis, syn::Visibility::Inherited));
+        visit::visit_impl_item_fn(self, i);
+        self.leave_fn();
+    }
+
+    fn visit_expr_method_call(&mut self, e: &'ast syn::ExprMethodCall) {
+        self.call(e.method.to_string());
+        visit::visit_expr_method_call(self, e);
+    }
+
+    fn visit_expr_call(&mut self, e: &'ast syn::ExprCall) {
+        if let syn::Expr::Path(p) = &*e.func {
+            if let Some(last) = p.path.segments.last() {
+                self.call(last.ident.to_string());
+            }
+        }
+        visit::visit_expr_call(self, e);
+    }
 
     fn visit_macro(&mut self, m: &'ast syn::Macro) {
         if let Some(last) = m.path.segments.last() {
@@ -241,11 +342,17 @@ impl<'ast> Visit<'ast> for Collector<'_> {
     }
 
     fn visit_expr_if(&mut self, e: &'ast syn::ExprIf) {
-        if let Some(k) = error_exit(&e.then_branch) {
+        let tail = self.current.last().is_some_and(|c| c.tail_ifs.contains(&if_key(e)));
+        let guard = |k: &'static str| match k {
+            "tail-none" if tail => Some("guard-return-none"),
+            "tail-none" => None,
+            other => Some(other),
+        };
+        if let Some(k) = error_exit(&e.then_branch).and_then(guard) {
             self.hit(k, line_of_span(e.if_token.span));
         }
         if let Some(syn::Expr::Block(b)) = e.else_branch.as_ref().map(|(_, b)| b.as_ref()) {
-            if let Some(k) = error_exit(&b.block) {
+            if let Some(k) = error_exit(&b.block).and_then(guard) {
                 self.hit(k, line_of_span(e.if_token.span));
             }
         }
@@ -390,14 +497,73 @@ impl Drift {
     }
 }
 
+/// Verbs that read or enumerate: a fn named for one has no target to refuse
+/// the way a create, claim or cancel does. `handle_` and `try_` are skipped.
+const READ_VERBS: &[&str] = &[
+    "get", "list", "fetch", "find", "search", "count", "load", "read", "query", "lookup", "show",
+    "view", "describe", "is", "has",
+];
+
+fn reads(name: &str) -> bool {
+    name.split('_')
+        .find(|w| !w.is_empty() && *w != "handle" && *w != "try")
+        .is_some_and(|w| READ_VERBS.contains(&w))
+}
+
+/// Every fn that validates, directly or one call down.
+///
+/// `get_session` whose whole body is `self.get_authorized_session(..)` checks
+/// exactly what its sibling checks; the check is just in the callee. A call
+/// counts when it names a validating fn in the caller's own scope, or a name
+/// every fn of which in the tree validates — so a call to a shared `get`
+/// credits nothing unless every `get` checks. Iterated, so a two-hop
+/// delegation is credited too. BEST-EFFORT: callees are matched by name.
+fn delegated<'a>(fns: &'a [FnSeen], direct: &std::collections::BTreeSet<&'a str>) -> std::collections::BTreeSet<&'a str> {
+    let mut validating = direct.clone();
+    for _ in 0..3 {
+        let mut by_name: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
+        for f in fns {
+            let e = by_name.entry(f.name.as_str()).or_default();
+            e.0 += 1;
+            if validating.contains(f.qpath.as_str()) {
+                e.1 += 1;
+            }
+        }
+        let in_scope: std::collections::BTreeSet<(&str, &str)> = fns
+            .iter()
+            .filter(|g| validating.contains(g.qpath.as_str()))
+            .map(|g| (g.scope.as_str(), g.name.as_str()))
+            .collect();
+        let mut grew = false;
+        for f in fns {
+            if validating.contains(f.qpath.as_str()) {
+                continue;
+            }
+            let credited = f.calls.iter().any(|c| {
+                c != &f.name
+                    && (by_name.get(c.as_str()).is_some_and(|(n, v)| n == v)
+                        || in_scope.contains(&(f.scope.as_str(), c.as_str())))
+            });
+            if credited {
+                validating.insert(f.qpath.as_str());
+                grew = true;
+            }
+        }
+        if !grew {
+            break;
+        }
+    }
+    validating
+}
+
 pub fn run_drift(ctx: &AnalysisCtx, min_score: f64) -> anyhow::Result<usize> {
     Ok(run_drift_counted(ctx, min_score)?.total)
 }
 
 pub fn run_drift_counted(ctx: &AnalysisCtx, min_score: f64) -> anyhow::Result<Counts> {
     let (sites, fns) = scan(ctx);
-    let validating: std::collections::BTreeSet<&str> =
-        sites.iter().map(|s| s.owner.as_str()).collect();
+    let direct: std::collections::BTreeSet<&str> = sites.iter().map(|s| s.owner.as_str()).collect();
+    let validating = delegated(&fns, &direct);
 
     // Cohort key: (enclosing scope, shared name word). A fn joins every cohort
     // its name has a word for, so `parse_header` sits in both the `parse` and
@@ -418,7 +584,12 @@ pub fn run_drift_counted(ctx: &AnalysisCtx, min_score: f64) -> anyhow::Result<Co
             if w.chars().count() < 3 || crate::concepts::is_generic_api_word(&w) {
                 continue;
             }
-            cohorts.entry((f.scope.clone(), w)).or_default().push(f);
+            // A list and a claim do different work; so do a public operation
+            // and the private helper it calls after checking (FIELD_REPORTS
+            // 2026-12-06 #11). The scope's own word is not enough to make
+            // them siblings.
+            let key = format!("{w}{}{}", if reads(&f.name) { "" } else { "\u{0}w" }, if f.public { "" } else { "\u{0}p" });
+            cohorts.entry((f.scope.clone(), key)).or_default().push(f);
         }
     }
 
@@ -427,12 +598,16 @@ pub fn run_drift_counted(ctx: &AnalysisCtx, min_score: f64) -> anyhow::Result<Co
         if members.len() < 2 {
             continue;
         }
-        let (checked, unchecked): (Vec<&&FnSeen>, Vec<&&FnSeen>) = members
-            .iter()
-            .partition(|m| validating.contains(m.qpath.as_str()));
+        // Checked means *it* checks. A fn credited for delegating is spared
+        // from the unchecked side, but it is not evidence that the scope
+        // checks: counted as checked, every sibling that calls the one
+        // checking fn made the siblings that do not into new rows.
+        let checked: Vec<&&FnSeen> = members.iter().filter(|m| direct.contains(m.qpath.as_str())).collect();
+        let unchecked: Vec<&&FnSeen> = members.iter().filter(|m| !validating.contains(m.qpath.as_str())).collect();
         if checked.is_empty() || unchecked.is_empty() {
             continue;
         }
+        let word = word.split('\u{0}').next().unwrap_or_default().to_string();
         for u in &unchecked {
             drifts.push(Drift {
                 name: u.name.clone(),

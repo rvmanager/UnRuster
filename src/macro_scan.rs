@@ -274,7 +274,20 @@ fn macro_name(m: &syn::Macro) -> Option<String> {
     m.path.segments.last().map(|s| s.ident.to_string())
 }
 
-fn is_markup_macro(m: &syn::Macro) -> bool {
+/// Read a macro body exactly as the checks do, with its dark count, for a
+/// caller that needs to know whether the reading was complete.
+pub fn read(m: &syn::Macro) -> Reading {
+    if is_quoting_macro(m) {
+        return Reading::default();
+    }
+    let r = read_body(m);
+    if r.dark > 0 {
+        record_blind_spot(m);
+    }
+    r
+}
+
+pub fn is_markup_macro(m: &syn::Macro) -> bool {
     matches!(macro_name(m).as_deref(), Some("view" | "json"))
 }
 

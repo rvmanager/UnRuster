@@ -1279,6 +1279,7 @@ mod tests {
         ("error-swallows", Some(".unwrap_or_else")),
         ("error-swallows", Some(".map_err(|_|)")),
         ("error-swallows", Some("match-err-wild")),
+        ("error-swallows", Some("match-err-return")),
         ("error-swallows", Some("if-let-ok")),
         ("error-swallows", Some("while-let-ok")),
         ("error-swallows", Some("let-_")),

@@ -488,7 +488,9 @@ fn is_container(ty: &str) -> bool {
 ///
 /// Wrappers over a container are excluded — see [`CONTAINER_HEADS`].
 fn newtype_clusters<'a>(c: &'a Corpus) -> Vec<Cluster<'a>> {
-    let mut by_inner: BTreeMap<&str, Vec<&ItemFact>> = BTreeMap::new();
+    let types = CrateTypes::of(c);
+    // Keyed by the inner type as resolved per crate, shown as spelled.
+    let mut by_inner: BTreeMap<String, (&str, Vec<&ItemFact>)> = BTreeMap::new();
     for i in c.declarations() {
         if i.kind != "struct" && i.kind != "type" {
             continue;
@@ -497,11 +499,11 @@ fn newtype_clusters<'a>(c: &'a Corpus) -> Vec<Cluster<'a>> {
             if is_container(inner) {
                 continue;
             }
-            by_inner.entry(inner).or_default().push(i);
+            by_inner.entry(types.qualify(inner, &i.file)).or_insert((inner, Vec::new())).1.push(i);
         }
     }
     let mut out = Vec::new();
-    for (inner, members) in by_inner {
+    for (_, (inner, members)) in by_inner {
         if members.len() < 2 {
             continue;
         }
@@ -519,6 +521,80 @@ fn newtype_clusters<'a>(c: &'a Corpus) -> Vec<Cluster<'a>> {
         ));
     }
     out
+}
+
+/// Type names declared in more than one crate, and by which.
+///
+/// Shapes are compared as spelled, so `storebis_grant::KeyId` (an 8-byte
+/// alias) and `storebis_seal::KeyId` (a 16-byte newtype) read as one type, and
+/// two crates' `type Result<T> = std::result::Result<T, Error>` over their own
+/// `Error` enums read as one alias (FIELD_REPORTS 2026-12-06 #3, #4). A name
+/// declared in several crates is therefore qualified by the crate that
+/// declares it, as seen from the member's own crate — its own declaration when
+/// it has one, an unknown import otherwise. Names declared once are left
+/// alone, so every existing grouping that did not collide is unchanged.
+struct CrateTypes {
+    /// Type name → the crates declaring it, for names declared in 2+ crates.
+    shared: BTreeMap<String, BTreeSet<String>>,
+}
+
+impl CrateTypes {
+    fn of(c: &Corpus) -> Self {
+        let mut by_name: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for i in c.declarations() {
+            if matches!(i.kind.as_str(), "struct" | "enum" | "type" | "trait") {
+                by_name.entry(i.name.clone()).or_default().insert(crate_of(&i.file));
+            }
+        }
+        by_name.retain(|_, crates| crates.len() > 1);
+        CrateTypes { shared: by_name }
+    }
+
+    /// `text` with each shared type name tagged by the crate it resolves to
+    /// from `file`.
+    fn qualify(&self, text: &str, file: &str) -> String {
+        if self.shared.is_empty() {
+            return text.to_string();
+        }
+        let home = crate_of(file);
+        let mut out = String::with_capacity(text.len());
+        let mut word = String::new();
+        let flush = |word: &mut String, out: &mut String| {
+            if let Some(crates) = self.shared.get(word.as_str()) {
+                let at = if crates.contains(&home) { home.as_str() } else { "?" };
+                out.push_str(&format!("{word}@{at}"));
+            } else {
+                out.push_str(word);
+            }
+            word.clear();
+        };
+        for ch in text.chars() {
+            if ch.is_alphanumeric() || ch == '_' {
+                word.push(ch);
+            } else {
+                flush(&mut word, &mut out);
+                out.push(ch);
+            }
+        }
+        flush(&mut word, &mut out);
+        out
+    }
+}
+
+/// The crate a file belongs to: its path up to the last `src` directory (a
+/// module named `tests` inside `src/` stays in its crate), else up to the last
+/// `tests`, `benches` or `examples` directory, else its directory.
+fn crate_of(file: &str) -> String {
+    let path = std::path::Path::new(file);
+    let comps: Vec<&std::ffi::OsStr> = path.components().map(|c| c.as_os_str()).collect();
+    let cut = comps
+        .iter()
+        .rposition(|c| *c == "src")
+        .or_else(|| comps.iter().rposition(|c| matches!(c.to_str(), Some("tests" | "benches" | "examples"))));
+    match cut {
+        Some(n) => comps[..n].iter().collect::<std::path::PathBuf>().to_string_lossy().into_owned(),
+        None => path.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
+    }
 }
 
 /// Split a same-shape group into the sub-groups that share a name word.
@@ -839,7 +915,8 @@ fn signature_clusters<'a>(c: &'a Corpus) -> Vec<Cluster<'a>> {
         .map(|b| (b.file.as_str(), b.line))
         .collect();
 
-    let mut by_sig: BTreeMap<String, Vec<&ItemFact>> = BTreeMap::new();
+    let types = CrateTypes::of(c);
+    let mut by_sig: BTreeMap<String, (String, Vec<&ItemFact>)> = BTreeMap::new();
     for i in c.declarations() {
         if i.kind != "fn" && i.kind != "impl-fn" {
             continue;
@@ -869,13 +946,15 @@ fn signature_clusters<'a>(c: &'a Corpus) -> Vec<Cluster<'a>> {
         if exact_cloned.contains(&(i.file.as_str(), i.line)) {
             continue;
         }
+        let sig = format!("({}) -> {}", params.join(", "), ret);
         by_sig
-            .entry(format!("({}) -> {}", params.join(", "), ret))
-            .or_default()
+            .entry(types.qualify(&sig, &i.file))
+            .or_insert((sig, Vec::new()))
+            .1
             .push(i);
     }
     let mut out = Vec::new();
-    for (sig, members) in by_sig {
+    for (_, (sig, members)) in by_sig {
         if members.len() < 2 {
             continue;
         }

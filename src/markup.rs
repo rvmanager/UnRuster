@@ -275,6 +275,14 @@ fn attribute(t: &[TokenTree], j: usize, component: bool, r: &mut Reading) -> usi
     {
         k += 2;
     }
+    // `use:highlight` applies the directive fn `highlight` to the element: a
+    // call, spelled as an attribute name.
+    if k == j + 3 && matches!(&t[j], TokenTree::Ident(i) if i == "use") && is_punct(&t[j + 1], ':')
+    {
+        if let Ok(e) = syn::parse2::<syn::Expr>(TokenStream::from(t[j + 2].clone())) {
+            r.exprs.push(e);
+        }
+    }
     // `=`, but not the first half of `==` or `=>`. Its spacing is no guide:
     // `key=|i| i.id` makes it joint with the `|`.
     let is_eq =
@@ -536,6 +544,12 @@ mod tests {
                 "{item.name}"
             ]
         );
+    }
+
+    #[test]
+    fn a_use_directive_names_its_fn() {
+        let r = view("<div use:highlight=level use:focus/>");
+        assert_eq!(exprs(&r), ["highlight", "level", "focus"]);
     }
 
     #[test]

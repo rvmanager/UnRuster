@@ -132,8 +132,18 @@ impl<'ast> Visit<'ast> for CallSink {
         if let Some(last) = m.path.segments.last() {
             self.saw(last.ident.to_string());
         }
-        for expr in crate::macro_scan::macro_exprs(m) {
-            self.visit_expr(&expr);
+        let reading = crate::macro_scan::read(m);
+        for expr in &reading.exprs {
+            self.visit_expr(expr);
+        }
+        // A `view!` or `json!` body read in full has handed over every
+        // expression in it, so its names went through the walk above — local
+        // scoping included. Collecting its raw identifiers as well would count
+        // `let check_in = ServerAction::<CheckIn>::new()` followed by
+        // `<ActionForm action=check_in>` as a use of `fn check_in`
+        // (FIELD_REPORTS 2026-12-06 #8).
+        if crate::macro_scan::is_markup_macro(m) && reading.dark == 0 {
+            return;
         }
         // Then every identifier in the raw tokens, whether or not the body
         // parsed as expressions.
@@ -154,6 +164,19 @@ impl<'ast> Visit<'ast> for CallSink {
         for n in names {
             self.saw(n);
         }
+    }
+
+    /// Type-shaped names (CamelCase segments) in any path, recorded as
+    /// `type:<Name>` so they never collide with a fn's name. They are what
+    /// keeps a Leptos `#[server]` fn alive: its uses are its generated struct
+    /// (`ServerAction::<OpenVisit>`, `OpenVisit { … }`), not its name.
+    fn visit_path(&mut self, p: &'ast syn::Path) {
+        for seg in &p.segments {
+            if seg.ident.to_string().starts_with(|c: char| c.is_ascii_uppercase()) {
+                self.saw(format!("type:{}", seg.ident));
+            }
+        }
+        visit::visit_path(self, p);
     }
 
     /// Functions named inside an attribute — as a string, or as an expression.
@@ -286,6 +309,156 @@ fn collect_idents(ts: &TokenStream, out: &mut BTreeSet<String>) {
     }
 }
 
+/// Leptos `#[server]` fns, by `(file, line)` of their name → the struct the
+/// attribute generates for them. Keyed by site, not name: a plain
+/// `update_config` elsewhere in the tree is not kept alive by a `#[server]
+/// update_config` in a portal. The fn's callers use the struct (`ServerAction::<OpenVisit>`,
+/// `.dispatch(OpenVisit { … })`) and never spell the fn, so it is used when
+/// the struct is. The struct is `#[server(Name, …)]` / `#[server(name =
+/// Name)]` when the attribute says, otherwise the fn's name in PascalCase.
+fn server_structs(files: &[ParsedFile]) -> std::collections::BTreeMap<(String, usize), String> {
+    struct V<'a> {
+        file: &'a str,
+        out: std::collections::BTreeMap<(String, usize), String>,
+    }
+    impl<'ast> Visit<'ast> for V<'_> {
+        fn visit_item_fn(&mut self, f: &'ast syn::ItemFn) {
+            for a in &f.attrs {
+                if a.path().segments.last().is_some_and(|s| s.ident == "server") {
+                    let name = server_struct_name(a).unwrap_or_else(|| pascal_case(&f.sig.ident.to_string()));
+                    self.out
+                        .insert((self.file.to_string(), crate::ast::line_of(&f.sig.ident)), name);
+                }
+            }
+            visit::visit_item_fn(self, f);
+        }
+    }
+    let mut out = std::collections::BTreeMap::new();
+    for f in files {
+        let file = crate::parse::display_path(&f.path);
+        let mut v = V { file: &file, out: std::mem::take(&mut out) };
+        v.visit_file(&f.ast);
+        out = v.out;
+    }
+    out
+}
+
+/// The struct name an `#[server(…)]` attribute gives: its first positional
+/// identifier, or `name = Name`.
+fn server_struct_name(a: &syn::Attribute) -> Option<String> {
+    let syn::Meta::List(ml) = &a.meta else {
+        return None;
+    };
+    let toks: Vec<TokenTree> = ml.tokens.clone().into_iter().collect();
+    for (i, t) in toks.iter().enumerate() {
+        if let TokenTree::Ident(id) = t {
+            let is_assign = matches!(toks.get(i + 1), Some(TokenTree::Punct(p)) if p.as_char() == '=');
+            if id == "name" && is_assign {
+                if let Some(TokenTree::Ident(v)) = toks.get(i + 2) {
+                    return Some(v.to_string());
+                }
+            }
+            if i == 0 && !is_assign {
+                return Some(id.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn pascal_case(snake: &str) -> String {
+    snake
+        .split('_')
+        .filter(|w| !w.is_empty())
+        .map(|w| {
+            let mut c = w.chars();
+            c.next().map(|f| f.to_uppercase().chain(c).collect::<String>()).unwrap_or_default()
+        })
+        .collect()
+}
+
+/// Every type-shaped name the tree refers to from *outside* that type's own
+/// `impl` blocks: in a path, a signature, a field, a generic argument, or
+/// (conservatively) any identifier in a macro body that was not read in full.
+///
+/// An `impl Foo` header is not a reference, and neither is `Foo` written
+/// inside one of `Foo`'s own methods — `UserDomain::new` building a
+/// `UserDomain` constructs nothing if nothing calls it. A `use` line is not a
+/// path and is not walked. A type absent from this set is never constructed
+/// or named, so none of its inherent methods can run (FIELD_REPORTS
+/// 2026-12-06 #9).
+fn referenced_types(files: &[ParsedFile]) -> BTreeSet<String> {
+    struct V {
+        own: Vec<String>,
+        out: BTreeSet<String>,
+    }
+    impl V {
+        fn note(&mut self, name: String) {
+            if name.starts_with(|c: char| c.is_ascii_uppercase()) && self.own.last() != Some(&name) {
+                self.out.insert(name);
+            }
+        }
+    }
+    impl<'ast> Visit<'ast> for V {
+        fn visit_item_impl(&mut self, i: &'ast syn::ItemImpl) {
+            let own = crate::ast::type_short(&i.self_ty);
+            // A trait impl still names the trait; the self type is skipped.
+            if let Some((_, tr, _)) = &i.trait_ {
+                self.visit_path(tr);
+            }
+            for g in &i.generics.params {
+                self.visit_generic_param(g);
+            }
+            self.own.push(own);
+            for item in &i.items {
+                self.visit_impl_item(item);
+            }
+            self.own.pop();
+        }
+        fn visit_path(&mut self, p: &'ast syn::Path) {
+            for seg in &p.segments {
+                self.note(seg.ident.to_string());
+            }
+            visit::visit_path(self, p);
+        }
+        fn visit_macro(&mut self, m: &'ast syn::Macro) {
+            let reading = crate::macro_scan::read(m);
+            for e in &reading.exprs {
+                self.visit_expr(e);
+            }
+            if !(crate::macro_scan::is_markup_macro(m) && reading.dark == 0) {
+                let mut names = BTreeSet::new();
+                collect_idents(&m.tokens, &mut names);
+                for n in names {
+                    self.note(n);
+                }
+            }
+        }
+        fn visit_item_macro(&mut self, im: &'ast syn::ItemMacro) {
+            let mut names = BTreeSet::new();
+            collect_idents(&im.mac.tokens, &mut names);
+            for n in names {
+                self.note(n);
+            }
+        }
+        fn visit_attribute(&mut self, a: &'ast syn::Attribute) {
+            if let syn::Meta::List(ml) = &a.meta {
+                let mut names = BTreeSet::new();
+                collect_idents(&ml.tokens, &mut names);
+                collect_path_strings(&ml.tokens, &mut names);
+                for n in names {
+                    self.note(n);
+                }
+            }
+        }
+    }
+    let mut v = V { own: Vec::new(), out: BTreeSet::new() };
+    for f in files {
+        v.visit_file(&f.ast);
+    }
+    v.out
+}
+
 /// Candidate defns come from `ctx.idx` (built over the user-scoped files);
 /// `call_source` is the FULL tree so production items called only from tests
 /// aren't false-flagged as dead.
@@ -364,6 +537,38 @@ pub fn run(
     };
 
     let called = sink.called();
+    let servers = server_structs(call_source);
+    let referenced = referenced_types(call_source);
+    let declared_types: BTreeSet<&str> = index
+        .iter()
+        .filter(|d| matches!(d.kind, "struct" | "enum" | "union"))
+        .map(|d| d.name.as_str())
+        .collect();
+    // An inherent method of a type the tree never names: dead whatever other
+    // receivers call methods of the same name.
+    let orphaned = |d: &crate::index::Defn| -> bool {
+        d.kind == "impl-fn"
+            && !d.in_trait_impl
+            && d.owner.as_deref().is_some_and(|t| declared_types.contains(t) && !referenced.contains(t))
+    };
+    // The names under which a call keeps `d` alive: its own, and for a
+    // `#[server]` fn its generated struct as a type or a bare identifier.
+    let alive_names = |d: &crate::index::Defn| -> Vec<String> {
+        if orphaned(d) {
+            return Vec::new();
+        }
+        let mut names = vec![d.name.clone()];
+        if d.kind == "fn" {
+            if let Some(st) = servers.get(&(d.file.clone(), d.line)) {
+                names.push(format!("type:{st}"));
+                names.push(st.clone());
+            }
+        }
+        names
+    };
+    let is_called = |d: &crate::index::Defn, called: &BTreeSet<String>| -> bool {
+        alive_names(d).iter().any(|n| called.contains(n))
+    };
     // What the export rule above removed, so the footer can say so. A silent
     // filter on a gating check reads as "your FFI surface is reachable", which
     // is the opposite of true.
@@ -380,9 +585,10 @@ pub fn run(
     // the item is dead as the tree stands.
     let mut hits: Vec<(&str, &crate::index::Defn, Option<String>)> = index
         .iter()
-        .filter(|d| reportable(d) && !called.contains(&d.name))
+        .filter(|d| reportable(d) && !is_called(d, &called))
         .map(|d| (d.kind, d, None))
         .collect();
+    let orphan_rows = hits.iter().filter(|h| orphaned(h.1) && called.contains(&h.1.name)).count();
 
     // Deleting a dead `pub fn` exposes the private helpers only it called, and
     // deleting those exposes theirs. Verified locally that rustc's own
@@ -408,11 +614,13 @@ pub fn run(
         // can share one; the base pass matches on the name too, so a single
         // mention keeps every item wearing it, which is the conservative
         // reading and the one already in force above.
-        let mut by_name: std::collections::BTreeMap<&str, Vec<&crate::index::Defn>> =
+        let mut by_name: std::collections::BTreeMap<String, Vec<&crate::index::Defn>> =
             std::collections::BTreeMap::new();
         let mut candidates: BTreeSet<&str> = BTreeSet::new();
         for d in index.iter().filter(|d| reportable(d)) {
-            by_name.entry(d.name.as_str()).or_default().push(d);
+            for n in alive_names(d) {
+                by_name.entry(n).or_default().push(d);
+            }
             candidates.insert(d.qpath.as_str());
         }
 
@@ -606,12 +814,21 @@ pub fn run(
         ));
     }
     ctx.out.summary(&format!(
-        "({} candidate dead fn(s){}; vis={}; include_trait_impls={}{}{}; heuristic — call-set \
+        "({} candidate dead fn(s){}{}; vis={}; include_trait_impls={}{}{}; heuristic — call-set \
          built from full tree incl. tests; `#[allow(dead_code)]` skipped; pub items may still \
          have external callers we can\'t see.{})",
         total,
         if cascaded > 0 {
             format!(", {} of them only once the others are gone", cascaded)
+        } else {
+            String::new()
+        },
+        if orphan_rows > 0 {
+            format!(
+                ", {} a method of a type nothing in the tree names (another type's \
+                 same-named method is called, which does not run this one)",
+                orphan_rows
+            )
         } else {
             String::new()
         },

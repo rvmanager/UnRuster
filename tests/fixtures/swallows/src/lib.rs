@@ -1,0 +1,106 @@
+//! The shapes FIELD_REPORTS 2026-12-06 #2, #5, #6, #12 and #13 reported as
+//! gating error swallows, beside real swallows that must keep gating.
+
+use std::collections::HashMap;
+
+pub enum CredentialError {
+    Missing(String),
+    Unreadable(String),
+}
+
+pub struct Session {
+    pub ended_at: Option<u64>,
+}
+
+pub struct Config;
+
+impl Config {
+    fn defaults() -> Self {
+        Config
+    }
+
+    // #12: the error went to the caller with `?`; `None` is the absent row.
+    pub fn load(path: &str) -> std::io::Result<Self> {
+        Ok(read_config(path)?.unwrap_or_else(Self::defaults))
+    }
+}
+
+fn read_config(path: &str) -> std::io::Result<Option<Config>> {
+    std::fs::read_to_string(path).map(|_| None)
+}
+
+// #2: the arm returns an error; only the cause is replaced.
+pub fn load_from(name: &str) -> Result<String, CredentialError> {
+    let raw = match std::fs::read_to_string(name) {
+        Ok(raw) => raw,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Err(CredentialError::Missing(name.to_owned()));
+        }
+        Err(_) => return Err(CredentialError::Unreadable(name.to_owned())),
+    };
+    Ok(raw)
+}
+
+// #5: both branches are map lookups.
+pub fn param(query: &HashMap<String, String>, tracked: bool, k: &str) -> String {
+    if tracked { query.get(k) } else { query.get(k) }
+        .cloned()
+        .unwrap_or_default()
+}
+
+fn shift_day(iso: &str, days: i64) -> Option<String> {
+    let n: i64 = iso.parse().ok()?;
+    Some((n + days).to_string())
+}
+
+// #6: a local nullary closure as the fallback, over a crate fn returning Option.
+pub fn stepper(current: String) -> String {
+    let value = move || current.clone();
+    let next = move || shift_day(&value(), 1).unwrap_or_else(value);
+    next()
+}
+
+// #12: an optional parameter, an optional field, a fallback after a handled one.
+pub fn mint(content_id: Option<&u64>, session: &Session, names: &HashMap<u64, String>) -> (u64, u64, String) {
+    let id = content_id.copied().unwrap_or_else(fresh_id);
+    let end = session.ended_at.unwrap_or_else(clock);
+    let name = lookup(names, id)
+        .unwrap_or_else(|e| {
+            eprintln!("lookup: {e}");
+            None
+        })
+        .map(|n| n.to_uppercase())
+        .unwrap_or_default();
+    (id, end, name)
+}
+
+fn fresh_id() -> u64 {
+    7
+}
+
+fn clock() -> u64 {
+    0
+}
+
+fn lookup(names: &HashMap<u64, String>, id: u64) -> Result<Option<String>, String> {
+    Ok(names.get(&id).cloned())
+}
+
+// #13: `?` propagates; `let _` drops only the success value.
+pub fn ensure(path: &str) -> std::io::Result<()> {
+    let _ = std::fs::read_to_string(path).map_err(|e| {
+        eprintln!("ensure: {e}");
+        e
+    })?;
+    Ok(())
+}
+
+// Controls: these still swallow, and must still gate.
+pub fn controls(path: &str, fallback: &str) -> String {
+    let _ = std::fs::remove_file(path);
+    match std::fs::write(path, b"x") {
+        Ok(()) => {}
+        Err(_) => {}
+    }
+    std::fs::read_to_string(path).unwrap_or_else(|_| fallback.to_string())
+}

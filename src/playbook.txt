@@ -1002,8 +1002,9 @@ loss from casts and conversions, processes that will not stop.
              `.unwrap_or_default()` hands back a value nothing can tell
              from a success; `.ok()` leaves the failure in the type,
              where the next reader can still act on it; `.map_err(|_|)`
-             replaces the cause but still propagates, so the caller can
-             act
+             and `match-err-return` (an `Err(_)` arm that returns an
+             error) replace the cause but still propagate, so the caller
+             can act
   `audit` gates at 0.55, which is "an external effect happened and the
   only report of whether it worked was discarded".
   The two ends of that scale look identical without it. On one workspace
