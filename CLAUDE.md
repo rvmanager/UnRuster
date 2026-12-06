@@ -48,3 +48,13 @@ preview or with `devserve --site <name>` and Ctrl-C; it reloads
 `devserve.kdl` by itself. Never `python3 -m http.server`, a Node or Python
 serve script, an npm `serve` script or a server crate of our own: what
 devserve cannot do yet is added to devserve, never worked around here.
+
+## Field reports come first
+
+unruster is in the local gate of every repository it applies to (`~/.claude/CLAUDE.md`
+"Quality gates"; FleetCptn `fleet/standard/ARCHITECTURE_BLUEPRINT.md` §10.1),
+and those repositories may not work around it: they report in
+`FIELD_REPORTS.md`. An `[open]` entry there is a gate someone is blocked on
+or a waiver someone had to add, so it outranks new work. Fixing one: reproduce
+it in the tests, fix it, mark the entry `[fixed in <version>]`, add a
+CHANGELOG line, and release.

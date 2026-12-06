@@ -4970,10 +4970,13 @@ fn a_targeted_query_names_the_dark_bodies_that_bear_on_it() {
 #[test]
 fn a_targeted_query_keeps_an_unrelated_blind_spot_off_stdout() {
     // Nothing dark mentions `println`, so the tree-wide caveat is advice: on
-    // stderr, where it cannot land in a pipe, and still said.
+    // stderr, where it cannot land in a pipe, and still said. (Two: the
+    // `state_machine!`, and the `vec![ $(…),+ ]` nested in `kv_row!`'s
+    // template, which the survey reaches since it descends into macro
+    // arguments — its metavariables are not Rust.)
     let out = ur().args(["--root", FIXTURE, "callers", "println"]).output().unwrap();
     assert!(!String::from_utf8_lossy(&out.stdout).contains("blind spots"));
-    assert!(String::from_utf8_lossy(&out.stderr).contains("blind spots: 1 macro body(ies) not analyzed"));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("blind spots: 2 macro body(ies) not analyzed"));
 }
 
 #[test]
@@ -13883,4 +13886,104 @@ fn uuid_not_v7_waiver_is_keyed_by_generator() {
     let rows = rows_of(&out);
     assert_eq!(rows.len(), 1, "{:?}", rows);
     assert!(rows[0].contains("\tb\t") || rows[0].contains("::b\t") || rows[0].contains(":8"), "{:?}", rows);
+}
+
+// ── markup macro bodies: Leptos `view!` and `json!` ────────────────────────
+//
+// FIELD_REPORTS 2026-12-06 #1: on KeelRoad 1276 `view!` and 177 `json!` bodies
+// were blind spots, so every call inside a Leptos portal was invisible to
+// `callers`, `field-uses` and the audit checks.
+
+const LEPTOS_FIXTURE: &str = "tests/fixtures/leptos";
+
+#[test]
+fn view_and_json_bodies_are_no_longer_blind_spots() {
+    let err = ur_stderr(&["--root", LEPTOS_FIXTURE, "blind-spots"]);
+    assert!(err.contains("(0 blind spot(s)"), "{err}");
+    // Read, but best-effort — and the listing says so rather than passing
+    // them off as plain parsed code. 4 `view!` (one nested) and 1 `json!`.
+    let out = ur_all(&["--root", LEPTOS_FIXTURE, "blind-spots"]);
+    assert!(out.contains("5 `view!`/`json!` body(ies) read BEST-EFFORT"), "{out}");
+}
+
+#[test]
+fn calls_inside_view_and_json_reach_callers() {
+    for (name, line) in [
+        ("shown_label", 44),  // a `{…}` child
+        ("on_press", 51),     // a bare `on:click=` closure with a block body
+        ("is_current", 51),   // a `class:here=` closure after it
+        ("row_key", 52),      // `key=|r| …`, `=` joint with the `|`
+        ("dollars", 56),      // `prop:value=` before a namespaced attribute
+        ("RowCard", 53),      // a component tag, inside a nested `view!`
+        ("Confirm", 57),      // a self-closing component with a punned prop
+        ("json_only", 68),    // a `json!` value
+        ("nested_json", 69),  // a value in an object in an array
+    ] {
+        let out = String::from_utf8_lossy(&ur_stdout(&["--root", LEPTOS_FIXTURE, "callers", name]))
+            .to_string();
+        let want = format!("src/lib.rs:{line}");
+        assert!(
+            rows_of(out.as_bytes()).iter().any(|r| r.contains(&want)),
+            "`callers {name}` should find the call at {want}:\n{out}"
+        );
+    }
+}
+
+#[test]
+fn field_reads_inside_view_reach_field_uses() {
+    // `{row.cents}` is written inside `RowCard`'s `view!`.
+    let out = String::from_utf8_lossy(&ur_stdout(&["--root", LEPTOS_FIXTURE, "field-uses", "Row", "cents"]))
+        .to_string();
+    assert!(
+        rows_of(out.as_bytes()).iter().any(|r| r.contains("src/lib.rs:44")),
+        "the read inside `view!` should be a field use:\n{out}"
+    );
+}
+
+#[test]
+fn callees_of_a_component_include_what_its_view_calls() {
+    let out = String::from_utf8_lossy(&ur_stdout(&["--root", LEPTOS_FIXTURE, "callees", "Page"]))
+        .to_string();
+    for callee in ["on_press", "is_current", "row_key", "dollars", "RowCard", "Confirm"] {
+        assert!(out.contains(callee), "`callees Page` should list {callee}:\n{out}");
+    }
+}
+
+#[test]
+fn a_fn_used_only_inside_view_or_json_is_not_dead_and_a_dead_one_still_is() {
+    // The fixture has no `main`, so its two `pub` roots have no callers; what
+    // matters is that each helper hangs off the root whose markup calls it.
+    let out = String::from_utf8_lossy(&ur_stdout_allow_findings(&[
+        "--root",
+        LEPTOS_FIXTURE,
+        "dead-code",
+        "--transitive",
+    ]))
+    .to_string();
+    let rows = rows_of(out.as_bytes());
+    let reason = |name: &str| -> String {
+        rows.iter()
+            .find(|r| r.split('\t').nth(2) == Some(name))
+            .and_then(|r| r.split('\t').nth(4))
+            .unwrap_or("not listed")
+            .to_string()
+    };
+    assert_eq!(reason("never_called"), "direct", "{out}");
+    for (live, root) in [
+        ("shown_label", "RowCard"),
+        ("RowCard", "Page"),
+        ("Confirm", "Page"),
+        ("on_press", "Page"),
+        ("is_current", "Page"),
+        ("row_key", "Page"),
+        ("dollars", "Page"),
+        ("json_only", "payload"),
+        ("nested_json", "payload"),
+    ] {
+        assert_eq!(
+            reason(live),
+            format!("transitive after {root}"),
+            "{live} is called inside {root}'s markup, so it is dead only with it:\n{out}"
+        );
+    }
 }

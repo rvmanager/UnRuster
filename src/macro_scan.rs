@@ -25,6 +25,12 @@ use syn::spanned::Spanned;
 type BlindSpot = (String, usize, usize, String, String);
 static UNPARSED_MACRO_BODIES: Mutex<Option<HashSet<BlindSpot>>> = Mutex::new(None);
 
+/// `view!` and `json!` bodies the survey read with a markup reader
+/// ([`crate::markup`]) rather than as plain expressions. Their Rust is analysed
+/// but the reading is BEST-EFFORT, so `blind-spots` says how many there were
+/// instead of letting them pass as ordinary, fully parsed code.
+static MARKUP_BODIES: Mutex<Option<HashSet<BlindSpot>>> = Mutex::new(None);
+
 /// Set once [`survey`] has walked the tree. After that the count is a closed
 /// property of the scanned files and incidental visits must not extend it.
 ///
@@ -47,6 +53,12 @@ fn record_blind_spot(m: &syn::Macro) {
 }
 
 fn record_in(m: &syn::Macro, file: &str) {
+    let key = key_of(m, file);
+    let mut guard = UNPARSED_MACRO_BODIES.lock().unwrap();
+    guard.get_or_insert_with(HashSet::new).insert(key);
+}
+
+fn key_of(m: &syn::Macro, file: &str) -> BlindSpot {
     let start = m.path.span().start();
     let name = m
         .path
@@ -54,9 +66,7 @@ fn record_in(m: &syn::Macro, file: &str) {
         .last()
         .map(|s| format!("{}!", s.ident))
         .unwrap_or_else(|| "?!".to_string());
-    let key = (file.to_string(), start.line, start.column, name, m.tokens.to_string());
-    let mut guard = UNPARSED_MACRO_BODIES.lock().unwrap();
-    guard.get_or_insert_with(HashSet::new).insert(key);
+    (file.to_string(), start.line, start.column, name, m.tokens.to_string())
 }
 
 /// Walk every macro in the scanned tree and record the ones that resist
@@ -76,25 +86,44 @@ pub fn survey(files: &[crate::parse::ParsedFile]) {
     }
     for f in files {
         let display = crate::parse::display_path(&f.path);
-        let mut v = SurveyVisitor { file: &display };
+        let mut v = SurveyVisitor { file: &display, dark: HashSet::new(), markup: HashSet::new() };
         syn::visit::Visit::visit_file(&mut v, &f.ast);
+        UNPARSED_MACRO_BODIES
+            .lock()
+            .unwrap()
+            .get_or_insert_with(HashSet::new)
+            .extend(v.dark);
+        MARKUP_BODIES.lock().unwrap().get_or_insert_with(HashSet::new).extend(v.markup);
     }
     *SURVEYED.lock().unwrap() = true;
 }
 
-/// Classifies every macro exactly as the checks do — same [`macro_body`]
-/// entry point — so the survey can never disagree with them about what is a
-/// blind spot.
+/// Classifies every macro exactly as the checks do — same [`read_body`] entry
+/// point — so the survey can never disagree with them about what is a blind
+/// spot.
+///
+/// It also descends into the expressions a body yields. A macro nested inside
+/// another macro's arguments is not an AST node of the file, so it used to be
+/// surveyed by nothing: a dark `json!` inside a `vec![…]`, or a `view!` inside
+/// a `view!` (how every Leptos list is written), was neither read nor counted.
 struct SurveyVisitor<'a> {
     file: &'a str,
+    dark: HashSet<BlindSpot>,
+    markup: HashSet<BlindSpot>,
 }
 
 impl<'ast> syn::visit::Visit<'ast> for SurveyVisitor<'_> {
     fn visit_macro(&mut self, m: &'ast syn::Macro) {
         if !is_quoting_macro(m) && !is_matches_macro(m) {
-            let exprs = parse_exprs(&m.tokens);
-            if exprs.is_empty() && tokens_have_substance(&m.tokens) {
-                record_in(m, self.file);
+            let r = read_body(m);
+            if r.dark > 0 {
+                self.dark.insert(key_of(m, self.file));
+            }
+            if is_markup_macro(m) {
+                self.markup.insert(key_of(m, self.file));
+            }
+            for e in &r.exprs {
+                self.visit_expr(e);
             }
         }
         syn::visit::visit_macro(self, m);
@@ -160,28 +189,17 @@ pub fn blind_spots_naming(
 /// are known blind spots, so the disclosure already shapes design decisions. It
 /// just did not fire when you created one.
 pub fn count_in(files: &[crate::parse::ParsedFile], keep: impl Fn(&str) -> bool) -> usize {
-    struct Counter {
-        n: usize,
-    }
-    impl<'ast> syn::visit::Visit<'ast> for Counter {
-        fn visit_macro(&mut self, m: &'ast syn::Macro) {
-            if !is_quoting_macro(m) && !is_matches_macro(m) {
-                let exprs = parse_exprs(&m.tokens);
-                if exprs.is_empty() && tokens_have_substance(&m.tokens) {
-                    self.n += 1;
-                }
-            }
-            syn::visit::visit_macro(self, m);
-        }
-    }
-    let mut c = Counter { n: 0 };
+    let mut n = 0;
     for f in files {
-        if !keep(&crate::parse::display_path(&f.path)) {
+        let display = crate::parse::display_path(&f.path);
+        if !keep(&display) {
             continue;
         }
-        syn::visit::Visit::visit_file(&mut c, &f.ast);
+        let mut v = SurveyVisitor { file: &display, dark: HashSet::new(), markup: HashSet::new() };
+        syn::visit::Visit::visit_file(&mut v, &f.ast);
+        n += v.dark.len();
     }
-    c.n
+    n
 }
 
 
@@ -218,11 +236,51 @@ pub fn macro_body(m: &syn::Macro) -> Body {
             return Body::Matches { scrutinee: e, pat: p };
         }
     }
-    let exprs = parse_exprs(&m.tokens);
-    if exprs.is_empty() && tokens_have_substance(&m.tokens) {
+    let r = read_body(m);
+    if r.dark > 0 {
         record_blind_spot(m);
     }
-    Body::Exprs(exprs)
+    Body::Exprs(r.exprs)
+}
+
+/// What one macro body yields: the expressions read out of it, and how many
+/// pieces of it stayed unread. A body with `dark > 0` is a blind spot even
+/// when some expressions were recovered — a half-read `view!` must not pass
+/// for a read one.
+#[derive(Default)]
+pub struct Reading {
+    pub exprs: Vec<syn::Expr>,
+    pub dark: usize,
+}
+
+/// Read a macro body: with a markup reader for `view!` (Leptos RSX) and
+/// `json!`, otherwise as an expression list. The one classifier behind the
+/// checks, the survey and [`count_in`].
+fn read_body(m: &syn::Macro) -> Reading {
+    let special = match macro_name(m).as_deref() {
+        Some("view") => crate::markup::read_view(&m.tokens),
+        Some("json") => crate::markup::read_json(&m.tokens),
+        _ => None,
+    };
+    if let Some(r) = special {
+        return r;
+    }
+    let exprs = parse_exprs(&m.tokens);
+    let dark = usize::from(exprs.is_empty() && tokens_have_substance(&m.tokens));
+    Reading { exprs, dark }
+}
+
+fn macro_name(m: &syn::Macro) -> Option<String> {
+    m.path.segments.last().map(|s| s.ident.to_string())
+}
+
+fn is_markup_macro(m: &syn::Macro) -> bool {
+    matches!(macro_name(m).as_deref(), Some("view" | "json"))
+}
+
+/// How many `view!`/`json!` bodies the survey read with a markup reader.
+pub fn markup_body_count() -> usize {
+    MARKUP_BODIES.lock().unwrap().as_ref().map_or(0, HashSet::len)
 }
 
 /// True if the token stream contains any identifier or literal — pure
@@ -290,7 +348,7 @@ fn split_at_top_level_fat_arrow(tokens: &TokenStream) -> Vec<TokenStream> {
     parts
 }
 
-fn parse_exprs(tokens: &TokenStream) -> Vec<syn::Expr> {
+pub(crate) fn parse_exprs(tokens: &TokenStream) -> Vec<syn::Expr> {
     if let Ok(list) =
         Punctuated::<syn::Expr, syn::Token![,]>::parse_terminated.parse2(tokens.clone())
     {
@@ -398,7 +456,7 @@ pub fn is_quoting_macro(m: &syn::Macro) -> bool {
     )
 }
 
-fn split_at_top_level(ts: &TokenStream, seps: &[char]) -> Vec<TokenStream> {
+pub(crate) fn split_at_top_level(ts: &TokenStream, seps: &[char]) -> Vec<TokenStream> {
     let mut acc: Vec<TokenTree> = Vec::new();
     let mut out: Vec<TokenStream> = Vec::new();
     for tt in ts.clone() {

@@ -37,6 +37,7 @@ mod impls;
 mod index;
 mod inventory;
 mod macro_scan;
+mod markup;
 mod metrics;
 mod module_uses;
 mod near_clones;
@@ -2582,6 +2583,16 @@ fn dispatch(
                  contents were not analysed)",
                 sites.len()
             ));
+            let markup = macro_scan::markup_body_count();
+            if markup > 0 {
+                ctx.out.note(&format!(
+                    "({} `view!`/`json!` body(ies) read BEST-EFFORT as markup: the Rust \
+                     expressions in them are analysed, the markup around them is not, and a \
+                     component tag counts as a call to its fn. One that did not read in full \
+                     is listed above.)",
+                    markup
+                ));
+            }
             Ok(sites.len())
         }
         Cmd::Inventory(a) => inventory::run(
