@@ -3,6 +3,21 @@
 One line per user-visible change, newest release first. A fix for a field
 report names its entry in `FIELD_REPORTS.md`.
 
+## 0.1.101 — 2026-12-06
+
+- dead-code: a `.rs` file no crate root reaches through `mod` (read before cfg
+  stripping, with `#[path]`, `cfg_if!` and `include!`) is reported once, kind
+  `file`, and left out of every other check (FIELD_REPORTS 2026-12-06 #15).
+- error-swallows: a fallback that exits (`-> !` fn, `process::exit`, `panic!`)
+  is benign; an error named inside `format!` counts as consulted (#16).
+- error-swallows: `.get()`/`.read()`/`.with()` on a Leptos signal, memo,
+  resource or params/query map is not I/O (#17).
+- concepts: field getters and `&self` byte encoders are not signature
+  cognates (#14); Leptos `shell`/`App` entry points are not either (#18); a
+  struct shape of primitives only needs its field names to agree too (#19).
+- near-clones: differences that are each side's own crate name count like its
+  own fn name (#18).
+
 ## 0.1.100 — 2026-12-06
 
 - error-swallows: an `Err(_)` arm that returns an error is `match-err-return`,
