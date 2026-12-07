@@ -922,3 +922,23 @@ adds the case to its tests (a not-a-finding case for a false positive, a seeded 
   ```
 - **Why it is wrong:** `deliver_ours` does not dispatch on `Message`: it asks one yes-or-no question, "is this a request for a vote of a term that is over", and hands every message to `node.receive` whatever the answer. A `VoteResponse` cannot be such a request, so there is no arm for it to be missing from. The sibling sorts what a node *sent* into "vote traffic" and the rest, which is another question. Expected: a `matches!` (or `if let`) on a single variant **with a guard**, whose result is a `bool` and whose non-matching case falls through to the same code, is a predicate and not one of a family of dispatches; it should not be compared with a sibling's variant set, or at most as advisory.
 - **Waived meanwhile:** `// unruster: ok(divergence/Message::VoteResponse) 2026-12-07 — it asks only whether a message is a request for a vote of a term that is over, and delivers every message — unruster FIELD_REPORTS 2026-12-07 #45`, above `crates/differential/src/pair.rs:436` (fleetpicket)
+
+### 2026-12-07 #48 — near-clones: two one-line lookups whose one differing leaf is the field they search — Merquette   [open]
+
+- **Version:** unruster 0.1.105
+- **Command:** `unruster audit --gating-only`, from `~/projects/Merquette` (the gate's step)
+- **Row:** `near-clones	asks/contrasts	0.75	1	2	29	uses→contrasts	Server/Etabli/mq-estimate/src/bills.rs:446	Server::Etabli::mq-estimate::bills::asks	Server/Etabli/mq-estimate/src/bills.rs:451	Server::Etabli::mq-estimate::bills::contrasts	free`
+- **Code:**
+  ```rust
+  /// Whether `key` is a question a tool raises.
+  pub fn asks(key: &str) -> bool {
+      TOOLS.iter().any(|t| t.uses.iter().any(|u| u.key == key))
+  }
+
+  /// Whether `key` is a contrast a tool draws.
+  pub fn contrasts(key: &str) -> bool {
+      TOOLS.iter().any(|t| t.contrasts.iter().any(|c| c.key == key))
+  }
+  ```
+- **Why it is wrong:** each is a one-expression predicate over a different field of the same table (`uses`, `contrasts`, two distinct key sets the server validates apart). The delta is the whole meaning of each body, not drift between copies, and the body is one line: extracting it (a function taking a field accessor, `fn(&Tool) -> impl Iterator<Item = &str>`) is longer and less readable than the two lines. Same family as #37 (a type-name-only delta) and #25's `is_member/is_admin`: a one-statement body whose only difference is the field or callee it names should not gate, or at least not at 0.75.
+- **Waived meanwhile:** the line `--suggest-waivers` prints, above `Server/Etabli/mq-estimate/src/bills.rs:446` (Merquette), its reason naming this report.
