@@ -3,6 +3,13 @@
 One line per user-visible change, newest release first. A fix for a field
 report names its entry in `FIELD_REPORTS.md`.
 
+## 0.1.103 — 2026-12-07
+
+- error-swallows: a call to a workspace fn proved pure (sync, nothing in its
+  body or parameters leaves the process, transitively) is a decode whatever
+  its name, so a `let Ok(r) = starts::read(m) else { … }` on a table lookup
+  no longer gates as I/O (FIELD_REPORTS 2026-12-07 #36).
+
 ## 0.1.102 — 2026-12-06
 
 - Every tiered score is rounded to the two decimals its row prints, so the
