@@ -5,6 +5,8 @@ use syn::visit::{self, Visit};
 use crate::ast::{line_of, line_of_span, pat_is_ok, peel_grouping, scope_visits, ScopeTracker};
 use crate::context::{AnalysisCtx, Counts};
 use crate::parse::display_path;
+use crate::pure_fns::PureFns;
+use crate::semantic::UseMap;
 use crate::emit::{row, site};
 
 #[derive(Debug)]
@@ -289,7 +291,12 @@ fn verb_matches(name: &str, verbs: &[&str]) -> bool {
 /// and `query` alone would read as a plain read. Mutation wins over IO wins
 /// over decode, because a chain that both queries and executes did mutate.
 pub fn classify_effect(expr: &syn::Expr) -> Effect {
-    classify_effect_in(expr, &HashSet::new())
+    classify_effect_in(expr, &HashSet::new(), &PureFns::default(), None)
+}
+
+/// Does `name` mark a chain as leaving the process? See [`IO_ROOTS`].
+pub fn is_io_root(name: &str) -> bool {
+    IO_ROOTS.contains(&name)
 }
 
 /// Methods that read a reactive value already in memory — a Leptos signal,
@@ -301,10 +308,19 @@ const REACTIVE_READS: &[&str] = &[
 ];
 
 /// As [`classify_effect`], knowing which local names hold reactive values: a
-/// [`REACTIVE_READS`] method on one of them is not an effect at all.
-fn classify_effect_in(expr: &syn::Expr, reactive: &HashSet<String>) -> Effect {
+/// [`REACTIVE_READS`] method on one of them is not an effect at all; and which
+/// workspace fns are pure: a call to one is a conversion of data in hand,
+/// whatever its name says (FIELD_REPORTS 2026-12-07 #36).
+fn classify_effect_in(
+    expr: &syn::Expr,
+    reactive: &HashSet<String>,
+    pure: &PureFns,
+    uses: Option<&UseMap>,
+) -> Effect {
     struct V<'r> {
         reactive: &'r HashSet<String>,
+        pure: &'r PureFns,
+        uses: Option<&'r UseMap>,
         strong: bool,
         weak: bool,
         io_root: bool,
@@ -389,6 +405,13 @@ fn classify_effect_in(expr: &syn::Expr, reactive: &HashSet<String>) -> Effect {
         }
         fn visit_expr_call(&mut self, c: &'ast syn::ExprCall) {
             if let syn::Expr::Path(p) = &*c.func {
+                // `starts::read(start)` on a workspace fn proved pure: its
+                // name is not evidence, its body was.
+                if self.pure.call_is_pure(&p.path, self.uses) {
+                    self.decode = true;
+                    visit::visit_expr_call(self, c);
+                    return;
+                }
                 if let Some(seg) = p.path.segments.last() {
                     self.note(&seg.ident.to_string());
                 }
@@ -420,6 +443,8 @@ fn classify_effect_in(expr: &syn::Expr, reactive: &HashSet<String>) -> Effect {
     }
     let mut v = V {
         reactive,
+        pure,
+        uses,
         strong: false,
         weak: false,
         io_root: false,
@@ -469,6 +494,10 @@ struct SwallowVisitor<'a> {
     reactive: HashSet<String>,
     /// Crate fns declared `-> !` (every declaration of the name).
     diverging: &'a HashSet<String>,
+    /// Workspace fns proved to touch nothing outside the process.
+    pure: &'a PureFns,
+    /// This file's `use` lines, to resolve a bare callee against `pure`.
+    uses: Option<&'a UseMap>,
     hits: Vec<Hit>,
 }
 
@@ -864,7 +893,7 @@ impl<'a> SwallowVisitor<'a> {
             line,
             context: ctx,
             benign,
-            effect: classify_effect_in(swallowed, &self.reactive),
+            effect: classify_effect_in(swallowed, &self.reactive, self.pure, self.uses),
             substitutes,
         });
     }
@@ -1354,6 +1383,7 @@ pub fn run_counted(
     let mut all: Vec<Hit> = Vec::new();
     let nullary = nullary_fns(files);
     let diverging = diverging_fns(files);
+    let pure = PureFns::build(files, ctx.sem);
     for f in files {
         let (nullary_locals, option_params, reactive) = file_option_names(&f.ast);
         let mut v = SwallowVisitor {
@@ -1370,6 +1400,8 @@ pub fn run_counted(
             },
             reactive,
             diverging: &diverging,
+            pure: &pure,
+            uses: ctx.sem.uses_for(&f.path),
             hits: Vec::new(),
         };
         v.visit_file(&f.ast);

@@ -14009,10 +14009,19 @@ fn reported_option_defaults_and_propagations_do_not_gate_and_real_swallows_still
         .map(String::as_str)
         .collect();
     // Only the controls: `let _ = remove_file`, `Err(_) => {}` after a write,
-    // a substituting fallback on a read, and #34's let-else on `Ok`.
-    assert_eq!(gating.len(), 4, "{out}");
+    // a substituting fallback on a read, #34's let-else on `Ok`, and #36's
+    // two workspace `read`s that do reach outside (through a helper; async).
+    assert_eq!(gating.len(), 6, "{out}");
     assert!(
-        gating.iter().all(|r| r.contains("\tcontrols\t") || r.starts_with("let-else-ok\t0.55\tio\tgather\t")),
+        gating.iter().all(|r| r.contains("\tcontrols\t")
+            || ["gather", "shown", "fetched"]
+                .iter()
+                .any(|f| r.starts_with(&format!("let-else-ok\t0.55\tio\t{f}\t")))),
+        "{out}"
+    );
+    // #36: a pure workspace fn named `read` is a decode, below the gate.
+    assert!(
+        rows.iter().any(|r| r.starts_with("let-else-ok\t0.25\tdecode\tchosen\t")),
         "{out}"
     );
     // #2 is still listed, as the propagating kind, below the gate.

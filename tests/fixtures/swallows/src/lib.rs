@@ -175,3 +175,60 @@ pub fn gather(paths: &[String]) -> Vec<String> {
     }
     out
 }
+
+// #36: a let-else on a workspace fn named `read` that only checks a message
+// already in hand against a table. Its name says I/O; its body says decode.
+pub mod starts {
+    pub struct Start {
+        pub code: u32,
+    }
+
+    const KNOWN: &[(u32, &str)] = &[(1, "ground"), (2, "rooftop")];
+
+    pub fn read(start: &Start) -> Result<&'static str, String> {
+        KNOWN
+            .iter()
+            .find(|(code, _)| *code == start.code)
+            .map(|(_, name)| *name)
+            .ok_or_else(|| format!("unknown start {}", start.code))
+    }
+}
+
+pub fn chosen(start: &starts::Start) -> Vec<&'static str> {
+    let Ok(r) = starts::read(start) else {
+        return Vec::new();
+    };
+    vec![r]
+}
+
+// #36's controls: a workspace `read` that reaches the disk through a helper,
+// and one that is async, are still I/O.
+pub mod disk {
+    pub fn read(path: &str) -> Result<String, String> {
+        slurp(path)
+    }
+
+    fn slurp(path: &str) -> Result<String, String> {
+        std::fs::read_to_string(path).map_err(|e| e.to_string())
+    }
+}
+
+pub mod remote {
+    pub async fn read(url: &str) -> Result<String, String> {
+        Ok(url.to_owned())
+    }
+}
+
+pub fn shown(path: &str) -> String {
+    let Ok(text) = disk::read(path) else {
+        return String::new();
+    };
+    text
+}
+
+pub async fn fetched(url: &str) -> String {
+    let Ok(text) = remote::read(url).await else {
+        return String::new();
+    };
+    text
+}

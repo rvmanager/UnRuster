@@ -712,3 +712,25 @@ adds the case to its tests (a not-a-finding case for a false positive, a seeded 
 - **Why it is wrong:** the cohort is two jobs that share the word `fee`: three ledger writes, which decide what amount they accept, and pure reads of the fee schedule, which take no amount to accept (the getter) or compute from an amount every caller has already checked (`get_withdrawal_fee_estimate` and `initiate_withdrawal` refuse a non-positive or below-minimum amount first; `calculate_fee` clamps at 0). The explain text says an even split is two jobs and does not gate; this was a 3/3 split until a third unchecked lookup, `effective_conversion_fee_bps`, was deleted as dead code, and the same two functions then started gating at 3/2. Deleting dead code should not turn correct siblings into findings. Expected: a sync, `&self`-only read of a config struct (no `Result`, no I/O) is not compared with async `Result`-returning writes, or the cohort word needs more than a shared noun when the members' shapes differ this much (see also #20 and #26).
 - **Waived meanwhile:** `// unruster: ok(validation-drift/effective_cash_transfer_fee_bps) 2026-12-06 — unruster FIELD_REPORTS 2026-12-06 #35` above `Rust-Server/src/domain/payment/mod.rs:121`, and `// unruster: ok(validation-drift/calculate_withdrawal_fee) 2026-12-06 — unruster FIELD_REPORTS 2026-12-06 #35` above `mod.rs:140`.
 - **Resolution (0.1.102):** validation-drift cohorts no longer pair a fn with no failure channel (sync, returning neither `Result` nor `Option`) with fns that refuse through one. `effective_cash_transfer_fee_bps` and `calculate_withdrawal_fee` are gone. Whether a word is a naming convention (six or more members, demoted) is now measured over every fn in the scope carrying it, before the read/write, visibility and fallibility splits, so deleting dead code or splitting a cohort cannot lift its rows over the gate. Test: `tests/fixtures/validation` (`Payments`).
+
+### 2026-12-07 #36 — error-swallows (let-else-ok): a pure workspace fn named `read` scored as io — Merquette   [fixed in 0.1.103]
+
+- **Version:** unruster 0.1.102
+- **Command:** `unruster audit --gating-only`, from the Merquette repository root
+- **Row:** `error-swallows	let-else-ok	0.55	io	Server::Atelier::services::scope::start::chosen	Server/Atelier/src/services/scope/start.rs:39`
+- **Code:** `Server/Atelier/src/services/scope/start.rs:39`, the callee in `Server/Etabli/mq-estimate/src/starts.rs:2675`
+  ```rust
+  // mq-estimate: a message already in hand, checked against a const table. No io.
+  pub fn read(start: &pb::Start) -> Result<Read, String> { … }
+
+  // atelier
+  pub(crate) fn chosen(start: &startpb::Start) -> Vec<&'static str> {
+      let Ok(r) = starts::read(start) else {
+          return Vec::new();
+      };
+      …
+  }
+  ```
+- **Why it is wrong:** the effect column says `io`, which is what puts the row at the gate (0.55). `starts::read` is a workspace fn that unruster parses: it takes a `&pb::Start`, is not `async`, and calls nothing that reads a file, a socket or a database; it validates a decoded message against a table, so the discard is the `decode` class, below the gate. The class seems to come from the callee's name (`read`) alone. The same file's `platform`, one item above, discards the same Result as `starts::Picked::of(start).ok()` and is not reported. A callee that resolves to a workspace fn should take its effect from that fn's body (or at least from its signature: sync, `&T -> Result<_, String>`), and the name only when it does not resolve.
+- **Waived meanwhile:** `// unruster: ok(error-swallows/let-else-ok) 2026-12-07 — unruster FIELD_REPORTS 2026-12-07 #36` above `Server/Atelier/src/services/scope/start.rs:39`. The three other `let-else-ok` rows 0.1.102 brought to Merquette (two fetches in `brand.rs`, a `read_dir` in `mq-tsgen`) were real and are fixed there: each now says what failed.
+- **Resolution (0.1.103):** a path call that resolves to a workspace fn is classified by that fn, not by its name. error-swallows builds an index of the workspace fns proved pure (sync, a body, no parameter typed as a path, pool, client, socket…, and nothing in the body that awaits, reaches an I/O root, names an unambiguous I/O or mutation verb, or calls a workspace fn that is not pure in turn), keyed by owner and name (`starts::read`) with `use` lines applied; a call naming only pure declarations is `decode`. Anything not proved pure keeps the name's class, so a workspace `read` that reaches the disk through a helper, or is async, still gates. Tests: `tests/fixtures/swallows` (`chosen` is decode at 0.25; `shown` and `fetched` stay io at 0.55), `pure_fns::tests`.

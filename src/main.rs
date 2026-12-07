@@ -48,6 +48,7 @@ mod parallel_matches;
 mod parse;
 mod panics;
 mod pass_through;
+mod pure_fns;
 mod self_check;
 mod semantic;
 mod show;
