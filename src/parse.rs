@@ -279,6 +279,10 @@ pub fn parse_dir(
 ) -> anyhow::Result<Vec<ParsedFile>> {
     let cfg_env = build_cfg_env(scope, user_cfgs);
     let mut files = Vec::new();
+    // What each file reaches through `mod`, read before cfg stripping — see
+    // `crate::orphans`.
+    let mut mod_refs: std::collections::HashMap<PathBuf, crate::orphans::ModRefs> =
+        std::collections::HashMap::new();
     let mut walk_errs = 0usize;
     let mut read_errs = 0usize;
     let mut parse_errs = 0usize;
@@ -328,6 +332,8 @@ pub fn parse_dir(
         };
         match syn::parse_file(&source) {
             Ok(mut ast) => {
+                let key = crate::orphans::normalise_path(path);
+                mod_refs.insert(key.clone(), crate::orphans::mod_refs(&ast, &key));
                 if scope != Scope::All {
                     strip_dead_cfg_items(&mut ast.items, &cfg_env);
                 }
@@ -344,6 +350,13 @@ pub fn parse_dir(
                 eprintln!("warning: parse failed for {}: {}", path.display(), e);
             }
         }
+    }
+    // Files no target root reaches are never compiled: left out of every
+    // check, and reported once by `dead-code` (FIELD_REPORTS 2026-12-06 #15).
+    let paths: Vec<PathBuf> = files.iter().map(|f| f.path.clone()).collect();
+    let orphans = crate::orphans::find(&paths, &mod_refs, display_path);
+    if !orphans.is_empty() {
+        files.retain(|f| !orphans.contains(&crate::orphans::normalise_path(&f.path)));
     }
     if scope != Scope::All {
         *SCOPE_SKIPPED.lock().unwrap_or_else(|e| e.into_inner()) =

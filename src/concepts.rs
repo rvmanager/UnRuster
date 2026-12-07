@@ -584,7 +584,7 @@ impl CrateTypes {
 /// The crate a file belongs to: its path up to the last `src` directory (a
 /// module named `tests` inside `src/` stays in its crate), else up to the last
 /// `tests`, `benches` or `examples` directory, else its directory.
-fn crate_of(file: &str) -> String {
+pub(crate) fn crate_of(file: &str) -> String {
     let path = std::path::Path::new(file);
     let comps: Vec<&std::ffi::OsStr> = path.components().map(|c| c.as_os_str()).collect();
     let cut = comps
@@ -690,9 +690,17 @@ fn struct_shape_clusters<'a>(c: &'a Corpus) -> Vec<Cluster<'a>> {
         let members = ordered(members);
         let overlap = field_name_overlap(&members);
         // A two-field `{String, String}` coincidence is not evidence; four or
-        // more fields agreeing on type is, whatever the fields are called.
+        // more fields agreeing on type is, whatever the fields are called —
+        // unless every one of them is a primitive. `{i32, i32, i32, i64}` is
+        // a browser view model, a config section and two DB aggregates on one
+        // real tree (FIELD_REPORTS 2026-12-06 #19): a multiset of integers is
+        // not a concept until the names agree too.
         let fields = field_count(members[0]);
-        if overlap < 0.5 && fields < 4 {
+        let primitive_only = match &members[0].shape {
+            Shape::Fields(f) => f.iter().all(|(_, t)| is_primitive(t)),
+            _ => false,
+        };
+        if overlap < 0.5 && (fields < 4 || primitive_only) {
             continue;
         }
         let names: Vec<&str> = members.iter().map(|m| m.name.as_str()).collect();
@@ -717,6 +725,12 @@ fn struct_shape_clusters<'a>(c: &'a Corpus) -> Vec<Cluster<'a>> {
         });
     }
     out
+}
+
+/// A scalar, `String`, or an `Option` of one.
+fn is_primitive(t: &str) -> bool {
+    let inner = t.strip_prefix("Option<").and_then(|r| r.strip_suffix('>')).unwrap_or(t);
+    SCALAR_RETURNS.contains(&inner)
 }
 
 fn field_count(i: &ItemFact) -> usize {
@@ -839,6 +853,10 @@ fn signature_rarity(population: usize) -> f64 {
 const SCALAR_RETURNS: &[&str] = &[
     "bool", "char", "usize", "isize", "String", "&str", "&String", "f32", "f64", "u8", "u16",
     "u32", "u64", "u128", "i8", "i16", "i32", "i64", "i128",
+    // Bytes are what Rust gives you too: `to_bytes(&self) -> Vec<u8>` on
+    // three unrelated types in three crates is three encoders, not one
+    // interface (FIELD_REPORTS 2026-12-06 #14).
+    "Vec<u8>", "&[u8]",
 ];
 
 /// Is `(params) -> ret` an accessor shape — a method that takes nothing but
@@ -892,6 +910,31 @@ fn is_entry_point(i: &ItemFact) -> bool {
     })
 }
 
+/// Is this body `self.<field>` with at most a borrow or clone on it —
+/// `self.f.clone()`, `&self.f`, `self.f.as_ref()`?
+fn is_field_getter(b: &crate::facts::BodyFact) -> bool {
+    const ADAPTERS: &[&str] = &["clone", "to_owned", "as_ref", "as_str", "as_slice", "as_deref", "copied", "cloned"];
+    let mut leaves = b.leaves.iter().map(String::as_str);
+    if leaves.next() != Some("self") {
+        return false;
+    }
+    let rest: Vec<&str> = leaves.collect();
+    !rest.is_empty()
+        && rest.len() <= 2
+        && rest.iter().skip(1).all(|l| ADAPTERS.contains(l))
+        && !rest[0].starts_with('"')
+}
+
+/// A Leptos app's framework entry points: `shell(LeptosOptions) -> impl
+/// IntoView`, which `leptos_axum` calls by shape, and the root `App()`
+/// component. Every portal binary has one of each, as it has a `main`
+/// (FIELD_REPORTS 2026-12-06 #18).
+fn is_app_entry(i: &ItemFact, params: &[String], ret: &str) -> bool {
+    i.kind == "fn"
+        && ret == "impl IntoView"
+        && (params.iter().map(String::as_str).eq(["LeptosOptions"]) || (i.name == "App" && params.is_empty()))
+}
+
 /// The same operation, written twice, over the same types.
 ///
 /// This is the shape `clones` cannot see. `clones` groups on the body, and two
@@ -916,6 +959,12 @@ fn signature_clusters<'a>(c: &'a Corpus) -> Vec<Cluster<'a>> {
         .collect();
 
     let types = CrateTypes::of(c);
+    let getters: BTreeSet<(&str, usize)> = c
+        .bodies
+        .iter()
+        .filter(|b| is_field_getter(b))
+        .map(|b| (b.file.as_str(), b.line))
+        .collect();
     let mut by_sig: BTreeMap<String, (String, Vec<&ItemFact>)> = BTreeMap::new();
     for i in c.declarations() {
         if i.kind != "fn" && i.kind != "impl-fn" {
@@ -936,6 +985,19 @@ fn signature_clusters<'a>(c: &'a Corpus) -> Vec<Cluster<'a>> {
         }
         // Nor does any other nullary accessor. See [`is_accessor_shape`].
         if is_accessor_shape(params, ret) {
+            continue;
+        }
+        // Nor a field getter of any type: `fn channel(&self) -> Channel {
+        // self.shard_channel.clone() }` beside an `InternalClient::channel`
+        // returning its own field shares a return type and nothing else —
+        // there is no body to share and no caller generic over them
+        // (FIELD_REPORTS 2026-12-06 #14).
+        if params.is_empty() && getters.contains(&(i.file.as_str(), i.line)) {
+            continue;
+        }
+        // Nor a Leptos app's entry points, one per binary, shaped by the
+        // framework. See [`is_app_entry`].
+        if is_app_entry(i, params, ret) {
             continue;
         }
         // Nor does a binary's entry point, whatever it returns. See

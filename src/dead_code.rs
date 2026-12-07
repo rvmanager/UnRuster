@@ -706,10 +706,25 @@ pub fn run(
     );
     hits.sort_by(|a, b| a.1.file.cmp(&b.1.file).then_with(|| a.1.line.cmp(&b.1.line)));
 
+    // Files no target root reaches through `mod`: never compiled, so dead as a
+    // whole, and already left out of every check including the rows above —
+    // their items calling one another kept them off this list before
+    // (FIELD_REPORTS 2026-12-06 #15). No visibility applies to a file.
+    let mut orphans: Vec<String> = if vis.is_none() { crate::orphans::found() } else { Vec::new() };
+    ctx.retain_changed(&mut orphans, |f| f.as_str());
+
     // The summary counts the whole result set; `--top` only bounds the list.
-    let total = hits.len();
+    let total = hits.len() + orphans.len();
     let cascaded = hits.iter().filter(|h| h.2.is_some()).count();
     if !summary {
+        for f in &orphans {
+            let module = crate::orphans::module_of(f);
+            if transitive {
+                row!(ctx.out, "kind" => "file", "vis" => "-", "qpath" => module, "at" => crate::emit::site(f, 1), "via" => "direct");
+            } else {
+                row!(ctx.out, "kind" => "file", "vis" => "-", "qpath" => module, "at" => crate::emit::site(f, 1));
+            }
+        }
         let today = crate::suppress::Date::today();
         for (kind, d, after) in &hits {
             // The `via` column exists only under `--transitive`: appending it
@@ -814,12 +829,21 @@ pub fn run(
         ));
     }
     ctx.out.summary(&format!(
-        "({} candidate dead fn(s){}{}; vis={}; include_trait_impls={}{}{}; heuristic — call-set \
+        "({} candidate dead fn(s){}{}{}; vis={}; include_trait_impls={}{}{}; heuristic — call-set \
          built from full tree incl. tests; `#[allow(dead_code)]` skipped; pub items may still \
          have external callers we can\'t see.{})",
         total,
         if cascaded > 0 {
             format!(", {} of them only once the others are gone", cascaded)
+        } else {
+            String::new()
+        },
+        if !orphans.is_empty() {
+            format!(
+                ", {} a file no `mod` declaration reaches (never compiled — delete it or declare \
+                 it; its items are left out of every check)",
+                orphans.len()
+            )
         } else {
             String::new()
         },

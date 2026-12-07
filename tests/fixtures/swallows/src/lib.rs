@@ -104,3 +104,26 @@ pub fn controls(path: &str, fallback: &str) -> String {
     }
     std::fs::read_to_string(path).unwrap_or_else(|_| fallback.to_string())
 }
+
+// #16: the fallback exits; `.expect()` with a message of its own.
+fn fail(message: &str) -> ! {
+    eprintln!("app: {message}");
+    std::process::exit(1)
+}
+
+pub fn startup(addr: &str) -> String {
+    let a = std::fs::read_to_string(addr).unwrap_or_else(|e| fail(&format!("read {addr}: {e}")));
+    let b = std::fs::read_to_string(addr).unwrap_or_else(|_| fail("read failed"));
+    let c = std::fs::read_to_string(addr).unwrap_or_else(|_| std::process::exit(2));
+    a + &b + &c
+}
+
+// #17: a memo of route params is in memory; `.get()` on it is no I/O.
+pub fn invite_token() -> String {
+    let params = use_params::<InviteParams>();
+    params.get().ok().and_then(|p| p.token).unwrap_or_default()
+}
+
+pub struct InviteParams {
+    pub token: Option<String>,
+}

@@ -165,14 +165,31 @@ impl Pair<'_> {
 /// factored out of that without a macro, and it is not the drift this check
 /// hunts — a fix that landed in one copy changes a leaf that is *not* the
 /// copy's own name. Ranked down rather than dropped, like trait boilerplate.
-fn self_named(a: &str, b: &str, diffs: &[(&str, &str)]) -> bool {
+///
+/// A body's identity is also its crate when the two sit in different crates:
+/// each portal's `shell` passing `"/pkg/chopper.css"` and `CHOPPER_CSS`
+/// against `"/pkg/denarius.css"` and `DENARIUS_CSS` differs only where each
+/// names its own binary (FIELD_REPORTS 2026-12-06 #18).
+fn self_named(a: &BodyFact, b: &BodyFact, diffs: &[(&str, &str)]) -> bool {
     fn norm(s: &str) -> String {
-        s.chars().filter(|c| *c != '_').flat_map(char::to_lowercase).collect()
+        s.chars().filter(|c| *c != '_' && *c != '-').flat_map(char::to_lowercase).collect()
     }
-    let (na, nb) = (norm(a), norm(b));
-    na != nb
-        && !diffs.is_empty()
-        && diffs.iter().all(|(x, y)| norm(x).contains(&na) && norm(y).contains(&nb))
+    let crate_name = |f: &str| {
+        let c = crate::concepts::crate_of(f);
+        norm(c.rsplit('/').next().unwrap_or(""))
+    };
+    let mut ids_a = vec![norm(&a.name)];
+    let mut ids_b = vec![norm(&b.name)];
+    let (ca, cb) = (crate_name(&a.file), crate_name(&b.file));
+    if !ca.is_empty() && !cb.is_empty() && ca != cb {
+        ids_a.push(ca);
+        ids_b.push(cb);
+    }
+    let own = |leaf: &str, ids: &[String], other: &[String]| {
+        let l = norm(leaf);
+        ids.iter().zip(other).any(|(i, o)| i != o && !i.is_empty() && l.contains(i.as_str()))
+    };
+    !diffs.is_empty() && diffs.iter().all(|(x, y)| own(x, &ids_a, &ids_b) && own(y, &ids_b, &ids_a))
 }
 
 fn dir_of(file: &str) -> &str {
@@ -324,7 +341,7 @@ pub fn run_counted(ctx: &AnalysisCtx, corpus: &Corpus, opts: &Opts) -> anyhow::R
             };
             let diffs = leaf_diffs(&a.leaves, &b.leaves).unwrap_or_default();
             pairs.push(Pair {
-                self_named: self_named(&a.name, &b.name, &diffs),
+                self_named: self_named(a, b, &diffs),
                 diffs,
                 tokens: a.tokens,
                 same_name,

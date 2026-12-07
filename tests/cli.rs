@@ -14014,15 +14014,21 @@ fn reported_option_defaults_and_propagations_do_not_gate_and_real_swallows_still
     assert!(gating.iter().all(|r| r.contains("\tcontrols\t")), "{out}");
     // #2 is still listed, as the propagating kind, below the gate.
     assert!(rows.iter().any(|r| r.starts_with("match-err-return\t0.40\t") && r.contains("load_from")), "{out}");
-    // #5, #6, #12, #13 are benign: Option defaults and a propagated `?`.
+    // #5, #6, #12, #13 are benign: Option defaults and a propagated `?`;
+    // #16's three fallbacks exit.
     let all = ur_all(&["--root", SWALLOWS_FIXTURE, "error-swallows", "--top", "0"]);
-    assert!(all.contains("9 of these are benign"), "{all}");
+    assert!(all.contains("12 of these are benign"), "{all}");
+    // #17: `.get()` on a `use_params` memo is not I/O.
+    assert!(
+        rows.iter().filter(|r| r.contains("\tinvite_token\t")).all(|r| r.contains("\tunknown\t")),
+        "{out}"
+    );
 }
 
 #[test]
 fn audit_hides_the_reported_benign_swallows() {
     let out = ur_all(&["--root", SWALLOWS_FIXTURE, "error-swallows", "--hide-infallible", "--hide-logged"]);
-    for fn_name in ["\tparam\t", "\tstepper\t", "\tmint\t", "\tensure\t", "\tConfig::load\t"] {
+    for fn_name in ["\tparam\t", "\tstepper\t", "\tmint\t", "\tensure\t", "\tConfig::load\t", "\tstartup\t"] {
         assert!(!out.contains(fn_name), "{fn_name} should be hidden as benign:\n{out}");
     }
 }
@@ -14130,4 +14136,58 @@ fn a_per_rpc_wrapper_pair_ranks_below_the_gate_and_drift_still_gates() {
     assert!(score("move_job/close_job\t") < 0.75, "{out}");
     assert!(score("clamp_width/clamp_height\t") >= 0.75, "{out}");
     assert!(out.contains("1 at score >= 0.75"), "{out}");
+}
+
+// ── concepts and near-clones: field reports 2026-12-06 #14, #18, #19 ───────
+
+#[test]
+fn getters_encoders_app_entries_and_integer_records_are_not_concepts() {
+    let out = String::from_utf8_lossy(&ur_stdout_allow_findings(&[
+        "--root",
+        "tests/fixtures/concepts",
+        "concepts",
+        "--top",
+        "0",
+    ]))
+    .to_string();
+    let rows = rows_of(out.as_bytes());
+    // #14 `channel` getters and `to_bytes` encoders, #18 `shell`/`App`, #19
+    // `{i32, i32, i32, i64}`: none cluster. Only #3's in-crate pair is left.
+    assert_eq!(rows.len(), 1, "{out}");
+    assert!(rows[0].contains("\tid\t") && rows[0].contains("seal/"), "{out}");
+}
+
+#[test]
+fn portal_shells_differing_only_in_their_own_crate_name_rank_below_the_gate() {
+    let out = ur_all(&["--root", "tests/fixtures/concepts", "near-clones", "--min-tokens", "10"]);
+    let shell = out.lines().find(|l| l.starts_with("shell\t")).unwrap_or_else(|| panic!("{out}"));
+    let score: f64 = shell.split('\t').nth(1).unwrap().parse().unwrap();
+    assert!(score < 0.75, "{out}");
+}
+
+// ── orphan files: field report 2026-12-06 #15 ──────────────────────────────
+
+#[test]
+fn files_no_mod_reaches_are_reported_once_and_left_out_of_other_checks() {
+    let out = ur_all(&["--root", "tests/fixtures/orphans", "dead-code"]);
+    let files: Vec<&str> = out.lines().filter(|l| l.starts_with("file\t")).collect();
+    assert_eq!(files.len(), 2, "{out}");
+    assert!(files.iter().all(|l| l.contains("packs/old_")), "{out}");
+    // Reached through `#[cfg(windows)] mod`, `cfg_if! { mod … }`, `#[path]`
+    // and a bin's own `mod`: none of them is an orphan.
+    for reached in ["platform/mod.rs", "unix_only.rs", "elsewhere_named.rs", "bin/gen/pack.rs", "packs/live.rs"] {
+        assert!(!files.iter().any(|l| l.contains(reached)), "{reached}:\n{out}");
+    }
+    assert!(out.contains("2 a file no `mod` declaration reaches"), "{out}");
+    // The two orphans are copies of each other; `clones` no longer sees them.
+    let clones = ur_all(&["--root", "tests/fixtures/orphans", "clones"]);
+    assert!(!clones.contains("emit_quiz"), "{clones}");
+}
+
+#[test]
+fn a_crate_whose_roots_are_out_of_scope_is_not_judged() {
+    // Under `--scope tests` the library root is not scanned, so nothing can be
+    // called unreachable from it.
+    let out = ur_all(&["--root", "tests/fixtures/orphans", "--scope", "tests", "dead-code"]);
+    assert!(!out.lines().any(|l| l.starts_with("file\t")), "{out}");
 }

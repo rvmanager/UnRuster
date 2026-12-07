@@ -269,14 +269,29 @@ fn verb_matches(name: &str, verbs: &[&str]) -> bool {
 /// and `query` alone would read as a plain read. Mutation wins over IO wins
 /// over decode, because a chain that both queries and executes did mutate.
 pub fn classify_effect(expr: &syn::Expr) -> Effect {
-    struct V {
+    classify_effect_in(expr, &HashSet::new())
+}
+
+/// Methods that read a reactive value already in memory — a Leptos signal,
+/// memo, resource or the router's params/query map. On such a receiver they
+/// are not the I/O their names suggest (FIELD_REPORTS 2026-12-06 #5, #17).
+const REACTIVE_READS: &[&str] = &[
+    "get", "get_untracked", "try_get", "try_get_untracked", "read", "read_untracked", "with",
+    "with_untracked", "try_read", "try_with",
+];
+
+/// As [`classify_effect`], knowing which local names hold reactive values: a
+/// [`REACTIVE_READS`] method on one of them is not an effect at all.
+fn classify_effect_in(expr: &syn::Expr, reactive: &HashSet<String>) -> Effect {
+    struct V<'r> {
+        reactive: &'r HashSet<String>,
         strong: bool,
         weak: bool,
         io_root: bool,
         io: bool,
         decode: bool,
     }
-    impl V {
+    impl V<'_> {
         fn note(&mut self, name: &str) {
             if verb_matches(name, STRONG_MUTATION_VERBS) {
                 self.strong = true;
@@ -317,10 +332,14 @@ pub fn classify_effect(expr: &syn::Expr) -> Effect {
             )
     }
 
-    impl<'ast> Visit<'ast> for V {
+    impl<'ast> Visit<'ast> for V<'_> {
         fn visit_expr_method_call(&mut self, c: &'ast syn::ExprMethodCall) {
-            if !is_builder_flag(c) {
-                self.note(&c.method.to_string());
+            let method = c.method.to_string();
+            let reactive_read = REACTIVE_READS.contains(&method.as_str())
+                && matches!(peel_grouping(&c.receiver), syn::Expr::Path(p)
+                    if p.path.get_ident().is_some_and(|i| self.reactive.contains(&i.to_string())));
+            if !is_builder_flag(c) && !reactive_read {
+                self.note(&method);
             }
             // `self.db.insert(…)` — the receiver names the destination.
             if let syn::Expr::Field(f) = &*c.receiver {
@@ -363,6 +382,7 @@ pub fn classify_effect(expr: &syn::Expr) -> Effect {
         fn visit_expr_closure(&mut self, _: &'ast syn::ExprClosure) {}
     }
     let mut v = V {
+        reactive,
         strong: false,
         weak: false,
         io_root: false,
@@ -403,6 +423,10 @@ struct SwallowVisitor<'a> {
     /// this codebase six of the seven `.ok` rows were this idiom.
     propagated: HashSet<(usize, usize)>,
     options: OptionOracle<'a>,
+    /// This file's names bound to a reactive value. See [`REACTIVE_READS`].
+    reactive: HashSet<String>,
+    /// Crate fns declared `-> !` (every declaration of the name).
+    diverging: &'a HashSet<String>,
     hits: Vec<Hit>,
 }
 
@@ -597,15 +621,21 @@ fn nullary_fns(files: &[crate::parse::ParsedFile]) -> std::collections::HashMap<
 /// One file's nullary local closures and `Option`-typed parameters, each name
 /// kept only if it is never bound another way in the file. File-wide rather
 /// than per fn: a name bound two ways is dropped, which is the safe direction.
-fn file_option_names(file: &syn::File) -> (HashSet<String>, HashSet<String>) {
+fn file_option_names(file: &syn::File) -> (HashSet<String>, HashSet<String>, HashSet<String>) {
     #[derive(Default)]
     struct V {
         nullary: HashSet<String>,
         option: HashSet<String>,
         other: HashSet<String>,
+        reactive: HashSet<String>,
     }
     impl<'ast> Visit<'ast> for V {
         fn visit_local(&mut self, l: &'ast syn::Local) {
+            if l.init.as_ref().is_some_and(|i| is_reactive_ctor(&i.expr)) {
+                let mut names = Vec::new();
+                pat_idents(&l.pat, &mut names);
+                self.reactive.extend(names);
+            }
             if let syn::Pat::Ident(p) = &l.pat {
                 let name = p.ident.to_string();
                 match l.init.as_ref().map(|i| peel_grouping(&i.expr)) {
@@ -639,7 +669,92 @@ fn file_option_names(file: &syn::File) -> (HashSet<String>, HashSet<String>) {
     let mut option = v.option;
     nullary.retain(|n| !v.other.contains(n) && !option.contains(n));
     option.retain(|n| !v.other.contains(n));
-    (nullary, option)
+    (nullary, option, v.reactive)
+}
+
+/// Calls that make a reactive value: Leptos signals, memos, resources and the
+/// router's params and query maps. BEST-EFFORT, by name.
+fn is_reactive_ctor(e: &syn::Expr) -> bool {
+    let syn::Expr::Call(c) = peel_grouping(e) else {
+        return false;
+    };
+    let syn::Expr::Path(p) = peel_grouping(&c.func) else {
+        return false;
+    };
+    let segs: Vec<String> = p.path.segments.iter().map(|s| s.ident.to_string()).collect();
+    let last = segs.last().map(String::as_str).unwrap_or("");
+    let owner = segs.iter().rev().nth(1).map(String::as_str).unwrap_or("");
+    matches!(
+        last,
+        "use_params" | "use_params_map" | "use_query" | "use_query_map" | "create_memo"
+            | "create_signal" | "create_rw_signal" | "signal" | "create_resource"
+    ) || (matches!(last, "new" | "derive" | "new_blocking")
+        && matches!(owner, "Memo" | "RwSignal" | "Signal" | "ArcRwSignal" | "Resource" | "LocalResource" | "ArcMemo"))
+}
+
+fn pat_idents(p: &syn::Pat, out: &mut Vec<String>) {
+    match p {
+        syn::Pat::Ident(i) => out.push(i.ident.to_string()),
+        syn::Pat::Tuple(t) => t.elems.iter().for_each(|e| pat_idents(e, out)),
+        syn::Pat::Type(t) => pat_idents(&t.pat, out),
+        syn::Pat::Paren(p) => pat_idents(&p.pat, out),
+        _ => {}
+    }
+}
+
+/// Crate fns every declaration of which returns `!` — `fn fail(..) -> !`.
+fn diverging_fns(files: &[crate::parse::ParsedFile]) -> HashSet<String> {
+    struct V(std::collections::HashMap<String, bool>);
+    impl<'ast> Visit<'ast> for V {
+        fn visit_signature(&mut self, sig: &'ast syn::Signature) {
+            let never = matches!(&sig.output, syn::ReturnType::Type(_, t) if matches!(**t, syn::Type::Never(_)));
+            self.0.entry(sig.ident.to_string()).and_modify(|n| *n &= never).or_insert(never);
+        }
+    }
+    let mut v = V(std::collections::HashMap::new());
+    for f in files {
+        v.visit_file(&f.ast);
+    }
+    v.0.into_iter().filter(|(_, n)| *n).map(|(k, _)| k).collect()
+}
+
+/// Does this fallback never produce a value — a closure whose body ends in a
+/// `-> !` crate fn, `process::exit`, or `panic!`/`unreachable!`/`todo!`/
+/// `unimplemented!`, or such a fn passed by name? It is `.expect()` with a
+/// message of its own (FIELD_REPORTS 2026-12-06 #16).
+fn fallback_diverges(e: &syn::ExprMethodCall, diverging: &HashSet<String>) -> bool {
+    fn diverges(e: &syn::Expr, diverging: &HashSet<String>) -> bool {
+        match peel_grouping(e) {
+            syn::Expr::Call(c) => match peel_grouping(&c.func) {
+                syn::Expr::Path(p) => {
+                    let segs: Vec<String> = p.path.segments.iter().map(|s| s.ident.to_string()).collect();
+                    let last = segs.last().map(String::as_str).unwrap_or("");
+                    diverging.contains(last) || (last == "exit" && segs.iter().any(|s| s == "process"))
+                }
+                _ => false,
+            },
+            syn::Expr::Macro(m) => m.mac.path.segments.last().is_some_and(|s| {
+                matches!(s.ident.to_string().as_str(), "panic" | "unreachable" | "todo" | "unimplemented")
+            }),
+            syn::Expr::Block(b) => match b.block.stmts.last() {
+                Some(syn::Stmt::Expr(tail, _)) => diverges(tail, diverging),
+                Some(syn::Stmt::Macro(m)) => m.mac.path.segments.last().is_some_and(|s| {
+                    matches!(s.ident.to_string().as_str(), "panic" | "unreachable" | "todo" | "unimplemented")
+                }),
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+    match e.args.first().map(peel_grouping) {
+        Some(syn::Expr::Closure(c)) => diverges(&c.body, diverging),
+        Some(syn::Expr::Path(p)) => p
+            .path
+            .segments
+            .last()
+            .is_some_and(|s| diverging.contains(&s.ident.to_string())),
+        _ => false,
+    }
 }
 
 /// Does every path out of this block leave the enclosing function or loop?
@@ -703,7 +818,7 @@ impl<'a> SwallowVisitor<'a> {
             line,
             context: ctx,
             benign,
-            effect: classify_effect(swallowed),
+            effect: classify_effect_in(swallowed, &self.reactive),
             substitutes,
         });
     }
@@ -790,6 +905,25 @@ fn closure_uses_its_error(c: &syn::ExprClosure) -> bool {
                 self.found = true;
             }
         }
+        // `format!("bind {addr}: {e}")` names the error inside the format
+        // string, and `format!("{}", e)` as an argument; both consult it
+        // (FIELD_REPORTS 2026-12-06 #16).
+        fn visit_macro(&mut self, m: &'ast syn::Macro) {
+            if tokens_name(&m.tokens, self.name) {
+                self.found = true;
+            }
+        }
+    }
+    fn tokens_name(ts: &proc_macro2::TokenStream, name: &str) -> bool {
+        ts.clone().into_iter().any(|tt| match tt {
+            proc_macro2::TokenTree::Ident(i) => i == name,
+            proc_macro2::TokenTree::Literal(l) => {
+                let s = l.to_string();
+                s.starts_with('"') && (s.contains(&format!("{{{name}}}")) || s.contains(&format!("{{{name}:")))
+            }
+            proc_macro2::TokenTree::Group(g) => tokens_name(&g.stream(), name),
+            proc_macro2::TokenTree::Punct(_) => false,
+        })
     }
     let mut v = Uses {
         name: &name,
@@ -933,6 +1067,8 @@ impl<'ast, 'a> Visit<'ast> for SwallowVisitor<'a> {
             {
                 // An Option has no error to swallow.
                 Some("option-default")
+            } else if k == ".unwrap_or_else" && fallback_diverges(e, self.diverging) {
+                Some("diverges")
             } else if k == ".unwrap_or_else" && fallback_is_logged(e) {
                 Some("logged-fallback")
             } else if k == ".unwrap_or_else"
@@ -1087,7 +1223,8 @@ fn benign_kept(benign: Option<&str>, opts: SwallowOpts) -> bool {
     match benign {
         Some("infallible-write") => opts.include_infallible,
         Some("logged-fallback") | Some("combinator-ok") | Some("propagated")
-        | Some("option-default") | Some("fallthrough-is-handler") | Some("error-used") => {
+        | Some("option-default") | Some("fallthrough-is-handler") | Some("error-used")
+        | Some("diverges") => {
             opts.include_logged
         }
         _ => true,
@@ -1143,8 +1280,9 @@ pub fn run_counted(
     let summary = ctx.summary;
     let mut all: Vec<Hit> = Vec::new();
     let nullary = nullary_fns(files);
+    let diverging = diverging_fns(files);
     for f in files {
-        let (nullary_locals, option_params) = file_option_names(&f.ast);
+        let (nullary_locals, option_params, reactive) = file_option_names(&f.ast);
         let mut v = SwallowVisitor {
             include_unwrap_or,
             file: &display_path(&f.path),
@@ -1157,6 +1295,8 @@ pub fn run_counted(
                 nullary_locals,
                 option_params,
             },
+            reactive,
+            diverging: &diverging,
             hits: Vec::new(),
         };
         v.visit_file(&f.ast);
@@ -1282,7 +1422,8 @@ pub fn run_counted(
             // ineffective. Say which rows are already accounted for.
             format!(
                 "; {} of these are benign (Option defaults, propagated `?`, logged \
-                 fallbacks, fallbacks built from the error, infallible writes) and are \
+                 fallbacks, fallbacks built from the error, fallbacks that exit, \
+                 infallible writes) and are \
                  hidden in `audit`",
                 benign_shown
             )

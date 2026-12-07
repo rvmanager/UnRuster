@@ -41,6 +41,7 @@ mod markup;
 mod metrics;
 mod module_uses;
 mod near_clones;
+mod orphans;
 mod oracle;
 mod outline;
 mod parallel_matches;
@@ -1882,7 +1883,9 @@ fn full_tree_if_needed(
     if scope == Scope::All {
         Ok(None)
     } else {
-        Ok(Some(parse::parse_dir(root, Scope::All, cfg, excludes)?))
+        // A call source only: its orphans are out of this run's scope, and
+        // the scoped scan already recorded the ones that are in it.
+        Ok(Some(orphans::without_recording(|| parse::parse_dir(root, Scope::All, cfg, excludes))?))
     }
 }
 
@@ -2987,7 +2990,9 @@ fn report_new_blind_spots(
     let Ok(snap) = baseline::snapshot(git_ref, root) else {
         return;
     };
-    let Ok(before_files) = parse::parse_dir(&snap.scan_root, scope, cfg, exclude) else {
+    let Ok(before_files) =
+        orphans::without_recording(|| parse::parse_dir(&snap.scan_root, scope, cfg, exclude))
+    else {
         return;
     };
     // Both sides reduced to a path *relative to their own scan root*, rather
