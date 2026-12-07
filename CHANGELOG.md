@@ -3,6 +3,16 @@
 One line per user-visible change, newest release first. A fix for a field
 report names its entry in `FIELD_REPORTS.md`.
 
+## 0.1.104 — 2026-12-07
+
+- waivers: a waiver whose reason cites a field report and that hides nothing
+  at audit's gate has outlived the fix — `--orphaned` lists it, `--remove`
+  takes it, and the summaries count it apart (FIELD_REPORTS 2026-12-07 #39).
+- error-swallows: a sync call's arguments are not its effect, so a map lookup
+  among them no longer makes the discarded call I/O (#40); a fallback closure
+  passed by name is resolved in its own fn, latest binding first, so a
+  parameter of the same name elsewhere no longer makes it gate (#41).
+
 ## 0.1.103 — 2026-12-07
 
 - error-swallows: a call to a workspace fn proved pure (sync, nothing in its
