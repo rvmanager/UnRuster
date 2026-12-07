@@ -3,6 +3,15 @@
 One line per user-visible change, newest release first. A fix for a field
 report names its entry in `FIELD_REPORTS.md`.
 
+## 0.1.105 — 2026-12-07
+
+- error-swallows: a fallback closure that takes the error apart in its
+  parameter (`|(r, _)| r`) is built from the error, like `|e| e.0`
+  (FIELD_REPORTS 2026-12-07 #42).
+- waivers: a finding another waiver already claims by its exact key no longer
+  makes a dead waiver on the same lines "mis-keyed", so `--remove` takes it
+  (#43).
+
 ## 0.1.104 — 2026-12-07
 
 - waivers: a waiver whose reason cites a field report and that hides nothing
