@@ -12950,6 +12950,34 @@ fn orphaned_lists_and_remove_takes_a_waiver_whose_field_report_is_fixed() {
     assert!(audit.contains("1 suppressing only below audit's thresholds"), "{audit}");
 }
 
+/// FIELD_REPORTS 2026-12-07 #43: a waiver whose finding is gone was called
+/// "mis-keyed" because another waiver's finding sat on its lines — one that
+/// waiver already matches by its exact key. It is plain dead, and `--remove`
+/// takes it.
+#[test]
+fn a_finding_another_waiver_claims_does_not_make_a_dead_waiver_mis_keyed() {
+    let dir = scratch("claimed-near-key");
+    std::fs::write(
+        dir.join("src/lib.rs"),
+        "pub fn tidy(p: &str) {\n    \
+         // unruster: ok(error-swallows/let-_) 2026-01-01 — best-effort cleanup\n    \
+         // unruster: ok(error-swallows/.ok) 2026-01-01 — an old key, its finding gone\n    \
+         let _ = std::fs::remove_file(p);\n\
+         }\n",
+    )
+    .unwrap();
+    let root = dir.to_str().unwrap();
+    let out = ur()
+        .args(["--root", root, "--all-stdout", "waivers", "--orphaned", "--remove", "--write", "--today", TODAY])
+        .output()
+        .unwrap();
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(!text.contains("key matches nothing"), "{text}");
+    let after = std::fs::read_to_string(dir.join("src/lib.rs")).unwrap();
+    assert!(!after.contains("error-swallows/.ok"), "the dead waiver survived:\n{after}");
+    assert!(after.contains("error-swallows/let-_"), "the live waiver was removed:\n{after}");
+}
+
 // ── field findings, September 2026: the gate is the first thing on screen ──
 
 /// One gating row in a 353-line digest cost eight reruns to locate. The rows
@@ -14086,9 +14114,10 @@ fn reported_option_defaults_and_propagations_do_not_gate_and_real_swallows_still
     // #2 is still listed, as the propagating kind, below the gate.
     assert!(rows.iter().any(|r| r.starts_with("match-err-return\t0.40\t") && r.contains("load_from")), "{out}");
     // #5, #6, #12, #13 are benign: Option defaults and a propagated `?`;
-    // #16's three fallbacks exit; #40's map lookup default, #41's two closures.
+    // #16's three fallbacks exit; #40's map lookup default, #41's two closures,
+    // #42's two fallbacks built from the error.
     let all = ur_all(&["--root", SWALLOWS_FIXTURE, "error-swallows", "--top", "0"]);
-    assert!(all.contains("18 of these are benign"), "{all}");
+    assert!(all.contains("20 of these are benign"), "{all}");
     // #29 lock recovery, #30 an accessor, #31 a field after `?`: benign.
     for f in ["\tFound::add\t", "\troute\t", "\tsaid\t"] {
         assert!(rows.iter().filter(|r| r.contains(f)).all(|r| r.contains("\t0.25\t")), "{f}:\n{out}");
@@ -14107,6 +14136,8 @@ fn audit_hides_the_reported_benign_swallows() {
     for fn_name in [
         "\tparam\t", "\tstepper\t", "\tmint\t", "\tensure\t", "\tConfig::load\t", "\tstartup\t",
         "\tstepped_local\t", "\tstepped_shadowing\t",
+        // #42: the error taken apart in the closure's parameter, or by field.
+        "\tparsed_by_pattern\t", "\tparsed_by_field\t",
     ] {
         assert!(!out.contains(fn_name), "{fn_name} should be hidden as benign:\n{out}");
     }

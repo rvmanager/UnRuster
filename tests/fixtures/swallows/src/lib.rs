@@ -270,3 +270,22 @@ pub fn stepped_shadowing(value: String, min: String) -> String {
     let prev = move || shift_day(&value(), -1).filter(|p| *p >= min);
     prev().unwrap_or_else(value)
 }
+
+// #42: a fallback that takes the error apart in its parameter is built from
+// the error, like one that reads a field of it.
+pub struct Res;
+
+pub fn try_new(s: String) -> Result<Res, (Res, Vec<String>)> {
+    if s.is_empty() {
+        return Err((Res, vec![s]));
+    }
+    Ok(Res)
+}
+
+pub fn parsed_by_pattern(s: String) -> Res {
+    try_new(s).unwrap_or_else(|(r, _)| r)
+}
+
+pub fn parsed_by_field(s: String) -> Res {
+    try_new(s).unwrap_or_else(|e| e.0)
+}

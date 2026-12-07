@@ -838,3 +838,87 @@ adds the case to its tests (a not-a-finding case for a false positive, a seeded 
 - **Why it is wrong:** #6's resolution reads a fallback passed by name as nullary when it is a local `let value = move || …`, so the receiver must be an `Option`. That lookup seems to be by name across the file: one parameter called `value` anywhere (here the very parameter the closure shadows) makes the name ambiguous, and every such fallback in the file falls back to `unknown` + substitutes. The binding in scope at the call is the `let` closure, which takes no arguments. Expected: resolve the fallback name in the enclosing fn's scope, latest binding first (a `let` shadows a parameter), so both sites read as `option-default`.
 - **Waived meanwhile:** `// unruster: ok(error-swallows/.unwrap_or_else) 2026-12-07 — prev() is an Option (shift_day's, filtered); staying on the shown day is the stepper's answer to no earlier day — unruster FIELD_REPORTS 2026-12-07 #41`, above `Server/Showroom/src/app.rs:677` (TorqStead)
 - **Resolution (0.1.104):** a fallback passed by name is resolved in the innermost enclosing fn, to the latest binding (parameter or `let`) before the use, rather than file-wide with every name bound two ways dropped. Block scopes and closure parameters are not tracked (BEST-EFFORT). Test: `tests/fixtures/swallows` (`stepped_local`, `stepped_shadowing` are benign Option defaults).
+
+### 2026-12-07 #42 — error-swallows (.unwrap_or_else): a fallback closure that destructures the error tuple, `|(r, _)| r`, is not "built from the error" — KeelRoad   [fixed in 0.1.105]
+
+- **Version:** unruster 0.1.104 (0.1.102 did not gate on this site)
+- **Command:** `unruster audit --gating-only`, from the KeelRoad repository root
+- **Row:** `error-swallows	.unwrap_or_else	0.65	unknown	Server::Quay::i18n::bundle	Server/Quay/src/i18n.rs:18`
+- **Code:** `Server/Quay/src/i18n.rs:18`; reproduced in a fresh crate:
+  ```rust
+  pub fn try_new(s: String) -> Result<Res, (Res, Vec<String>)> { … }   // fluent's FluentResource::try_new shape
+  pub fn tuple_pattern(s: String) -> Res { try_new(s).unwrap_or_else(|(r, _)| r) }  // .unwrap_or_else 0.50 decode, substitutes
+  pub fn field_access(s: String) -> Res { try_new(s).unwrap_or_else(|e| e.0) }      // 0.25, benign: built from the error
+  ```
+- **Why it is wrong:** both closures build the fallback from the error value; only the spelling differs (a tuple pattern in the closure's parameter vs a field access in its body). The "fallback built from the error" rule should count a closure whose parameter is a pattern binding part of the error, and whose result is one of those bindings. In KeelRoad the dropped part (fluent's parser errors) is checked by a test (`i18n.rs:58` asserts `FluentResource::try_new(EN)` is ok), and the same line read as benign under 0.1.102.
+- **Waived meanwhile:** `// unruster: ok(error-swallows/.unwrap_or_else) 2026-12-07 — the fallback is the resource fluent parsed despite errors, and a test asserts the catalog parses — unruster FIELD_REPORTS 2026-12-07 #42`, above `Server/Quay/src/i18n.rs:18` (KeelRoad)
+- **Resolution (0.1.105):** a fallback closure counts as built from the error when its parameter binds any name — a plain `|e|`, a typed `|e: E|`, or a pattern taking the error apart like `|(r, _)|` — that the body uses. Why 0.1.104 gated where 0.1.102 did not: #40 stopped reading `try_new`'s arguments, whose conversion verb had made the chain `decode`; with the effect `unknown`, the substitution term lifted the row to 0.65. Test: `tests/fixtures/swallows` (`parsed_by_pattern`, `parsed_by_field` are benign).
+
+### 2026-12-07 #43 — waivers --orphaned: a waiver whose finding is gone is called "mis-keyed" because another, correctly keyed waiver's finding sits on the same lines — KeelRoad   [fixed in 0.1.105]
+
+- **Version:** unruster 0.1.102 (same with 0.1.104)
+- **Command:** `unruster waivers --orphaned --remove`, from the KeelRoad repository root
+- **Row:** `(note: not removed — Server/Bosun/src/domain/collect/processor/mod.rs:38 — its key matches nothing, but concepts reports doc:makes_one_call_through_the_account_s_provider on its lines: fix the key rather than delete the judgment)`, and the same for `Server/Bosun/src/domain/exp/mod.rs:219` (`signature:name` vs `doc:a_status_s_name_in_a_message_submitted`)
+- **Code:**
+  ```rust
+  /// Makes one call through the account's provider.
+  // unruster: ok(concepts/doc:makes_one_call_through_the_account_s_provider) 2026-10-03 — …
+  // unruster: ok(concepts/signature:call) 2026-10-03 — …
+  pub(crate) async fn call(
+  ```
+- **Why it is wrong:** the `signature:call` finding is gone (the concepts fixes of 0.1.101–0.1.102), so that waiver suppresses nothing. The `doc:` finding on the same lines is already suppressed by the waiver right above it, with its exact key. "Fix the key" would make two waivers for one finding, and `--remove` leaves the dead one in place. Expected: a finding already matched by another waiver is not offered as the "intended" target of a waiver that matches nothing. Then the dead waiver is plain orphaned, and `--remove` takes it.
+- **Waived meanwhile:** nothing; the two dead `signature:` waivers were taken out of KeelRoad by hand.
+- **Resolution (0.1.105):** a finding is recorded as a waiver's near key (the evidence for "mis-keyed") only when no waiver covering its lines matches it by its exact key. A waiver whose finding is gone, sitting beside one that claims the remaining finding, is now plain dead: `--orphaned` lists it and `--remove` takes it. Test: `a_finding_another_waiver_claims_does_not_make_a_dead_waiver_mis_keyed`.
+
+### 2026-12-07 #44 — panics (.expect, decode): a `usize::try_from` of a struct field, or of an entry's index, is not demoted to `decode(in-process)` — fleetpicket   [open]
+
+- **Version:** unruster 0.1.104
+- **Command:** `unruster audit --gating-only`, from the fleetpicket repository root
+- **Row:** three rows, the first demoted correctly and shown for contrast:
+  ```
+  .expect	0.35	decode(in-process)	crates::differential::oracle::Oracle::new	crates/differential/src/oracle.rs:86
+  panics	.expect	0.55	decode	crates::differential::oracle::Oracle::new	crates/differential/src/oracle.rs:89
+  panics	.expect	0.55	decode	crates::differential::oracle::Oracle::new	crates/differential/src/oracle.rs:90
+  panics	.expect	0.55	decode	crates::differential::oracle::Oracle::drain	crates/differential/src/oracle.rs:255
+  ```
+- **Code:** `crates/differential/src/oracle.rs`:
+  ```rust
+  pub fn new(id: NodeId, setup: &Setup, disk: &Disk) -> Oracle {
+      let timeout = usize::try_from(setup.timeout_of(id)).expect("a timeout fits");          // :86, 0.35 in-process
+      let config = Config {
+          election_tick: usize::try_from(setup.election_ticks).expect("a timeout fits"),     // :89, 0.55 decode
+          heartbeat_tick: usize::try_from(setup.heartbeat_ticks).expect("an interval fits"), // :90, 0.55 decode
+  …
+  if let Some(first) = ready.entries().first() {
+      let kept = usize::try_from(first.index - 1).expect("an index fits");                   // :255, 0.55 decode
+      self.log.truncate(kept);
+  ```
+- **Why it is wrong:** none of the three converts data from outside the process. `setup.election_ticks` and `setup.heartbeat_ticks` are `u64` fields of a struct the caller built (the same struct whose method call `setup.timeout_of(id)` three lines above is demoted), and `first.index - 1` is the index of a log entry, used on the next line as the length to truncate a `Vec` to. The demotion rule ("the converted value was a length, an index, a bounded value or a local call") sees a local call and misses a plain field read of a parameter and arithmetic on a field named `index`. Expected: a `try_from` between integer types whose operand is a field path of a parameter or local (no call into a decoder, no bytes, no string) is `decode(in-process)`, and so is one whose result is used as a `Vec` length or index.
+- **Waived meanwhile:** `// unruster: ok(panics/.expect) 2026-12-07 — a number of ticks the test's own setup holds, on a 64-bit target — unruster FIELD_REPORTS 2026-12-07 #44` above `crates/differential/src/oracle.rs:89` and `:90`, and the same with `the index of an entry the oracle just handed over` above `:255` (fleetpicket)
+
+### 2026-12-07 #45 — divergence (Message): a `matches!` with a guard that asks one question of one variant is paired with a sibling that sorts several variants — fleetpicket   [open]
+
+- **Version:** unruster 0.1.104
+- **Command:** `unruster audit --gating-only`, from the fleetpicket repository root
+- **Row:** `divergence	Message	0.50	name+scope	VoteResponse	crates::differential::pair::Pair::deliver_ours	crates/differential/src/pair.rs:436	crates::differential::pair::Pair::send_ours [2/4]	crates/differential/src/pair.rs:425`
+- **Code:** `crates/differential/src/pair.rs`:
+  ```rust
+  fn send_ours(&mut self, from: NodeId, asked_late: Option<NodeId>) {
+      …
+      let late_rejection = asked_late == Some(to)
+          && matches!(message, Message::VoteResponse(VoteResponse { kind: VoteKind::Vote, outcome: VoteOutcome::Rejected, .. }));
+      if late_rejection { … }
+      else if matches!(message, Message::VoteRequest(_) | Message::VoteResponse(_)) { self.ours_votes.push(…); }
+  }
+
+  fn deliver_ours(&mut self, from: NodeId, to: NodeId, message: Message) {
+      let asked_late = matches!(
+          &message,
+          Message::VoteRequest(request) if request.kind == VoteKind::Vote && request.term < node.term()
+      );
+      node.receive(from, message);
+      self.send_ours(to, asked_late.then_some(from));
+  }
+  ```
+- **Why it is wrong:** `deliver_ours` does not dispatch on `Message`: it asks one yes-or-no question, "is this a request for a vote of a term that is over", and hands every message to `node.receive` whatever the answer. A `VoteResponse` cannot be such a request, so there is no arm for it to be missing from. The sibling sorts what a node *sent* into "vote traffic" and the rest, which is another question. Expected: a `matches!` (or `if let`) on a single variant **with a guard**, whose result is a `bool` and whose non-matching case falls through to the same code, is a predicate and not one of a family of dispatches; it should not be compared with a sibling's variant set, or at most as advisory.
+- **Waived meanwhile:** `// unruster: ok(divergence/Message::VoteResponse) 2026-12-07 — it asks only whether a message is a request for a vote of a term that is over, and delivers every message — unruster FIELD_REPORTS 2026-12-07 #45`, above `crates/differential/src/pair.rs:436` (fleetpicket)

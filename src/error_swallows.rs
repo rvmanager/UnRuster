@@ -1102,24 +1102,33 @@ fn fallback_substitutes(kind: &str, e: &syn::ExprMethodCall) -> bool {
 
 /// Does this fallback closure read the error it was handed?
 ///
-/// The parameter has to be a real binding (`|e|`, not `|_|` or `||`) and the
-/// body has to mention it. A closure that names its error and never uses it is
-/// discarding it just as completely as `|_|`.
+/// The parameter has to bind something real (`|e|`, `|(r, _)|`, `|e: Error|`;
+/// not `|_|`, `|_e|` or `||`) and the body has to mention one of the names it
+/// binds. A closure that names its error and never uses it is discarding it
+/// just as completely as `|_|`. A pattern that takes the error apart is
+/// reading it: `|(r, _)| r` is `|e| e.0` spelled in the parameter
+/// (FIELD_REPORTS 2026-12-07 #42).
 fn closure_uses_its_error(c: &syn::ExprClosure) -> bool {
-    let Some(syn::Pat::Ident(p)) = c.inputs.first() else {
+    let Some(param) = c.inputs.first() else {
         return false;
     };
-    let name = p.ident.to_string();
-    if name.starts_with('_') {
+    let mut idents = Vec::new();
+    collect_pat_idents(param, &mut idents);
+    let names: Vec<String> = idents
+        .iter()
+        .map(|i| i.to_string())
+        .filter(|n| !n.starts_with('_'))
+        .collect();
+    if names.is_empty() {
         return false;
     }
     struct Uses<'a> {
-        name: &'a str,
+        names: &'a [String],
         found: bool,
     }
     impl<'ast> Visit<'ast> for Uses<'_> {
         fn visit_ident(&mut self, i: &'ast syn::Ident) {
-            if i == self.name {
+            if self.names.iter().any(|n| i == n) {
                 self.found = true;
             }
         }
@@ -1127,7 +1136,7 @@ fn closure_uses_its_error(c: &syn::ExprClosure) -> bool {
         // string, and `format!("{}", e)` as an argument; both consult it
         // (FIELD_REPORTS 2026-12-06 #16).
         fn visit_macro(&mut self, m: &'ast syn::Macro) {
-            if tokens_name(&m.tokens, self.name) {
+            if self.names.iter().any(|n| tokens_name(&m.tokens, n)) {
                 self.found = true;
             }
         }
@@ -1144,7 +1153,7 @@ fn closure_uses_its_error(c: &syn::ExprClosure) -> bool {
         })
     }
     let mut v = Uses {
-        name: &name,
+        names: &names,
         found: false,
     };
     v.visit_expr(&c.body);

@@ -517,17 +517,25 @@ impl Suppressions {
         let Some(idxs) = self.by_file.get(site.file) else {
             return false;
         };
+        let covers = |w: &Waiver| {
+            site.line >= w.covers.0 && site.line <= w.covers.1 && check_matches(w.check.as_deref(), check)
+        };
+        // A finding another waiver on these lines already matches by its exact
+        // key is that waiver's, not the misspelled target of one that matches
+        // nothing: counting it as a near key called a dead waiver "mis-keyed"
+        // and kept `--remove` off it (FIELD_REPORTS 2026-12-07 #43).
+        let claimed = idxs.iter().any(|&i| {
+            let w = &self.waivers[i];
+            covers(w) && key_matches(w.key.as_deref(), site.key)
+        });
         let mut hit = false;
         for &i in idxs {
             let w = &self.waivers[i];
-            if site.line < w.covers.0 || site.line > w.covers.1 {
-                continue;
-            }
-            if !check_matches(w.check.as_deref(), check) {
+            if !covers(w) {
                 continue;
             }
             if !key_matches(w.key.as_deref(), site.key) {
-                if let Some(k) = site.key {
+                if let (Some(k), false) = (site.key, claimed) {
                     w.near_keys.borrow_mut().insert(k.to_string());
                 }
                 continue;
