@@ -3,6 +3,30 @@
 One line per user-visible change, newest release first. A fix for a field
 report names its entry in `FIELD_REPORTS.md`.
 
+## 0.1.102 — 2026-12-06
+
+- Every tiered score is rounded to the two decimals its row prints, so the
+  gate, `--min-score` and `waivers` agree on a 0.75 (FIELD_REPORTS 2026-12-06
+  #25); validation-drift's note names both of audit's thresholds (#21).
+- error-swallows: `let Ok(x) = … else { … }` is reported (`let-else-ok`), an
+  `else` that reports first is benign (#34); `PoisonError::into_inner` and a
+  zero-argument `lock`/`read`/`write` are no swallow and no I/O (#29); a
+  zero-argument `query()`/`get()` is I/O only when awaited (#30); a field read
+  after `?` is absence (#31).
+- validation-drift: a write's `rows_affected()` guard is a post-condition, and
+  a sibling's check counts only when it tests an input the fn takes (#20); a
+  fn whose SQL is all `SELECT`, or that only calls read-named fns, is a read
+  (#26); a fn with no failure channel is not a sibling of fns that refuse, and
+  the naming-convention demotion counts the whole word family (#35).
+- near-clones: a pair differing only in whole SQL statements is ranked down
+  (#22).
+- concepts: delegation chains (#23) and pipeline steps (#28) are not
+  concepts; words count once per name (#24); per-trait service structs are
+  not one shape (#32); a newtype pair sharing only `Id`/`Key`/… across
+  modules ranks below the gate (#33).
+- uuid-not-v7: a v4 that feeds a secret one step on, a `jti`, or a short
+  prefix slice is left alone (#27).
+
 ## 0.1.101 — 2026-12-06
 
 - dead-code: a `.rs` file no crate root reaches through `mod` (read before cfg
