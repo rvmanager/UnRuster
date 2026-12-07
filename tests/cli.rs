@@ -12900,6 +12900,56 @@ fn remove_can_be_told_to_take_the_below_audit_waivers_too() {
     assert!(after.contains("a as u64"), "the code must survive:\n{after}");
 }
 
+/// FIELD_REPORTS 2026-12-07 #39: a waiver added for a field report's false
+/// positive outlives the fix — the row it waived now scores below the gate —
+/// and was held back as "the reason still holds", so nothing told the
+/// repository to take it out. A reason that cites a field report stops
+/// holding once nothing at the gate is left under it.
+#[test]
+fn orphaned_lists_and_remove_takes_a_waiver_whose_field_report_is_fixed() {
+    let dir = scratch("outlived-field-report");
+    std::fs::write(
+        dir.join("src/lib.rs"),
+        "pub fn widen(a: u8) -> u64 {\n    \
+         a as u64 // unruster: ok(casts/widen-int) 2026-01-01 — unruster FIELD_REPORTS 2026-01-01 #7\n\
+         }\n\
+         pub fn keep(a: u8) -> u64 {\n    \
+         a as u64 // unruster: ok(casts/widen-int) 2026-01-01 — lossless by construction\n\
+         }\n",
+    )
+    .unwrap();
+    let root = dir.to_str().unwrap();
+    let run = |args: &[&str]| -> String {
+        let mut full = vec!["--root", root, "--all-stdout", "waivers"];
+        full.extend(args);
+        let out = ur().args(&full).output().unwrap();
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        )
+    };
+
+    // Listed without `--include-below-audit`; its neighbour, whose reason is a
+    // judgment about the code, is still held back.
+    let text = run(&["--orphaned", "--today", TODAY]);
+    assert!(text.contains("src/lib.rs:2"), "the outlived waiver must be listed:\n{text}");
+    assert!(!text.contains("src/lib.rs:5"), "the held waiver must not be listed:\n{text}");
+    assert!(text.contains("1 waiver(s) cite a field report"), "{text}");
+
+    // `--remove` takes the outlived one and only it.
+    let text = run(&["--orphaned", "--remove", "--write", "--today", TODAY]);
+    assert!(text.contains("1 waiver(s)"), "{text}");
+    let after = std::fs::read_to_string(dir.join("src/lib.rs")).unwrap();
+    assert!(!after.contains("FIELD_REPORTS"), "the outlived waiver survived:\n{after}");
+    assert!(after.contains("lossless by construction"), "the held waiver was removed:\n{after}");
+
+    // audit's digest no longer counts it among the below-threshold ones.
+    let out = ur().args(["--root", root, "audit"]).output().unwrap();
+    let audit = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(audit.contains("1 suppressing only below audit's thresholds"), "{audit}");
+}
+
 // ── field findings, September 2026: the gate is the first thing on screen ──
 
 /// One gating row in a 353-line digest cost eight reruns to locate. The rows
@@ -14024,12 +14074,21 @@ fn reported_option_defaults_and_propagations_do_not_gate_and_real_swallows_still
         rows.iter().any(|r| r.starts_with("let-else-ok\t0.25\tdecode\tchosen\t")),
         "{out}"
     );
+    // #40: a map lookup among a sync call's arguments does not change the
+    // class of the call whose `Result` is matched.
+    let let_else = |f: &str| -> String {
+        rows.iter()
+            .find(|r| r.starts_with("let-else-ok\t") && r.contains(&format!("\t{f}\t")))
+            .map(|r| r.split('\t').take(3).collect::<Vec<_>>().join("\t"))
+            .unwrap_or_else(|| format!("no let-else-ok row for {f}"))
+    };
+    assert_eq!(let_else("bearer_with_map_get"), let_else("plain_bearer"), "{out}");
     // #2 is still listed, as the propagating kind, below the gate.
     assert!(rows.iter().any(|r| r.starts_with("match-err-return\t0.40\t") && r.contains("load_from")), "{out}");
     // #5, #6, #12, #13 are benign: Option defaults and a propagated `?`;
-    // #16's three fallbacks exit.
+    // #16's three fallbacks exit; #40's map lookup default, #41's two closures.
     let all = ur_all(&["--root", SWALLOWS_FIXTURE, "error-swallows", "--top", "0"]);
-    assert!(all.contains("15 of these are benign"), "{all}");
+    assert!(all.contains("18 of these are benign"), "{all}");
     // #29 lock recovery, #30 an accessor, #31 a field after `?`: benign.
     for f in ["\tFound::add\t", "\troute\t", "\tsaid\t"] {
         assert!(rows.iter().filter(|r| r.contains(f)).all(|r| r.contains("\t0.25\t")), "{f}:\n{out}");
@@ -14044,7 +14103,11 @@ fn reported_option_defaults_and_propagations_do_not_gate_and_real_swallows_still
 #[test]
 fn audit_hides_the_reported_benign_swallows() {
     let out = ur_all(&["--root", SWALLOWS_FIXTURE, "error-swallows", "--hide-infallible", "--hide-logged"]);
-    for fn_name in ["\tparam\t", "\tstepper\t", "\tmint\t", "\tensure\t", "\tConfig::load\t", "\tstartup\t"] {
+    // #41: `stepped_*` resolve their fallback closure in their own fn.
+    for fn_name in [
+        "\tparam\t", "\tstepper\t", "\tmint\t", "\tensure\t", "\tConfig::load\t", "\tstartup\t",
+        "\tstepped_local\t", "\tstepped_shadowing\t",
+    ] {
         assert!(!out.contains(fn_name), "{fn_name} should be hidden as benign:\n{out}");
     }
 }

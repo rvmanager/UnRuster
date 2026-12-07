@@ -1474,10 +1474,10 @@ pub fn run(
             // two, and it is on the same struct — this line just never asked.
             let dead = ledger.iter().filter(|w| w.is_dead()).count();
             let mis_keyed = ledger.iter().filter(|w| w.is_mis_keyed()).count();
-            let below_only = ledger
-                .iter()
-                .filter(|w| w.hits() == 0 && w.below_audit() > 0)
-                .count();
+            let below_only = ledger.iter().filter(|w| w.is_held_below_audit()).count();
+            // Below the gate, but citing a field report: the fix landed and
+            // the waiver is due out (FIELD_REPORTS 2026-12-07 #39).
+            let outlived = ledger.iter().filter(|w| w.is_outlived()).count();
             // A waiver with no date or no reason suppresses exactly as well as
             // a good one and cannot be reviewed: nobody can tell whether the
             // judgment still holds, or what it was.
@@ -1518,6 +1518,11 @@ pub fn run(
                 tail.push_str(&format!(
                     ", {} suppressing only below audit's thresholds",
                     below_only
+                ));
+            }
+            if outlived > 0 {
+                tail.push_str(&format!(
+                    ", {outlived} outliving a field report (`waivers --orphaned` lists them)"
                 ));
             }
             format!(

@@ -363,6 +363,28 @@ impl Waiver {
         self.hits() == 0 && self.below_audit() == 0 && !self.near_keys.borrow().is_empty()
     }
 
+    /// Its reason cites a field report: `… FIELD_REPORTS 2026-12-07 #36`.
+    pub fn cites_field_report(&self) -> bool {
+        cites_field_report(&self.reason)
+    }
+
+    /// Hides only findings below audit's thresholds, and its reason cites a
+    /// field report. Such a waiver was added for a false positive *at the
+    /// gate*; once nothing it covers reaches the gate, the fix has landed (or
+    /// the code moved), and "unruster is wrong here" no longer holds whatever
+    /// still scores below it (FIELD_REPORTS 2026-12-07 #39). Listed by
+    /// `--orphaned` and taken by `--remove`, like a dead waiver.
+    pub fn is_outlived(&self) -> bool {
+        self.hits() == 0 && self.below_audit() > 0 && self.cites_field_report()
+    }
+
+    /// Hides only findings below audit's thresholds, for a reason that is a
+    /// judgment about the code and so still holds: held back by `--orphaned`
+    /// and `--remove` unless `--include-below-audit` is given.
+    pub fn is_held_below_audit(&self) -> bool {
+        self.hits() == 0 && self.below_audit() > 0 && !self.cites_field_report()
+    }
+
     /// Legacy = written before the grammar carried a check name. Honoured
     /// forever (it waives everything on its line), reported so it can be
     /// upgraded.
@@ -1253,8 +1275,34 @@ fn scan_source(out: &mut Suppressions, display: &str, src: &str, spans: &FileSpa
     }
 }
 
+/// Does `reason` cite a field report — `FIELD_REPORTS`, a `YYYY-MM-DD` date
+/// and `#<n>`, as the fleet's waiver rule writes it (`— unruster FIELD_REPORTS
+/// 2026-12-07 #36`)?
+fn cites_field_report(reason: &str) -> bool {
+    reason.match_indices("FIELD_REPORTS").any(|(i, m)| {
+        let rest = reason[i + m.len()..].trim_start();
+        let date = rest.get(..10).unwrap_or("");
+        let is_date = date.len() == 10
+            && date.char_indices().all(|(j, c)| if j == 4 || j == 7 { c == '-' } else { c.is_ascii_digit() });
+        is_date
+            && rest[10..]
+                .trim_start()
+                .strip_prefix('#')
+                .is_some_and(|n| n.starts_with(|c: char| c.is_ascii_digit()))
+    })
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_reason_cites_a_field_report_only_with_its_date_and_number() {
+        assert!(super::cites_field_report("unruster FIELD_REPORTS 2026-12-07 #36"));
+        assert!(super::cites_field_report("see FIELD_REPORTS  2026-01-01 #7, until fixed"));
+        assert!(!super::cites_field_report("lossless by construction"));
+        assert!(!super::cites_field_report("FIELD_REPORTS #36"));
+        assert!(!super::cites_field_report("FIELD_REPORTS 2026-12-07"));
+    }
+
     use super::*;
 
     fn head(line: &str) -> Option<Head> {

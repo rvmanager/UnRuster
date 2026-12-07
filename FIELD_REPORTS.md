@@ -734,3 +734,107 @@ adds the case to its tests (a not-a-finding case for a false positive, a seeded 
 - **Why it is wrong:** the effect column says `io`, which is what puts the row at the gate (0.55). `starts::read` is a workspace fn that unruster parses: it takes a `&pb::Start`, is not `async`, and calls nothing that reads a file, a socket or a database; it validates a decoded message against a table, so the discard is the `decode` class, below the gate. The class seems to come from the callee's name (`read`) alone. The same file's `platform`, one item above, discards the same Result as `starts::Picked::of(start).ok()` and is not reported. A callee that resolves to a workspace fn should take its effect from that fn's body (or at least from its signature: sync, `&T -> Result<_, String>`), and the name only when it does not resolve.
 - **Waived meanwhile:** `// unruster: ok(error-swallows/let-else-ok) 2026-12-07 — unruster FIELD_REPORTS 2026-12-07 #36` above `Server/Atelier/src/services/scope/start.rs:39`. The three other `let-else-ok` rows 0.1.102 brought to Merquette (two fetches in `brand.rs`, a `read_dir` in `mq-tsgen`) were real and are fixed there: each now says what failed.
 - **Resolution (0.1.103):** a path call that resolves to a workspace fn is classified by that fn, not by its name. error-swallows builds an index of the workspace fns proved pure (sync, a body, no parameter typed as a path, pool, client, socket…, and nothing in the body that awaits, reaches an I/O root, names an unambiguous I/O or mutation verb, or calls a workspace fn that is not pure in turn), keyed by owner and name (`starts::read`) with `use` lines applied; a call naming only pure declarations is `decode`. Anything not proved pure keeps the name's class, so a workspace `read` that reaches the disk through a helper, or is async, still gates. Tests: `tests/fixtures/swallows` (`chosen` is decode at 0.25; `shown` and `fetched` stay io at 0.55), `pure_fns::tests`.
+
+### 2026-12-07 #37 — near-clones: two service constructors whose only delta is the domain type they build — KnowBr   [open]
+
+- **Version:** unruster 0.1.102
+- **Command:** `unruster audit --gating-only`, from `~/projects/KnowBr/Rust-Server`
+- **Row:** `near-clones	new	0.87	1	2	24	ActivityDomain→DailyLearnDomain	src/services/activity_service.rs:40	services::activity_service::ActivityServiceImpl::new	src/services/daily_learn_service.rs:29	services::daily_learn_service::DailyLearnServiceImpl::new	free`
+- **Code:**
+  ```rust
+  pub fn new(settings: Arc<Settings>, repo: Repo, blocklist: Arc<TokenBlocklist>) -> Self {
+      let activity_domain = ActivityDomain::new(repo.clone());
+      Self { settings, repo, blocklist, activity_domain }
+  }
+  // and, on another type:
+  pub fn new(settings: Arc<Settings>, repo: Repo, blocklist: Arc<TokenBlocklist>) -> Self {
+      let domain = DailyLearnDomain::new(repo.clone());
+      Self { settings, repo, blocklist, domain }
+  }
+  ```
+- **Why it is wrong:** two `new` constructors of different structs, each building its own domain type and moving its arguments into `Self`. The delta (`ActivityDomain→DailyLearnDomain`) is the whole point of each body, not drift between copies; there is nothing to extract short of a macro or a generic that would be worse. A constructor that only builds a field and returns `Self { … }` (field-init shorthand) should not count as a clone, or at least a type-name-only delta in such a body should not gate.
+- **Waived meanwhile:** `// unruster: ok(near-clones/new) 2026-12-07 — unruster FIELD_REPORTS 2026-12-07 #37`, above `Rust-Server/src/services/activity_service.rs:40` (KnowBr)
+
+### 2026-12-07 #38 — audit / show: a row names a nested fn by a path `show` cannot resolve — FleetCptn   [open]
+
+- **Version:** unruster 0.1.102
+- **Command:** `unruster audit --gating-only`, then `unruster show secrets::DirStore::walk`, both from `FleetCptn/vpsmanager`
+- **Row:** `error-swallows	let-else-ok	0.55	io	secrets::DirStore::walk	src/secrets.rs:437`; then `show` answers "note: no item named secrets::DirStore::walk — but DirStore is a struct … Did you mean:" and lists the impl's methods, without `names_under`, and exits 2.
+- **Code:**
+  ```rust
+  impl DirStore {
+      pub fn names_under(root: &Path) -> Result<Vec<String>> {
+          fn walk(dir: &Path, rel: &str, out: &mut Vec<String>) -> Result<()> {
+              let Ok(entries) = fs::read_dir(dir) else { return Ok(()); };
+              /* … */
+              Ok(())
+          }
+          /* … */
+      }
+  }
+  ```
+- **Why it is wrong:** the row's item path drops the enclosing method (`walk` lives in `DirStore::names_under`), and the path it prints is not one `show` accepts, so the natural next step after an audit row (`show <the row's item>`) fails. The row should name `secrets::DirStore::names_under::walk` (or similar), and `show` should resolve whatever path audit prints, nested fns included. The row itself was right: the swallow was real and was fixed in vpsmanager.
+- **Waived meanwhile:** nothing (a message defect, not a false positive)
+
+### 2026-12-07 #39 — waivers --orphaned: a waiver whose field report is fixed is held back as "below audit's thresholds" — Merquette   [fixed in 0.1.104]
+
+- **Version:** unruster 0.1.103 (built, `target/release/unruster`)
+- **Command:** `unruster waivers --orphaned`, from the Merquette repository root
+- **Row:** not listed. The summary says `12 waiver(s) suppress only findings below audit's thresholds and are not listed — the reason still holds and --remove skips them`; `unruster waivers` shows the one in question as `0d	error-swallows	let-else-ok	site	40-42	0	1	Server/Atelier/src/services/scope/start.rs:39	unruster FIELD_REPORTS 2026-12-07 #36`
+- **Code:** `Server/Atelier/src/services/scope/start.rs:39`
+  ```rust
+  // unruster: ok(error-swallows/let-else-ok) 2026-12-07 — unruster FIELD_REPORTS 2026-12-07 #36
+  let Ok(r) = starts::read(start) else {
+      return Vec::new();
+  };
+  ```
+- **Why it is wrong:** the waiver was added for a false positive that #36 fixed in 0.1.103: the row it waived now reads `decode 0.25`, below the gate, so it suppresses 0 at the gate and 1 below. `--orphaned` holds back every waiver that still suppresses something below the gate, because "the reason still holds" (`suppress.rs`, `matches_tiered`). For a waiver whose reason is `<tool> FIELD_REPORTS <date> #<n>`, the reason was "unruster is wrong here", and once the fix lands it no longer holds. The fleet rule (`~/.claude/CLAUDE.md` "Quality gates", step 3) says `waivers --orphaned` lists such a waiver once the fix lands; here nothing tells the repository to take it out, and `--remove` skips it. `--orphaned --include-below-audit` does list it, but alongside every other below-threshold waiver whose reason does still hold. Expected: a waiver that suppresses nothing at or above the gate and whose reason names a field report is listed by `--orphaned` and taken by `--remove`, whatever it still suppresses below the gate. Optionally, a reason naming an entry this repository's FIELD_REPORTS.md marks `[fixed in …]` is listed whatever its hits.
+- **Waived meanwhile:** nothing; Merquette takes the waiver out by hand once 0.1.103 is installed.
+- **Resolution (0.1.104):** a waiver whose reason cites a field report (`FIELD_REPORTS`, a date and `#<n>`) and that hides nothing at audit's gate is *outlived*: `waivers --orphaned` lists it without `--include-below-audit`, `--remove` takes it, the summary counts it as `outlived a field report` with a note saying the cleanup command, and audit's digest names it apart from the below-threshold waivers whose reason still holds. A waiver whose reason is a judgment about the code is held back as before. Tests: `orphaned_lists_and_remove_takes_a_waiver_whose_field_report_is_fixed`, `suppress::tests::a_reason_cites_a_field_report_only_with_its_date_and_number`.
+
+### 2026-12-07 #40 — error-swallows (let-else-ok): a `HashMap::get` in the call's arguments makes the discarded call `io` — KeyMoot   [fixed in 0.1.104]
+
+- **Version:** unruster 0.1.102
+- **Command:** `unruster audit --gating-only`, from the KeyMoot repository root
+- **Row:** `error-swallows	let-else-ok	0.55	io	Server::Steward::identity_page	Server/Steward/src/main.rs:361`
+- **Code:** `Server/Steward/src/main.rs:361`; reproduced in a fresh crate:
+  ```rust
+  pub fn bearer(message: String, token: &str) -> Result<Request, String> { … } // no I/O
+
+  pub fn plain(token: &str) -> Option<Request> {
+      let Ok(request) = bearer("x".to_owned(), token) else { return None; };   // let-else-ok 0.40 unknown
+      Some(request)
+  }
+  pub fn with_map_get(q: &HashMap<String, String>, token: &str) -> Option<Request> {
+      let Ok(request) = bearer(q.get("why").cloned().unwrap_or_default(), token) else { return None; }; // let-else-ok 0.55 io
+      Some(request)
+  }
+  ```
+- **Why it is wrong:** the `Result` discarded is `bearer`'s (a header value that does not parse: the session token is bad, so the page sends the staff member to sign in again). The effect class should come from the call whose `Result` is matched, not from a call nested in its arguments: `q.get("why")` is a `HashMap<String, String>` lookup returning an `Option`, and the argument is fully evaluated before `bearer` runs. In KeyMoot the same `let Ok(request) = moothall::bearer(…, &token) else { return go("/signin", …) }` sits at lines 412, 452, 527 and 752 and reads `0.40 unknown`; only 361, whose argument holds `q.get("why")`, gates. Expected: the class of the outermost call (the one producing the matched `Result`), so 361 reads like its siblings.
+- **Waived meanwhile:** `// unruster: ok(error-swallows/let-else-ok) 2026-12-07 — the bad token is handled: back to sign-in, as at the four sibling call sites — unruster FIELD_REPORTS 2026-12-07 #40`, above `Server/Steward/src/main.rs:361` (KeyMoot)
+- **Resolution (0.1.104):** the effect classifier no longer walks into call arguments unless the swallowed expression awaits: a sync call's arguments are values computed before it runs, so they are not what failed. An awaited chain still reads its arguments, where a future can carry the effect (`timeout(d, client.get(u).send()).await`). Test: `tests/fixtures/swallows` (`bearer_with_map_get` reads as `plain_bearer`).
+
+### 2026-12-07 #41 — error-swallows (.unwrap_or_else): a local closure fallback is no longer nullary when a parameter of the same name exists in the file — TorqStead   [fixed in 0.1.104]
+
+- **Version:** unruster 0.1.102
+- **Command:** `unruster audit --gating-only`, from the TorqStead repository root
+- **Row:** `error-swallows	.unwrap_or_else	0.65	unknown	Server::Showroom::app::DayStepper	Server/Showroom/src/app.rs:677`
+- **Code:** `Server/Showroom/src/app.rs:677` (`DayStepper` takes `value: Signal<String>` and shadows it with `let value = move || value.try_get().unwrap_or_default();`). Reproduced in a fresh crate:
+  ```rust
+  fn shift_day(iso: &str, days: i64) -> Option<String> { let n: i64 = iso.parse().ok()?; Some((n + days).to_string()) }
+
+  pub fn local(day: String, min: String) -> String {
+      let value = move || day.clone();
+      let prev = move || shift_day(&value(), -1).filter(|p| *p >= min);
+      prev().unwrap_or_else(value)            // alone in the file: 0.25, benign (option-default)
+  }
+  pub fn shadows_param(value: String, min: String) -> String {
+      let value = move || value.clone();
+      let prev = move || shift_day(&value(), -1).filter(|p| *p >= min);
+      prev().unwrap_or_else(value)            // 0.65 unknown, gating
+  }
+  ```
+  With `shadows_param` added to the file, `local` gates too (0.65), though nothing in it changed.
+- **Why it is wrong:** #6's resolution reads a fallback passed by name as nullary when it is a local `let value = move || …`, so the receiver must be an `Option`. That lookup seems to be by name across the file: one parameter called `value` anywhere (here the very parameter the closure shadows) makes the name ambiguous, and every such fallback in the file falls back to `unknown` + substitutes. The binding in scope at the call is the `let` closure, which takes no arguments. Expected: resolve the fallback name in the enclosing fn's scope, latest binding first (a `let` shadows a parameter), so both sites read as `option-default`.
+- **Waived meanwhile:** `// unruster: ok(error-swallows/.unwrap_or_else) 2026-12-07 — prev() is an Option (shift_day's, filtered); staying on the shown day is the stepper's answer to no earlier day — unruster FIELD_REPORTS 2026-12-07 #41`, above `Server/Showroom/src/app.rs:677` (TorqStead)
+- **Resolution (0.1.104):** a fallback passed by name is resolved in the innermost enclosing fn, to the latest binding (parameter or `let`) before the use, rather than file-wide with every name bound two ways dropped. Block scopes and closure parameters are not tracked (BEST-EFFORT). Test: `tests/fixtures/swallows` (`stepped_local`, `stepped_shadowing` are benign Option defaults).

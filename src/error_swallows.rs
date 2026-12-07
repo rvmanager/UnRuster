@@ -330,6 +330,12 @@ fn classify_effect_in(
         io_weak: bool,
         awaited: bool,
         decode: bool,
+        /// Walk into call arguments. Only an awaited chain can carry its
+        /// effect in an argument (`timeout(d, client.get(u).send()).await`);
+        /// a sync call's arguments are values computed before it runs, so a
+        /// `q.get("why")` among them is not what failed (FIELD_REPORTS
+        /// 2026-12-07 #40).
+        args: bool,
     }
     impl V<'_> {
         fn note(&mut self, name: &str) {
@@ -401,7 +407,11 @@ fn classify_effect_in(
                     self.note_root(&seg.ident.to_string());
                 }
             }
-            visit::visit_expr_method_call(self, c);
+            if self.args {
+                visit::visit_expr_method_call(self, c);
+            } else {
+                self.visit_expr(&c.receiver);
+            }
         }
         fn visit_expr_call(&mut self, c: &'ast syn::ExprCall) {
             if let syn::Expr::Path(p) = &*c.func {
@@ -409,7 +419,9 @@ fn classify_effect_in(
                 // name is not evidence, its body was.
                 if self.pure.call_is_pure(&p.path, self.uses) {
                     self.decode = true;
-                    visit::visit_expr_call(self, c);
+                    if self.args {
+                        visit::visit_expr_call(self, c);
+                    }
                     return;
                 }
                 if let Some(seg) = p.path.segments.last() {
@@ -420,7 +432,11 @@ fn classify_effect_in(
                     self.note_root(&seg.ident.to_string());
                 }
             }
-            visit::visit_expr_call(self, c);
+            if self.args {
+                visit::visit_expr_call(self, c);
+            } else {
+                self.visit_expr(&c.func);
+            }
         }
         fn visit_macro(&mut self, m: &'ast syn::Macro) {
             // `let _ = writeln!(file, …)` is a write; the benign filter already
@@ -452,6 +468,7 @@ fn classify_effect_in(
         io_weak: false,
         awaited: false,
         decode: false,
+        args: contains_await(expr),
     };
     v.visit_expr(expr);
     // A weak verb with no external context is left `Unknown` rather than
@@ -473,6 +490,20 @@ fn classify_effect_in(
     } else {
         Effect::Unknown
     }
+}
+
+/// Does `expr` await anything outside a closure?
+fn contains_await(expr: &syn::Expr) -> bool {
+    struct A(bool);
+    impl<'ast> Visit<'ast> for A {
+        fn visit_expr_await(&mut self, _: &'ast syn::ExprAwait) {
+            self.0 = true;
+        }
+        fn visit_expr_closure(&mut self, _: &'ast syn::ExprClosure) {}
+    }
+    let mut a = A(false);
+    a.visit_expr(expr);
+    a.0
 }
 
 struct SwallowVisitor<'a> {
@@ -559,9 +590,9 @@ struct OptionOracle<'a> {
     /// Crate fn last-name → takes no arguments (receiverless, no params).
     /// A name declared both ways is absent.
     nullary_fns: &'a std::collections::HashMap<String, bool>,
-    /// This file's names bound by `let name = || …` / `move || …` and never
-    /// bound any other way.
-    nullary_locals: HashSet<String>,
+    /// This file's local bindings, by enclosing fn and position: whether the
+    /// name in scope at a use is a `let name = || …` / `move || …` closure.
+    nullary_locals: LocalBindings,
     /// This file's parameter names declared `Option<…>` and never declared
     /// otherwise.
     option_params: HashSet<String>,
@@ -659,8 +690,11 @@ impl OptionOracle<'_> {
                 let Some(last) = p.path.segments.last().map(|s| s.ident.to_string()) else {
                     return false;
                 };
-                if p.path.segments.len() == 1 && self.nullary_locals.contains(&last) {
-                    return true;
+                if p.path.segments.len() == 1 {
+                    let at = p.path.segments[0].ident.span().start();
+                    if let Some(nullary) = self.nullary_locals.nullary_at(&last, (at.line, at.column)) {
+                        return nullary;
+                    }
                 }
                 match self.nullary_fns.get(&last) {
                     Some(nullary) => *nullary,
@@ -670,6 +704,124 @@ impl OptionOracle<'_> {
             _ => false,
         }
     }
+}
+
+/// A source position, `(line, column)`.
+type Pos = (usize, usize);
+
+/// One file's local bindings — parameters and `let`s — by the fn they sit in,
+/// so a name is resolved where it is used: the latest binding before the use,
+/// in the innermost enclosing fn. A `let value = move || …` that shadows a
+/// parameter `value` is the closure at every use after it, and a parameter of
+/// that name in another fn of the file says nothing about it (FIELD_REPORTS
+/// 2026-12-07 #41; the file-wide lookup it replaces dropped every name bound
+/// two ways anywhere in the file). BEST-EFFORT: block scopes inside a fn and
+/// closure parameters are not tracked.
+#[derive(Default)]
+struct LocalBindings {
+    /// Every fn's span.
+    fns: Vec<(Pos, Pos)>,
+    /// `(name, position, index into fns, is a nullary closure)`.
+    bindings: Vec<(String, Pos, usize, bool)>,
+}
+
+impl LocalBindings {
+    fn of(file: &syn::File) -> Self {
+        use syn::spanned::Spanned;
+        struct V {
+            out: LocalBindings,
+            stack: Vec<usize>,
+        }
+        fn pos(s: proc_macro2::Span) -> Pos {
+            (s.start().line, s.start().column)
+        }
+        impl V {
+            fn enter(&mut self, span: proc_macro2::Span) {
+                self.out.fns.push((pos(span), (span.end().line, span.end().column)));
+                self.stack.push(self.out.fns.len() - 1);
+            }
+            fn bind(&mut self, pat: &syn::Pat, nullary: bool) {
+                let Some(&f) = self.stack.last() else {
+                    return;
+                };
+                let mut idents = Vec::new();
+                collect_pat_idents(pat, &mut idents);
+                for i in idents {
+                    self.out.bindings.push((i.to_string(), pos(i.span()), f, nullary));
+                }
+            }
+        }
+        impl<'ast> Visit<'ast> for V {
+            fn visit_item_fn(&mut self, f: &'ast syn::ItemFn) {
+                self.enter(f.span());
+                visit::visit_item_fn(self, f);
+                self.stack.pop();
+            }
+            fn visit_impl_item_fn(&mut self, f: &'ast syn::ImplItemFn) {
+                self.enter(f.span());
+                visit::visit_impl_item_fn(self, f);
+                self.stack.pop();
+            }
+            fn visit_trait_item_fn(&mut self, f: &'ast syn::TraitItemFn) {
+                self.enter(f.span());
+                visit::visit_trait_item_fn(self, f);
+                self.stack.pop();
+            }
+            fn visit_fn_arg(&mut self, a: &'ast syn::FnArg) {
+                if let syn::FnArg::Typed(pt) = a {
+                    self.bind(&pt.pat, false);
+                }
+                visit::visit_fn_arg(self, a);
+            }
+            fn visit_local(&mut self, l: &'ast syn::Local) {
+                // The initialiser runs before the name exists: visit it first,
+                // so a binding inside it is not taken for this one.
+                if let Some(init) = &l.init {
+                    self.visit_expr(&init.expr);
+                    if let Some((_, els)) = &init.diverge {
+                        self.visit_expr(els);
+                    }
+                }
+                let nullary = matches!(&l.pat, syn::Pat::Ident(_))
+                    && matches!(
+                        l.init.as_ref().map(|i| peel_grouping(&i.expr)),
+                        Some(syn::Expr::Closure(c)) if c.inputs.is_empty()
+                    );
+                self.bind(&l.pat, nullary);
+            }
+        }
+        let mut v = V { out: LocalBindings::default(), stack: Vec::new() };
+        v.visit_file(file);
+        v.out
+    }
+
+    /// Is `name`, used at `at`, a nullary local closure? `None` when no
+    /// binding of the enclosing fn precedes the use: the name is not a local.
+    fn nullary_at(&self, name: &str, at: Pos) -> Option<bool> {
+        let (f, _) = self
+            .fns
+            .iter()
+            .enumerate()
+            .filter(|(_, (start, end))| *start <= at && at <= *end)
+            .max_by_key(|(_, (start, _))| *start)?;
+        self.bindings
+            .iter()
+            .filter(|(n, p, bf, _)| n == name && *bf == f && *p < at)
+            .max_by_key(|(_, p, _, _)| *p)
+            .map(|(_, _, _, nullary)| *nullary)
+    }
+}
+
+/// Every identifier a pattern binds.
+fn collect_pat_idents(p: &syn::Pat, out: &mut Vec<proc_macro2::Ident>) {
+    struct V<'a>(&'a mut Vec<proc_macro2::Ident>);
+    impl<'ast> Visit<'ast> for V<'_> {
+        fn visit_pat_ident(&mut self, i: &'ast syn::PatIdent) {
+            self.0.push(i.ident.clone());
+            visit::visit_pat_ident(self, i);
+        }
+    }
+    V(out).visit_pat(p);
 }
 
 /// Every crate fn's last name → whether it takes no arguments at all. A name
@@ -693,13 +845,14 @@ fn nullary_fns(files: &[crate::parse::ParsedFile]) -> std::collections::HashMap<
     out
 }
 
-/// One file's nullary local closures and `Option`-typed parameters, each name
-/// kept only if it is never bound another way in the file. File-wide rather
-/// than per fn: a name bound two ways is dropped, which is the safe direction.
-fn file_option_names(file: &syn::File) -> (HashSet<String>, HashSet<String>, HashSet<String>) {
+/// One file's `Option`-typed parameters, each name kept only if it is never
+/// bound another way in the file, and its names bound to a reactive value.
+/// File-wide rather than per fn: a name bound two ways is dropped, which is
+/// the safe direction. (Nullary local closures are resolved per fn instead:
+/// see [`LocalBindings`].)
+fn file_option_names(file: &syn::File) -> (HashSet<String>, HashSet<String>) {
     #[derive(Default)]
     struct V {
-        nullary: HashSet<String>,
         option: HashSet<String>,
         other: HashSet<String>,
         reactive: HashSet<String>,
@@ -712,15 +865,7 @@ fn file_option_names(file: &syn::File) -> (HashSet<String>, HashSet<String>, Has
                 self.reactive.extend(names);
             }
             if let syn::Pat::Ident(p) = &l.pat {
-                let name = p.ident.to_string();
-                match l.init.as_ref().map(|i| peel_grouping(&i.expr)) {
-                    Some(syn::Expr::Closure(c)) if c.inputs.is_empty() => {
-                        self.nullary.insert(name);
-                    }
-                    _ => {
-                        self.other.insert(name);
-                    }
-                }
+                self.other.insert(p.ident.to_string());
             }
             visit::visit_local(self, l);
         }
@@ -740,11 +885,9 @@ fn file_option_names(file: &syn::File) -> (HashSet<String>, HashSet<String>, Has
     }
     let mut v = V::default();
     v.visit_file(file);
-    let mut nullary = v.nullary;
     let mut option = v.option;
-    nullary.retain(|n| !v.other.contains(n) && !option.contains(n));
     option.retain(|n| !v.other.contains(n));
-    (nullary, option, v.reactive)
+    (option, v.reactive)
 }
 
 /// Calls that make a reactive value: Leptos signals, memos, resources and the
@@ -1385,7 +1528,8 @@ pub fn run_counted(
     let diverging = diverging_fns(files);
     let pure = PureFns::build(files, ctx.sem);
     for f in files {
-        let (nullary_locals, option_params, reactive) = file_option_names(&f.ast);
+        let (option_params, reactive) = file_option_names(&f.ast);
+        let nullary_locals = LocalBindings::of(&f.ast);
         let mut v = SwallowVisitor {
             include_unwrap_or,
             file: &display_path(&f.path),

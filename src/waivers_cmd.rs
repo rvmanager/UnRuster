@@ -146,7 +146,9 @@ fn selected(w: &Waiver, opts: &WaiverOpts) -> bool {
     // On one ledger that was 52 of 77 waivers printed on every one of 43 runs,
     // with zero real orphans among them. The listing now agrees with the
     // deletion: dead by default, `--include-below-audit` widens both.
-    if opts.orphaned && (w.hits() > 0 || (!opts.include_below_audit && w.below_audit() > 0)) {
+    // A waiver that outlived its field report is listed like a dead one:
+    // its reason no longer holds (FIELD_REPORTS 2026-12-07 #39).
+    if opts.orphaned && (w.hits() > 0 || (!opts.include_below_audit && w.is_held_below_audit())) {
         return false;
     }
     if opts.undated && w.date.is_some() {
@@ -369,7 +371,8 @@ fn list(ctx: &AnalysisCtx, chosen: &[&Waiver], opts: &WaiverOpts) {
     let orphaned = all.iter().filter(|w| w.hits() == 0).count();
     let dead = all.iter().filter(|w| w.is_dead()).count();
     let mis_keyed: Vec<&Waiver> = all.iter().filter(|w| w.is_mis_keyed()).collect();
-    let sub_threshold = orphaned - dead - mis_keyed.len();
+    let outlived = all.iter().filter(|w| w.is_outlived()).count();
+    let sub_threshold = orphaned - dead - mis_keyed.len() - outlived;
     let legacy = ctx.suppressions.legacy_count();
     let undated = all.iter().filter(|w| w.date.is_none()).count();
     let item_scoped = all.iter().filter(|w| w.scope == Scope::Item).count();
@@ -381,7 +384,7 @@ fn list(ctx: &AnalysisCtx, chosen: &[&Waiver], opts: &WaiverOpts) {
     let breakdown: Vec<String> = by_check.iter().map(|(k, n)| format!("{}={}", k, n)).collect();
     ctx.out.summary(&format!(
         "({} of {} waiver(s) shown; {}; {} item-scoped; {} orphaned — earning nothing in \
-         `audit` ({} suppress nothing at all, {} only below audit thresholds{}); {} legacy; \
+         `audit` ({} suppress nothing at all, {} only below audit thresholds{}{}); {} legacy; \
          {} undated; widest suppresses {} finding(s))",
         chosen.len(),
         all.len(),
@@ -394,6 +397,11 @@ fn list(ctx: &AnalysisCtx, chosen: &[&Waiver], opts: &WaiverOpts) {
             String::new()
         } else {
             format!(", {} mis-keyed", mis_keyed.len())
+        },
+        if outlived == 0 {
+            String::new()
+        } else {
+            format!(", {outlived} outlived a field report")
         },
         legacy,
         undated,
@@ -411,6 +419,14 @@ fn list(ctx: &AnalysisCtx, chosen: &[&Waiver], opts: &WaiverOpts) {
              comment now lies. `waivers --orphaned --remove` previews the cleanup; add \
              --write to apply)",
             dead
+        ));
+    }
+    if outlived > 0 {
+        ctx.out.note(&format!(
+            "(note: {} waiver(s) cite a field report and no longer hide anything at audit's \
+             gate — the fix landed or the code moved, so the reason no longer holds. \
+             `waivers --orphaned --remove` previews the cleanup; add --write to apply)",
+            outlived
         ));
     }
     for w in &mis_keyed {
@@ -510,11 +526,7 @@ fn mutate(
             ));
             continue;
         }
-        if what == Mutation::Remove
-            && !opts.include_below_audit
-            && w.hits() == 0
-            && w.below_audit() > 0
-        {
+        if what == Mutation::Remove && !opts.include_below_audit && w.is_held_below_audit() {
             skipped.push(format!(
                 "{}:{} — suppresses {} finding(s) below audit's thresholds, so the reason \
                  still holds; it is only absent from the gating loop. \
@@ -560,7 +572,7 @@ fn mutate(
             .suppressions
             .all()
             .iter()
-            .filter(|w| w.hits() == 0 && w.below_audit() > 0)
+            .filter(|w| w.is_held_below_audit())
             .count();
         if held > 0 {
             skipped.push(format!(

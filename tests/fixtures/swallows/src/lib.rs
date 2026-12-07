@@ -232,3 +232,41 @@ pub async fn fetched(url: &str) -> String {
     };
     text
 }
+
+// #40: a map lookup among a sync call's arguments is not what failed.
+pub struct Request;
+
+pub fn bearer(message: String, token: &str) -> Result<Request, String> {
+    if token.is_empty() {
+        return Err(message);
+    }
+    Ok(Request)
+}
+
+pub fn plain_bearer(token: &str) -> Option<Request> {
+    let Ok(request) = bearer("x".to_owned(), token) else {
+        return None;
+    };
+    Some(request)
+}
+
+pub fn bearer_with_map_get(q: &HashMap<String, String>, token: &str) -> Option<Request> {
+    let Ok(request) = bearer(q.get("why").cloned().unwrap_or_default(), token) else {
+        return None;
+    };
+    Some(request)
+}
+
+// #41: a fallback closure resolved in its own fn, after the parameter it
+// shadows; and a fn whose parameter of the same name is not shadowed.
+pub fn stepped_local(day: String, min: String) -> String {
+    let value = move || day.clone();
+    let prev = move || shift_day(&value(), -1).filter(|p| *p >= min);
+    prev().unwrap_or_else(value)
+}
+
+pub fn stepped_shadowing(value: String, min: String) -> String {
+    let value = move || value.clone();
+    let prev = move || shift_day(&value(), -1).filter(|p| *p >= min);
+    prev().unwrap_or_else(value)
+}
