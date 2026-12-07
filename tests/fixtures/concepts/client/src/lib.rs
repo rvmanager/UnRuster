@@ -60,3 +60,20 @@ pub struct LearningSection {
     pub streak_days: i32,
     pub cooldown_ms: i64,
 }
+
+/// #24: a name that spells `id` twice is one member, not two.
+pub struct Users;
+
+impl Users {
+    pub fn internal_id_by_public_id(&self, id: &u128) -> Option<u128> {
+        Some(*id)
+    }
+}
+
+pub struct Attempts;
+
+impl Attempts {
+    pub fn attempt_session_id(&self, id: &u128) -> Option<u128> {
+        Some(id + 1)
+    }
+}

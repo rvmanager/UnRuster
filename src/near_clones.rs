@@ -94,6 +94,8 @@ struct Pair<'a> {
     /// Every differing leaf is each fn's own name, projected into its body.
     /// See [`self_named`].
     self_named: bool,
+    /// Every differing leaf is a whole SQL statement. See [`sql_only`].
+    sql_only: bool,
     /// Waiver key and row identity.
     label: String,
 }
@@ -122,7 +124,7 @@ impl Pair<'_> {
     /// field names, and consolidating them was the session's real find. So the
     /// class is ranked down rather than filtered out: it stays readable, and it
     /// stops crowding the gate.
-    fn score(&self, max_diff: usize) -> f64 {
+    fn score_unrounded(&self, max_diff: usize) -> f64 {
         let n = self.diffs.len() as f64;
         let span = max_diff.max(1) as f64;
         // 1 differing leaf → 1.0, falling linearly to the cap.
@@ -136,8 +138,16 @@ impl Pair<'_> {
         let dictated = if self.dictated { 0.20 } else { 0.0 };
         // Same weight, same reasoning: a per-RPC wrapper surface has one body
         // per method because the generated client has one method per RPC.
-        let self_named = if self.self_named { 0.20 } else { 0.0 };
+        let self_named = if self.self_named || self.sql_only { 0.20 } else { 0.0 };
         (raw - dictated - self_named).clamp(0.0, 1.0)
+    }
+
+    /// The score, rounded to the two decimals every row prints. A tiered gate
+    /// compares this value and the row budget reads the printed one; rounded
+    /// once here they cannot disagree, as 0.745 shown as "0.75" did
+    /// (FIELD_REPORTS 2026-12-06 #25).
+    fn score(&self, max_diff: usize) -> f64 {
+        crate::emit::round2(self.score_unrounded(max_diff))
     }
 
     /// `users→orders, 3→5` — the drift itself, capped so a row stays a row.
@@ -190,6 +200,21 @@ fn self_named(a: &BodyFact, b: &BodyFact, diffs: &[(&str, &str)]) -> bool {
         ids.iter().zip(other).any(|(i, o)| i != o && !i.is_empty() && l.contains(i.as_str()))
     };
     !diffs.is_empty() && diffs.iter().all(|(x, y)| own(x, &ids_a, &ids_b) && own(y, &ids_b, &ids_a))
+}
+
+/// Is every difference a whole SQL statement, one string literal against
+/// another? Two repository methods that bind, execute and `?` the same way
+/// differ in the query they run — a different table, columns and `WHERE` in
+/// one leaf — and share only the driver's call shape (FIELD_REPORTS
+/// 2026-12-06 #22). Ranked down like [`self_named`]; still listed, because a
+/// predicate one statement has and its twin lacks is worth a reader's look.
+fn sql_only(diffs: &[(&str, &str)]) -> bool {
+    fn statement(leaf: &str) -> bool {
+        let body = leaf.trim_start_matches('r').trim_matches('#').trim_matches('"').trim_start();
+        let head: String = body.chars().take_while(|c| c.is_ascii_alphabetic()).collect::<String>().to_ascii_uppercase();
+        matches!(head.as_str(), "SELECT" | "INSERT" | "UPDATE" | "DELETE" | "WITH" | "UPSERT" | "MERGE")
+    }
+    !diffs.is_empty() && diffs.iter().all(|(a, b)| statement(a) && statement(b))
 }
 
 fn dir_of(file: &str) -> &str {
@@ -342,6 +367,7 @@ pub fn run_counted(ctx: &AnalysisCtx, corpus: &Corpus, opts: &Opts) -> anyhow::R
             let diffs = leaf_diffs(&a.leaves, &b.leaves).unwrap_or_default();
             pairs.push(Pair {
                 self_named: self_named(a, b, &diffs),
+                sql_only: sql_only(&diffs),
                 diffs,
                 tokens: a.tokens,
                 same_name,
@@ -524,6 +550,13 @@ mod tests {
     /// Different structure must never enter one bucket, or the positional
     /// comparison would be lining up unrelated leaves.
     #[test]
+    fn a_pair_differing_only_in_its_sql_statement_is_driver_shaped() {
+        let diffs = [(r##"r#" UPDATE a SET x = $2 WHERE id = $1 "#"##, r##"r#" UPDATE b SET y = $2 WHERE id = $1 "#"##)];
+        assert!(sql_only(&diffs));
+        assert!(!sql_only(&[("\"users\"", "\"orders\"")]));
+    }
+
+    #[test]
     fn restructured_code_is_not_a_near_clone() {
         let c = bodies(&[
             ("src/a.rs", "fn f(x: T) -> u32 { let y = x.a(); y + x.b() + x.c() }"),
@@ -542,6 +575,7 @@ mod tests {
             same_dir: true,
             dictated: false,
             self_named: false,
+            sql_only: false,
             family: 2,
             label: "l".into(),
         }

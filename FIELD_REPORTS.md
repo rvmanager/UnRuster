@@ -413,7 +413,7 @@ adds the case to its tests (a not-a-finding case for a false positive, a seeded 
 - **Waived meanwhile:** the line `--suggest-waivers` prints, above `Denarius/src/app.rs:119`, reason naming this report.
 - **Resolution (0.1.101):** a struct-shape cluster whose fields are all primitives (scalars, `String`, `Option` of one) needs a field-name overlap of 0.5 however many fields it has. `{i32, i32, i32, i64}` with unrelated names no longer clusters. The serialization-boundary idea is not implemented. Test: `tests/fixtures/concepts/client`.
 
-### 2026-12-06 #20 — validation-drift: an INSERT beside an UPDATE's `rows_affected() == 0` guard and siblings guarding a parameter it does not take — KnowBr   [open]
+### 2026-12-06 #20 — validation-drift: an INSERT beside an UPDATE's `rows_affected() == 0` guard and siblings guarding a parameter it does not take — KnowBr   [fixed in 0.1.102]
 
 - **Version:** unruster 0.1.100
 - **Command:** `unruster audit --gating-only` (and `unruster validation-drift --min-score 0.70`), from the KnowBr repository root
@@ -439,8 +439,9 @@ adds the case to its tests (a not-a-finding case for a false positive, a seeded 
   ```
 - **Why it is wrong:** none of the three "checks" is one the flagged fn could have. `update_display_image_meta`'s guard tests the *result* of its own UPDATE (no row matched → NotFound); an INSERT has no such outcome. It is the same "not found after the query" decision that #11 notes is deliberately not counted when spelled `.ok_or_else(NotFound)`, here spelled as an `if … { return Err }`. The two binary fns guard `image_data`, a parameter `create_display_image_meta` does not take; its own inputs are typed (`ImageOwnerType`, `DisplayImageSourceType`, which every caller already got from `proto_source_type_to_enum(..)` -> `Option`) or optional strings with nothing to refuse. Expected: a guard whose condition reads only a value the fn produced from its own query (`rows_affected()`, a fetched row) is a post-condition and not input validation; and/or a sibling's guard counts against a fn only when it tests a parameter (by name or type) the fn also takes.
 - **Waived meanwhile:** `// unruster: ok(validation-drift/create_display_image_meta) 2026-12-06 — …` above `Rust-Server/src/db/shard_repo/images.rs:105`, reason naming this report.
+- **Resolution (0.1.102):** two rules. A guard whose condition reads the outcome of the fn's own write (`rows_affected()`, or a local bound from an `.execute(…)`/SQL write) is a post-condition and makes nobody checked. A sibling's check counts against a fn only when it tests a parameter the fn also takes, by name or by a type more specific than a primitive. A check whose input cannot be traced to a parameter still counts for every sibling, as before. `create_display_image_meta` is gone. Test: `tests/fixtures/validation` (`Images`).
 
-### 2026-12-06 #21 — validation-drift: the summary says "audit gates at 0.55" while audit gates at 0.70 — KnowBr   [open]
+### 2026-12-06 #21 — validation-drift: the summary says "audit gates at 0.55" while audit gates at 0.70 — KnowBr   [fixed in 0.1.102]
 
 - **Version:** unruster 0.1.100
 - **Command:** `unruster validation-drift --min-score 0.70 --suggest-waivers`, from the KnowBr repository root
@@ -448,8 +449,9 @@ adds the case to its tests (a not-a-finding case for a false positive, a seeded 
 - **Code:** any tree; KnowBr shows it with 12 rows between 0.55 and 0.69.
 - **Why it is wrong:** the same line says both "0.70 (the tier `audit` gates on)" and "(audit gates at 0.55)". `unruster validation-drift --help` says `--min-score 0.70` is the tier audit gates on, and `unruster audit` heads the section "gating at score >= 0.70" and marks only the 0.79 row `!`. A reader who trusts the 0.55 figure takes the 12 rows between 0.55 and 0.69 for gating work. Expected: one threshold, the one audit uses, in every message.
 - **Waived meanwhile:** nothing (a message defect).
+- **Resolution (0.1.102):** the note now says both numbers: `(audit lists from 0.55 and gates at 0.70)`. Test: `validation_drift_names_both_audit_thresholds`.
 
-### 2026-12-06 #22 — near-clones: repository methods whose one differing leaf is the whole SQL statement ranked as one-edit near-clones — KnowBr   [open]
+### 2026-12-06 #22 — near-clones: repository methods whose one differing leaf is the whole SQL statement ranked as one-edit near-clones — KnowBr   [fixed in 0.1.102]
 
 - **Version:** unruster 0.1.100
 - **Command:** `unruster audit --gating-only` (and `unruster near-clones --min-score 0.75`), from the KnowBr repository root
@@ -475,8 +477,9 @@ adds the case to its tests (a not-a-finding case for a false positive, a seeded 
 - **Waived meanwhile:** the line `--suggest-waivers` prints, above the first site of each row (39 rows in `Rust-Server/src/db/{global_repo,shard_repo}/*`, `Rust-Server/src/domain/wallet/mod.rs`), reason naming this report.
 
 - **Also in Merquette** (2026-12-06, unruster 0.1.100): `near-clones	held/by_item	0.80	1	2	48	"SELECT {KIT_COLUMNS} WHERE b.product_id = $1 AND ($2::INT IS NULL OR v.number <= $2) ORDER BY v.number DESC LIMIT 1"→"SELECT {KIT_COLUMNS} WHERE b.product_id = $1 AND b.item_id = $2"	Server/Atelier/src/services/brand.rs:52	…::brand::held	Server/Atelier/src/services/brand.rs:84	…::brand::by_item	free`: two reads of a brand kit whose one differing leaf is the statement's `WHERE` (and the binds that go with it: an `Option<i32>` version number, an item's `Uuid`). Waived above `brand.rs:52` with the line `--suggest-waivers` prints, its reason naming this report.
+- **Resolution (0.1.102):** a near-clone pair whose every difference is a whole SQL statement (one string literal against another, each starting `SELECT`/`INSERT`/`UPDATE`/`DELETE`/`WITH`/…) is ranked down by 0.20, like #7's own-name rule. It stays listed, so a predicate one statement has and the other lacks is still a reader's next minute. KnowBr's gating near-clones go from 74 to 29. Clause-by-clause comparison is not implemented. Test: a unit test in `near_clones.rs`.
 
-### 2026-12-06 #23 — concepts (doc): one sentence on each layer of a delegation chain reported as one concept declared N times — KnowBr   [open]
+### 2026-12-06 #23 — concepts (doc): one sentence on each layer of a delegation chain reported as one concept declared N times — KnowBr   [fixed in 0.1.102]
 
 - **Version:** unruster 0.1.100
 - **Command:** `unruster audit --gating-only`, from the KnowBr repository root
@@ -487,8 +490,9 @@ adds the case to its tests (a not-a-finding case for a false positive, a seeded 
 - **Code:** a layered server: the gRPC handler calls the domain method, which calls the repository method (`ContentManagementServiceImpl::get_content_header` → `ContentDomain::get_content_header` (authorizes) → `ShardRepo::get_content_header` (SQL)); the Screamer contract-test client calls the RPC. Each layer's doc says what it does: "Get a content header by ID."
 - **Why it is wrong:** the members are not competing declarations of one concept; each calls the next (resolved call edges `unruster callees` already has), and each does a different part of the job (transport, authorization, storage). Rewording three of four doc lines so they stop matching would be reshaping correct code to dodge the row. Expected: do not form a `doc` cluster whose members are linked by call edges (a calls b calls c), or whose only cross-crate member is a client of the RPC the server member implements; or rank such a cluster below the gate.
 - **Waived meanwhile:** the line `--suggest-waivers` prints, above each row's first site, reason naming this report.
+- **Resolution (0.1.102):** a `doc` or `signature` cluster whose members call one another down a chain (all but one called by another member, directly or through one intermediate fn) is not a concept declared N times. All three reported doc rows are gone. Test: `tests/fixtures/concepts2` (`repo`/`domain`/`service`).
 
-### 2026-12-06 #24 — concepts (signature): one member listed twice in a cluster's `duplicate` column — KnowBr   [open]
+### 2026-12-06 #24 — concepts (signature): one member listed twice in a cluster's `duplicate` column — KnowBr   [fixed in 0.1.102]
 
 - **Version:** unruster 0.1.100
 - **Command:** `unruster audit --gating-only`, from the KnowBr repository root
@@ -496,8 +500,9 @@ adds the case to its tests (a not-a-finding case for a false positive, a seeded 
 - **Code:** `Rust-Server/src/db/shard_repo/users.rs:48` declares `get_internal_id_by_public_id` once (`unruster show` finds one item).
 - **Why it is wrong:** the cluster's `n` is 3 but it has two distinct members; the same item at the same `file:line` is counted twice, which also lifts the pair over the gate (a two-member cluster of two unrelated repository getters would otherwise be the #14 shape at a lower score). Expected: dedupe members by item (path + span) before counting `n` and scoring.
 - **Waived meanwhile:** the row also has the #14 shape (unrelated repository methods); waived above `Rust-Server/src/db/shard_repo/challenges.rs:851` with the reason naming #14 and this report.
+- **Resolution (0.1.102):** a name's words are counted once per member (`get_internal_id_by_public_id` spells `id` twice), in `concepts` and in `validation-drift` cohorts alike. The row is now a two-member pair at 0.66, below the gate. Test: `tests/fixtures/concepts/client` (`Users`/`Attempts`).
 
-### 2026-12-06 #25 — near-clones: a 0.75 row gates in `audit` but `--min-score 0.75` drops it and `waivers` calls its waiver "below audit's thresholds" — KnowBr   [open]
+### 2026-12-06 #25 — near-clones: a 0.75 row gates in `audit` but `--min-score 0.75` drops it and `waivers` calls its waiver "below audit's thresholds" — KnowBr   [fixed in 0.1.102]
 
 - **Version:** unruster 0.1.100
 - **Command:** from the KnowBr repository root: `unruster audit --gating-only`; `unruster near-clones --min-score 0.75`; `unruster waivers --orphaned --include-below-audit`
@@ -505,8 +510,9 @@ adds the case to its tests (a not-a-finding case for a false positive, a seeded 
 - **Code:** `Rust-Server/src/domain/zone.rs:353` (`ZoneDomain::is_member` / `is_admin`, two one-call wrappers)
 - **Why it is wrong:** three commands disagree about one row. Without a waiver, `audit --gating-only` lists it as gating (exit 1). `near-clones --min-score 0.75` — "the tier `audit` gates on", per its `--help` — does not list it (plain `near-clones` shows it at 0.75). With the `--suggest-waivers` line in place the audit is clean, yet `waivers --orphaned --include-below-audit` reports that waiver as orphaned, "suppress only findings below audit's thresholds", so a cleanup that trusts `waivers` removes it and the gate fails again. Probably a score just under 0.75 printed rounded, compared with `>=` in one place and `>` or unrounded in another. Expected: one comparison, on one value, in audit, `--min-score` and `waivers`.
 - **Waived meanwhile:** the line `--suggest-waivers` prints, above `Rust-Server/src/domain/zone.rs:353` (the pair is two different access checks), reason naming this report.
+- **Resolution (0.1.102):** every tiered check's score is rounded to the two decimals its rows print, at the source (`clones`, `near-clones`, `concepts`, `error-swallows`, `panics`, `validation-drift`, `divergence`, `arith-drift`, `builder-drift`, `config-drift`), so the gate, `--min-score` and `waivers` compare the value the row shows. `is_member/is_admin` is 0.75 everywhere: audit gates it, `--min-score 0.75` lists it, and its waiver earns.
 
-### 2026-12-06 #26 — validation-drift: reads named by their noun (`schedule`, `version_on`, `current_version`) paired with the writes of the same record — KeelRoad   [open]
+### 2026-12-06 #26 — validation-drift: reads named by their noun (`schedule`, `version_on`, `current_version`) paired with the writes of the same record — KeelRoad   [fixed in 0.1.102]
 
 - **Version:** unruster 0.1.100
 - **Command:** `unruster audit --gating-only`, from the KeelRoad repository root (its `buildtools/check.sh`)
@@ -523,9 +529,9 @@ adds the case to its tests (a not-a-finding case for a false positive, a seeded 
   `mkt/sequence.rs:133` `current_version(conn, sequence) -> Result<Option<Uuid>, _>` is one `SELECT … LIMIT 1`; `exp/rate.rs:399` `per_diem_on` likewise; `party/role.rs:1114` `admitted_partner` loads and then calls `admit(op, …)?`, the access check.
 - **Why it is wrong:** each is a read beside the writes of the same record; a read takes an id and has nothing to refuse. 0.1.100's resolution of #11 made reads and writes never siblings, but it knows a read by its verb (`get`/`list`/`count`/…). KeelRoad names readers by the noun they return (`schedule`, `version_on`, `current_version`, `admitted_partner`, `per_diem_on`), so they still land in the writes' cohort as "the one that checks nothing". `admitted_partner` does check: `admit(..)?` is the access gate, though its own body is `op.admit(..).await`, which the narrow definition does not count. Expected: tell a read by what it does, not only by its name: a fn whose body runs only SELECTs (no INSERT/UPDATE/DELETE, no `op.record`) or that calls no write is a read; or treat a fn named by a bare noun (no verb word) as a read.
 - **Waived meanwhile:** the five lines `unruster validation-drift --suggest-waivers` prints, above each fn, reason naming this report.
+- **Resolution (0.1.102):** a fn is a read when its name leads with a read verb, when every SQL statement it spells is a `SELECT`, or, for an `async` fn with no write of its own, when it calls a read-named fn (`load_partner`) and nothing write-named. All five KeelRoad rows are gone (`admitted_partner` loads, then calls `admit`). Test: `tests/fixtures/validation` (`dunning::schedule`).
 
-
-### 2026-12-06 #27 — uuid-not-v7: v4s whose randomness the code relies on, reached through a name or use the check does not follow — Snaggen   [open]
+### 2026-12-06 #27 — uuid-not-v7: v4s whose randomness the code relies on, reached through a name or use the check does not follow — Snaggen   [fixed in 0.1.102]
 
 - **Version:** unruster 0.1.100
 - **Command:** `unruster audit --gating-only`, from the Snaggen repository root
@@ -557,8 +563,9 @@ adds the case to its tests (a not-a-finding case for a false positive, a seeded 
 
   Expected: follow the value through `format!` and struct-literal fields into further names (1, 2); treat `jti` as never stored (3); do not flag a v4 whose string is sliced to a short prefix, or say in the row that v7 is wrong there (4).
 - **Waived meanwhile:** the line `unruster audit --gating-only --suggest-waivers` prints, above each of the four sites, reason naming this report.
+- **Resolution (0.1.102):** (1, 2) a v4 first bound under an id name is followed into what the same fn builds from it: a later `let`, struct field or assignment whose expression mentions it, `format!` captures included. If that name is a secret (`token`, `client_secret`), the v4 stays. (3) `jti` is never stored. (4) a v4 sliced to a prefix shorter than 13 hex digits (`…simple().to_string()[..12]`) is used for its randomness. All four Snaggen sites are gone (6 → 2 gating rows there). The playbook says so. Marking a crate as test support is not addressed here. Test: `tests/fixtures/uuid2`.
 
-### 2026-12-06 #28 — concepts (signature): three steps of one command, each in its own module, called in sequence from one match arm — Weyzzer   [open]
+### 2026-12-06 #28 — concepts (signature): three steps of one command, each in its own module, called in sequence from one match arm — Weyzzer   [fixed in 0.1.102]
 
 - **Version:** unruster 0.1.100
 - **Command:** `unruster audit --gating-only`, from the Weyzzer repository root
@@ -574,8 +581,9 @@ adds the case to its tests (a not-a-finding case for a false positive, a seeded 
   Each function seeds a different table set (accounts with credentials, plans and groups; modules with hashed claim secrets; streets read from OSM extracts) from its own part of the bundle, next to that module's import code.
 - **Why it is wrong:** the shared signature is the command's context (the target database and the bundle every ops step reads), not one interface declared three times; the bodies have nothing in common, and there is no canonical declaration to converge on (a trait over three call sites run once, in order, would be ceremony). `pub` here is crate-wide only: weyzzer-ops is a binary. The `family` demotion does not apply because the steps live in three modules. Expected: demote a `signature` cluster whose members are all called, in sequence, from one function (a pipeline's steps), or whose members are `pub` only inside a binary crate and differ in body; or require cognate bodies before a cross-module `signature` cluster gates.
 - **Waived meanwhile:** `// unruster: ok(concepts/signature:create) 2026-12-06 — three steps of dev-accounts, each seeding its own tables; the signature is the command's context — unruster FIELD_REPORTS 2026-12-06 #28`, above `Ops/src/accounts.rs:20`
+- **Resolution (0.1.102):** a `signature` cluster whose members are all called from one other fn's body, the steps of one pipeline, is not one interface declared N times. The `create_dev_*` row is gone. Test: `tests/fixtures/concepts2` (`dev_accounts`).
 
-### 2026-12-06 #29 — error-swallows (.unwrap_or_else): `lock().unwrap_or_else(PoisonError::into_inner)`, the idiom that recovers a poisoned lock — Sonzor   [open]
+### 2026-12-06 #29 — error-swallows (.unwrap_or_else): `lock().unwrap_or_else(PoisonError::into_inner)`, the idiom that recovers a poisoned lock — Sonzor   [fixed in 0.1.102]
 
 - **Version:** unruster 0.1.100
 - **Command:** `unruster audit --gating-only`, from the Sonzor repository root
@@ -589,8 +597,9 @@ adds the case to its tests (a not-a-finding case for a false positive, a seeded 
   ```
 - **Why it is wrong:** `PoisonError::into_inner` is std's documented way to keep using a lock after a panic elsewhere poisoned it; the error carries nothing but the guard, and the panic that poisoned it was already reported by the panic hook. Nothing is swallowed: the code chose recovery over a second panic. The row scores it `io` too, though `Mutex::lock` does no I/O (as in #2's addendum). Sonzor already had two waivers for the same line inside a `locked` helper (`refill.rs`, `history.rs`). Expected: no row for `.lock()`/`.read()`/`.write()` followed by `.unwrap_or_else(PoisonError::into_inner)` (or `|e| e.into_inner()`), and never the `io` class for a lock.
 - **Waived meanwhile:** the three copies are now one helper, `Server/Bandstand/src/locks.rs`, with `// unruster: ok(error-swallows/.unwrap_or_else) 2026-12-06 — a poisoned lock is recovered on purpose: each guarded map stays sound — unruster FIELD_REPORTS 2026-12-06 #29`
+- **Resolution (0.1.102):** `.unwrap_or_else(PoisonError::into_inner)` (the recovery passed by name) is `error-used`, like `|e| e.into_inner()`. A zero-argument `lock()`/`read()`/`write()` (and `try_` forms) is never an effect. Both Sonzor rows are gone. Test: `tests/fixtures/swallows` (`Found::add`).
 
-### 2026-12-06 #30 — error-swallows (.unwrap_or_default): `http::Uri::query()`, an `Option<&str>`, scored as I/O — Merquette   [open]
+### 2026-12-06 #30 — error-swallows (.unwrap_or_default): `http::Uri::query()`, an `Option<&str>`, scored as I/O — Merquette   [fixed in 0.1.102]
 
 - **Version:** unruster 0.1.100
 - **Command:** `unruster audit --gating-only`, from the Merquette repository root
@@ -603,8 +612,9 @@ adds the case to its tests (a not-a-finding case for a false positive, a seeded 
   ```
 - **Why it is wrong:** `Uri::query()` returns `Option<&str>`: `None` means the URL has no `?…` part, and `""` is exactly what the routes below want then. Nothing fails and no error exists to swallow. The effect `io` comes from the method's name, as if `query` were a database query (sqlx's `query(…)`), but the receiver is `http::Uri` and nothing is awaited. #12 (fixed in 0.1.100) covers an `Option` that means absence, but the name-based `io` effect still lifts this one to the gate. Expected: no row, or one below the gate, for `.unwrap_or_default()` on an `Option` from a synchronous accessor. Do not infer I/O from a method named `query` unless its receiver or path is a database client or the call is awaited.
 - **Waived meanwhile:** the line `--suggest-waivers` prints, above `Server/Atelier/src/keymoot.rs:204`, its reason naming this report.
+- **Resolution (0.1.102):** a zero-argument `get`/`query`/`load`/`fetch`/… is I/O only when the chain awaits or names an I/O receiver; `request.uri().query()` is an accessor. The row is gone. Test: `tests/fixtures/swallows` (`route`).
 
-### 2026-12-06 #31 — error-swallows (.unwrap_or_default): an `Option` field read after `?` has already propagated the I/O error, scored as I/O — Merquette   [open]
+### 2026-12-06 #31 — error-swallows (.unwrap_or_default): an `Option` field read after `?` has already propagated the I/O error, scored as I/O — Merquette   [fixed in 0.1.102]
 
 - **Version:** unruster 0.1.100
 - **Command:** `unruster audit --gating-only`, from the Merquette repository root
@@ -615,8 +625,9 @@ adds the case to its tests (a not-a-finding case for a false positive, a seeded 
   ```
 - **Why it is wrong:** the awaited database read ends in `?`, so its error is propagated. What `.unwrap_or_default()` defaults is `Option<Draft>` and then the draft's `Option` `read` field: a product with no draft, or a draft that read no website, says nothing (`said` is empty). That is absence, not a swallowed error. The `io` effect seems to come from the call at the head of the chain, which was settled by `?` before the `Option` began. Expected: when the receiver of `.unwrap_or_default()` is an `Option` reached through `?` (here `.await?.draft.and_then(…).map(…)`), score the effect of the `Option` chain alone, below the gate. This is the case #12 fixed, reached through a `?`.
 - **Waived meanwhile:** the line `--suggest-waivers` prints, above `Server/Atelier/src/samples.rs:165`, its reason naming this report.
+- **Resolution (0.1.102):** a field read from the value `?` left (`….await?.draft…`) is an `Option`'s absence, not a swallowed error. The row is gone. Test: `tests/fixtures/swallows` (`said`).
 
-### 2026-12-06 #32 — concepts (struct-shape): tonic service structs, one per generated service trait, reported as one concept declared N times — Merquette   [open]
+### 2026-12-06 #32 — concepts (struct-shape): tonic service structs, one per generated service trait, reported as one concept declared N times — Merquette   [fixed in 0.1.102]
 
 - **Version:** unruster 0.1.100
 - **Command:** `unruster audit --gating-only`, from the Merquette repository root
@@ -634,8 +645,9 @@ adds the case to its tests (a not-a-finding case for a false positive, a seeded 
   ```
 - **Why it is wrong:** each struct is the state of one gRPC service and implements its own trait generated by tonic from a different `.proto` service (28 such structs in Atelier). Every service needs the same handles, the pool and the token verifier, so their fields agree by construction. They are not one concept declared several times: one type cannot sensibly implement 28 generated traits whose method names collide, and a shared inner struct would only move `pool`/`tokens` one level down. The `{PgPool, String, Tokens}` row is weaker still: its `String` is `mode` in one struct and `app_url` in another, a different field. Expected: do not form struct-shape clusters from structs that each implement a different trait (generated or not) and share only the handles that trait's methods use. At the least, require the non-handle fields to share names (as 0.1.101 does for primitive-only shapes, #19).
 - **Waived meanwhile:** the lines `--suggest-waivers` prints, above `services/domain.rs:22`, `services/assist.rs:19` and `services/board.rs:28`, their reason naming this report.
+- **Resolution (0.1.102):** a `struct-shape` cluster whose members each implement trait methods no other member implements (one generated service trait each) is dropped. All three Merquette rows are gone. Members implementing the *same* trait still cluster. Test: `tests/fixtures/concepts2` (`svc_*`).
 
-### 2026-12-06 #33 — concepts (newtype): two ids of unrelated things over `u64`, in different crates, gated as one concept — fleetpicket   [open]
+### 2026-12-06 #33 — concepts (newtype): two ids of unrelated things over `u64`, in different crates, gated as one concept — fleetpicket   [fixed in 0.1.102]
 
 - **Version:** unruster 0.1.100
 - **Command:** `unruster audit --gating-only`, from the fleetpicket repository root
@@ -654,8 +666,9 @@ adds the case to its tests (a not-a-finding case for a false positive, a seeded 
 - **Why it is wrong:** the two share the word `Id` and the inner `u64` and nothing else: one names a member of a group, the other a disk request of one process. Neither is ever converted to the other, no function takes both in the same role, and they live in different crates (the Raft core, and the test harness). Keeping two such counters from being passed for each other is the reason each is a newtype; "pick one declaration and convert the others to it" would remove exactly that. The recipe's own signal says a pair is a lead and three or more across modules is the gate (`n ≥ 3 across modules, all pub`), yet this pair scores 0.75 and gates. Expected: a newtype cluster whose only shared word is `Id` (or `Key`, `Index`, `No`: the words every identifier carries) needs more than two members, or some evidence the members stand for the same thing (a conversion between them, a function generic over both, the same module), before it reaches the gate. The same tree holds `Term(u64)`, `LogIndex(u64)` and `Epoch(u64)`, which are not reported, rightly.
 - **A second point, about the waiver:** the key `--suggest-waivers` prints, `concepts/newtype:id:u64`, names the cluster and not its members. Once it is waived, a third `SomethingId(u64)` that really does duplicate `NodeId` joins a waived cluster and is not reported. Expected: a key that names the members waived, so that a new member reopens the row.
 - **Waived meanwhile:** `// unruster: ok(concepts/newtype:id:u64) 2026-12-06 — unruster FIELD_REPORTS 2026-12-06 #33`, above `crates/raft/src/types.rs:8`.
+- **Resolution (0.1.102):** a `newtype` pair sharing only a generic identifier word (`Id`, `Key`, `Index`, `No`, …) across modules is ranked down by 0.20: 0.75 → 0.55, listed, below the gate. On the current fleetpicket tree the cluster has grown to three members (`core::world::RequestId`, `raft::node::WriteId`, `raft::types::NodeId`) and gates at 0.90. That follows the rule this report proposed (more than two members is evidence); if those three are unrelated too, the generic-word rule needs to go further. The waiver key that names members is not addressed. Test: `tests/fixtures/concepts2` (`NodeId`/`RequestId`).
 
-### 2026-12-06 #34 — error-swallows (miss): `let Ok(x) = … else { continue };` discards the error like `if let Ok`, unreported — typescripter   [open]
+### 2026-12-06 #34 — error-swallows (miss): `let Ok(x) = … else { continue };` discards the error like `if let Ok`, unreported — typescripter   [fixed in 0.1.102]
 
 - **Version:** unruster 0.1.100
 - **Command:** `unruster error-swallows`, from `~/projects/typescripter`
@@ -671,3 +684,31 @@ adds the case to its tests (a not-a-finding case for a false positive, a seeded 
   ```
 - **Why it is wrong:** a let-else on `Ok(..)` whose `else` only `continue`s (or `return`s/`break`s without using the error) drops the `Err` exactly as `if let Ok(..) { … }` does: an unreadable or non-UTF-8 file vanishes with no trace. The if-let form is scored 0.55 and gates; the let-else form is invisible, so rewriting the first into the second silences the check. Expected: let-else on `Ok`/`Some(…)` of a `Result` with a diverging `else` that ignores the error is scored like `if-let-ok`.
 - **Waived meanwhile:** nothing (a miss carries nothing). typescripter's own swallow at line 264 was fixed instead; line 272 stays as is until the check exists.
+- **Resolution (0.1.102):** `let Ok(x) = … else { … }` is a new kind, `let-else-ok`, scored like `if-let-ok`. An `else` that does anything before it leaves (logs, notes, records a refusal) is benign (`handled-else`); a bare `else { continue }` is not. typescripter's `src/discover.rs:272` is now reported. This is a miss fixed, so gates gain rows on upgrade: FleetCptn 7, Merquette 4, YappityYap 4, Augrym 2, CodeBis 2, typescripter 2, TorqStead 1. unruster's own tree had 13, of which three handle their `else` and ten carry waivers. Test: `tests/fixtures/swallows` (`gather`).
+
+### 2026-12-06 #35 — validation-drift: fee-schedule lookups paired with the ledger writes that share the word `fee` — KnowBr   [fixed in 0.1.102]
+
+- **Version:** unruster 0.1.101
+- **Command:** `unruster audit --gating-only`, from the KnowBr repository root
+- **Row:** `validation-drift	0.72	Rust-Server::domain::payment::PaymentDomain::*fee*	Rust-Server/src/domain/payment/mod.rs:121	Rust-Server::domain::payment::PaymentDomain::effective_cash_transfer_fee_bps	Rust-Server::domain::payment::PaymentDomain::record_stripe_fee  Rust-Server::domain::payment::PaymentDomain::record_platform_fee  Rust-Server::domain::payment::PaymentDomain::refund_platform_fee`, and the same for `calculate_withdrawal_fee` at `mod.rs:140` (both gating)
+- **Code:** `Rust-Server/src/domain/payment/mod.rs`
+  ```rust
+  impl PaymentDomain {
+      /// The wallet's override, else the central default.
+      pub fn effective_cash_transfer_fee_bps(&self, wallet: &UserWalletInfo) -> i32 {
+          wallet.cash_transfer_fee_basis_points
+              .unwrap_or(self.platform_fees.user_cash_transfer_fee_basis_points)
+      }
+      pub fn calculate_withdrawal_fee(&self, amount_units: i64, speed: PayoutSpeed) -> i64 {
+          match speed {
+              PayoutSpeed::Instant => calculate_fee(amount_units, self.platform_fees.ach_instant_fee_basis_points),
+              _ => self.platform_fees.ach_standard_fee_fixed_units as i64,
+          }
+      }
+      // record_stripe_fee / record_platform_fee / refund_platform_fee: async ledger writes
+      // that guard their amount (`if amount <= 0 { return Err(..) }`) before writing.
+  }
+  ```
+- **Why it is wrong:** the cohort is two jobs that share the word `fee`: three ledger writes, which decide what amount they accept, and pure reads of the fee schedule, which take no amount to accept (the getter) or compute from an amount every caller has already checked (`get_withdrawal_fee_estimate` and `initiate_withdrawal` refuse a non-positive or below-minimum amount first; `calculate_fee` clamps at 0). The explain text says an even split is two jobs and does not gate; this was a 3/3 split until a third unchecked lookup, `effective_conversion_fee_bps`, was deleted as dead code, and the same two functions then started gating at 3/2. Deleting dead code should not turn correct siblings into findings. Expected: a sync, `&self`-only read of a config struct (no `Result`, no I/O) is not compared with async `Result`-returning writes, or the cohort word needs more than a shared noun when the members' shapes differ this much (see also #20 and #26).
+- **Waived meanwhile:** `// unruster: ok(validation-drift/effective_cash_transfer_fee_bps) 2026-12-06 — unruster FIELD_REPORTS 2026-12-06 #35` above `Rust-Server/src/domain/payment/mod.rs:121`, and `// unruster: ok(validation-drift/calculate_withdrawal_fee) 2026-12-06 — unruster FIELD_REPORTS 2026-12-06 #35` above `mod.rs:140`.
+- **Resolution (0.1.102):** validation-drift cohorts no longer pair a fn with no failure channel (sync, returning neither `Result` nor `Option`) with fns that refuse through one. `effective_cash_transfer_fee_bps` and `calculate_withdrawal_fee` are gone. Whether a word is a naming convention (six or more members, demoted) is now measured over every fn in the scope carrying it, before the read/write, visibility and fallibility splits, so deleting dead code or splitting a cohort cannot lift its rows over the gate. Test: `tests/fixtures/validation` (`Payments`).

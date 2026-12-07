@@ -77,7 +77,7 @@ impl Group<'_> {
     /// helper having drifted four ways. The two booleans are what turn a
     /// merely-identical pair into an obviously-extractable one, and they are
     /// what put `parse_uuid`-shaped findings on top.
-    fn score(&self) -> f64 {
+    fn score_unrounded(&self) -> f64 {
         let copies = self.members.len() as f64;
         // Saturating at 40 tokens and at 5 copies: past those the finding is
         // already "yes, extract this", and letting either run away would sort
@@ -92,6 +92,14 @@ impl Group<'_> {
         // modules all sit directly in `src/`, "same directory" is free.
         let local = if self.same_dir { 0.05 } else { 0.0 };
         (0.25 + 0.20 * bulk + 0.175 * spread + named + local).min(1.0)
+    }
+
+    /// The score, rounded to the two decimals every row prints. A tiered gate
+    /// compares this value and the row budget reads the printed one; rounded
+    /// once here they cannot disagree, as 0.745 shown as "0.75" did
+    /// (FIELD_REPORTS 2026-12-06 #25).
+    fn score(&self) -> f64 {
+        crate::emit::round2(self.score_unrounded())
     }
 
     /// The shortest description of what is duplicated.

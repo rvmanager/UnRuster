@@ -572,6 +572,9 @@ fn crate_name_of(p: &Path) -> Option<String> {
         if !manifest.is_file() {
             continue;
         }
+        // unruster: ok(error-swallows/let-else-ok) 2026-12-06 — walks up for the manifest
+        // that names the crate; an unreadable one ends the walk with no name, which every
+        // caller already treats as unknown.
         let Ok(src) = std::fs::read_to_string(&manifest) else {
             break;
         };

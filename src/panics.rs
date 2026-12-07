@@ -64,7 +64,7 @@ impl Hit {
     /// * **How much thought the site records** (the kind) — `.expect("…")`
     ///   names the invariant it is asserting, which is both a smaller defect
     ///   and a review someone already did. A bare `.unwrap()` records nothing.
-    fn score(&self) -> f64 {
+    fn score_unrounded(&self) -> f64 {
         let kind = match self.kind {
             // A body that is *only* `todo!()` is unwritten work, not a shipped
             // crash: there is no path through it because there is no code in
@@ -98,6 +98,14 @@ impl Hit {
             effect_weight(self.effect)
         };
         (effect + kind).min(1.0)
+    }
+
+    /// The score, rounded to the two decimals every row prints. A tiered gate
+    /// compares this value and the row budget reads the printed one; rounded
+    /// once here they cannot disagree, as 0.745 shown as "0.75" did
+    /// (FIELD_REPORTS 2026-12-06 #25).
+    fn score(&self) -> f64 {
+        crate::emit::round2(self.score_unrounded())
     }
 
     /// The `effect` cell. A demoted decode says so, so a reader who disagrees

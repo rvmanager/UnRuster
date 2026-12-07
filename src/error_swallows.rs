@@ -13,7 +13,8 @@ struct Hit {
     ///   ".ok" | ".err" | ".unwrap_or_default" | ".unwrap_or_else" |
     ///   ".unwrap_or" | ".map_err(|_|...)"
     /// Syntactic swallows:
-    ///   "match-err-wild" | "match-err-return" | "if-let-ok" | "while-let-ok" | "let-_"
+    ///   "match-err-wild" | "match-err-return" | "if-let-ok" | "while-let-ok" |
+    ///   "let-else-ok" | "let-_"
     kind: &'static str,
     file: String,
     line: usize,
@@ -47,7 +48,7 @@ impl Hit {
     /// failure still travels. That family was 13 of the 89 rows on the codebase
     /// this ranking was built against, all correct, all previously
     /// indistinguishable from the money bug.
-    fn score(&self) -> f64 {
+    fn score_unrounded(&self) -> f64 {
         // Ordered by the axis, highest first, because they used not to be:
         // `.unwrap_or_default` sat *below* `.ok`, which reads the scale
         // backwards. `.ok()` hands the caller an `Option` — the failure is
@@ -68,7 +69,7 @@ impl Hit {
             ".unwrap_or_default" | ".unwrap_or_else" | ".unwrap_or" => 0.25,
             // The failure becomes a `None` the caller may or may not check —
             // still in the type, so it can still be acted on.
-            ".ok" | ".err" | "if-let-ok" | "while-let-ok" => 0.20,
+            ".ok" | ".err" | "if-let-ok" | "while-let-ok" | "let-else-ok" => 0.20,
             // Cause replaced, failure still propagates — the sanitization shape.
             ".map_err(|_|)" | "match-err-return" => 0.05,
             _ => 0.15,
@@ -108,6 +109,15 @@ impl Hit {
         };
         (effect + kind + substitution).min(1.0)
     }
+
+    /// The score, rounded to the two decimals every row prints. A tiered gate
+    /// compares this value and the row budget reads the printed one; rounded
+    /// once here they cannot disagree, as 0.745 shown as "0.75" did
+    /// (FIELD_REPORTS 2026-12-06 #25).
+    fn score(&self) -> f64 {
+        crate::emit::round2(self.score_unrounded())
+    }
+
 }
 
 /// Weight of the value-substitution term. Tuned to the boundary it exists to
@@ -224,6 +234,16 @@ const IO_VERBS: &[&str] = &[
     // wait. A socket read spells itself `read`/`read_to_end`, which stay.
 ];
 
+/// Zero-argument methods that only guard in-process data.
+const LOCK_METHODS: &[&str] = &["lock", "read", "write", "try_lock", "try_read", "try_write"];
+
+/// IO verbs that, called with no arguments, are as often an accessor
+/// (`uri.query()`, `map.get()`) as a request. I/O only when awaited or on a
+/// receiver in [`IO_ROOTS`].
+const ACCESSOR_IO_VERBS: &[&str] = &[
+    "get", "query", "load", "head", "call", "request", "fetch", "acquire", "begin", "open",
+];
+
 /// Verbs that only reshape data the process already holds.
 const DECODE_VERBS: &[&str] = &[
     "parse", "parse_str", "from_str", "from_slice", "from_bytes", "from_utf8", "decode",
@@ -289,6 +309,10 @@ fn classify_effect_in(expr: &syn::Expr, reactive: &HashSet<String>) -> Effect {
         weak: bool,
         io_root: bool,
         io: bool,
+        /// A zero-argument read-shaped accessor (`query()`, `get()`): I/O
+        /// only when awaited or on a receiver that leaves the process.
+        io_weak: bool,
+        awaited: bool,
         decode: bool,
     }
     impl V<'_> {
@@ -338,7 +362,16 @@ fn classify_effect_in(expr: &syn::Expr, reactive: &HashSet<String>) -> Effect {
             let reactive_read = REACTIVE_READS.contains(&method.as_str())
                 && matches!(peel_grouping(&c.receiver), syn::Expr::Path(p)
                     if p.path.get_ident().is_some_and(|i| self.reactive.contains(&i.to_string())));
-            if !is_builder_flag(c) && !reactive_read {
+            // A zero-argument `lock()`/`read()`/`write()` is a mutex or an
+            // RwLock, never I/O, whatever the poisoned guard's fallback does
+            // (FIELD_REPORTS 2026-12-06 #29). `http::Uri::query()` and the
+            // like are accessors: zero arguments, nothing awaited (#30).
+            let zero_arg = c.args.is_empty();
+            let lock = zero_arg && LOCK_METHODS.contains(&method.as_str());
+            let accessor = zero_arg && ACCESSOR_IO_VERBS.contains(&method.as_str());
+            if accessor {
+                self.io_weak = true;
+            } else if !is_builder_flag(c) && !reactive_read && !lock {
                 self.note(&method);
             }
             // `self.db.insert(…)` — the receiver names the destination.
@@ -380,6 +413,10 @@ fn classify_effect_in(expr: &syn::Expr, reactive: &HashSet<String>) -> Effect {
         // what runs when the thing failed. Walking into it would let a
         // `.unwrap_or_else(|| String::new())` read as whatever the fallback does.
         fn visit_expr_closure(&mut self, _: &'ast syn::ExprClosure) {}
+        fn visit_expr_await(&mut self, e: &'ast syn::ExprAwait) {
+            self.awaited = true;
+            visit::visit_expr_await(self, e);
+        }
     }
     let mut v = V {
         reactive,
@@ -387,12 +424,17 @@ fn classify_effect_in(expr: &syn::Expr, reactive: &HashSet<String>) -> Effect {
         weak: false,
         io_root: false,
         io: false,
+        io_weak: false,
+        awaited: false,
         decode: false,
     };
     v.visit_expr(expr);
     // A weak verb with no external context is left `Unknown` rather than
     // promoted: at 0.20 it lands below the gate, so it is still reported and
     // still ranked above a plain decode, but it does not hold the loop open.
+    if v.io_weak && (v.awaited || v.io_root) {
+        v.io = true;
+    }
     if v.strong || (v.weak && v.io_root) {
         Effect::Mutation
     } else if v.io {
@@ -549,6 +591,10 @@ impl OptionOracle<'_> {
                 .get_ident()
                 .is_some_and(|i| self.option_params.contains(&i.to_string())),
             // A field whose every declaration in the tree is `Option<…>`.
+            // A field of the value `?` left: the error already went to the
+            // caller, so defaulting it defaults absence (FIELD_REPORTS
+            // 2026-12-06 #31).
+            syn::Expr::Field(f) if matches!(peel_grouping(&f.base), syn::Expr::Try(_)) => true,
             syn::Expr::Field(f) => match &f.member {
                 syn::Member::Named(n) => {
                     let name = n.to_string();
@@ -1072,7 +1118,11 @@ impl<'ast, 'a> Visit<'ast> for SwallowVisitor<'a> {
             } else if k == ".unwrap_or_else" && fallback_is_logged(e) {
                 Some("logged-fallback")
             } else if k == ".unwrap_or_else"
-                && matches!(e.args.first(), Some(syn::Expr::Closure(c)) if closure_uses_its_error(c))
+                && (matches!(e.args.first(), Some(syn::Expr::Closure(c)) if closure_uses_its_error(c))
+                    // `.unwrap_or_else(PoisonError::into_inner)` — the same
+                    // recovery, passed by name (FIELD_REPORTS 2026-12-06 #29).
+                    || matches!(e.args.first(), Some(syn::Expr::Path(p))
+                        if p.path.segments.last().is_some_and(|s| s.ident == "into_inner")))
             {
                 // The fallback was computed *from* the error, so the error was
                 // consulted rather than dropped — the "inspects" tier of the
@@ -1172,6 +1222,29 @@ impl<'ast, 'a> Visit<'ast> for SwallowVisitor<'a> {
     }
 
     fn visit_local(&mut self, l: &'ast syn::Local) {
+        // `let Ok(x) = expr else { continue };` drops the `Err` exactly as
+        // `if let Ok(x) = expr { … }` does — and a rewrite from one to the
+        // other used to silence the check (FIELD_REPORTS 2026-12-06 #34). The
+        // `else` can never see the error, so the only handling it can do is
+        // to log; a logged `else` is the logged-fallback family.
+        if let Some(init) = &l.init {
+            if let Some((_, els)) = &init.diverge {
+                if pat_is_ok(&l.pat) {
+                    // An `else` that does anything before it leaves — logs,
+                    // notes, records a refusal — has made the failure
+                    // observable; a bare `else { continue }` has not.
+                    let handled = matches!(&**els, syn::Expr::Block(b) if b.block.stmts.len() > 1);
+                    let benign = if crate::ast::mentions_logging(els) {
+                        Some("logged-fallback")
+                    } else if handled {
+                        Some("handled-else")
+                    } else {
+                        None
+                    };
+                    self.record_tagged("let-else-ok", line_of(&l.let_token), benign, &init.expr, false);
+                }
+            }
+        }
         // `let _ = expr;` with init — explicit discard.
         let is_wild = match &l.pat {
             syn::Pat::Wild(_) => true,
@@ -1224,7 +1297,7 @@ fn benign_kept(benign: Option<&str>, opts: SwallowOpts) -> bool {
         Some("infallible-write") => opts.include_infallible,
         Some("logged-fallback") | Some("combinator-ok") | Some("propagated")
         | Some("option-default") | Some("fallthrough-is-handler") | Some("error-used")
-        | Some("diverges") => {
+        | Some("diverges") | Some("handled-else") => {
             opts.include_logged
         }
         _ => true,

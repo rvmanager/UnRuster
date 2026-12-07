@@ -158,7 +158,7 @@ fn intersection(a: &[String], b: &[String]) -> usize {
 /// `as_base_shape` / `as_composite_shape`) then filled the top of the ranking:
 /// 70 rows scored >= 0.9 on one real tree, and none of them was a defect.
 /// Overlap is now a real set intersection, and a pair with none is not a pair.
-fn score(rich: &Site, lean: &Site, delta: usize, kinship: Kinship, sealed: bool) -> f64 {
+fn score_unrounded(rich: &Site, lean: &Site, delta: usize, kinship: Kinship, sealed: bool) -> f64 {
     let shared = intersection(&lean.variants, &rich.variants) as f64;
     let rich_n = rich.variants.len() as f64;
     let overlap = if rich_n > 0.0 { shared / rich_n } else { 0.0 };
@@ -167,6 +167,14 @@ fn score(rich: &Site, lean: &Site, delta: usize, kinship: Kinship, sealed: bool)
     let gap_penalty = 1.0 / delta as f64;
     let sealed_boost = if sealed { 1.5 } else { 1.0 };
     overlap * gap_penalty * kinship.weight() * sealed_boost
+}
+
+/// The score, rounded to the two decimals every row prints. A tiered gate
+/// compares this value and the row budget reads the printed one; rounded
+/// once here they cannot disagree, as 0.745 shown as "0.75" did
+/// (FIELD_REPORTS 2026-12-06 #25).
+fn score(rich: &Site, lean: &Site, delta: usize, kinship: Kinship, sealed: bool) -> f64 {
+    crate::emit::round2(score_unrounded(rich, lean, delta, kinship, sealed))
 }
 
 /// Pair up one enum's dispatch sites and return the asymmetric ones.

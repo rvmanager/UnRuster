@@ -75,6 +75,9 @@ struct UuidSite {
     into: Vec<String>,
     /// The enclosing fn label.
     in_fn: String,
+    /// The binding the value was given (`let token_id = …`), whose later uses
+    /// [`UuidVisitor::walk_fn`] follows one step further.
+    bound: Option<String>,
 }
 
 impl UuidSite {
@@ -107,19 +110,19 @@ impl UuidVisitor<'_> {
         self.dests.pop();
     }
 
-    /// The names that describe a value minted here: innermost outward,
-    /// through the first binding.
-    fn flows_into(&self) -> Vec<String> {
+    /// The names that describe a value minted here, innermost outward through
+    /// the first binding, and that binding's own name.
+    fn flows_and_binding(&self) -> (Vec<String>, Option<String>) {
         let mut out = Vec::new();
         for d in self.dests.iter().rev() {
             if !d.name.is_empty() {
                 out.push(d.name.clone());
             }
             if d.binding {
-                break;
+                return (out, (!d.name.is_empty()).then(|| d.name.clone()));
             }
         }
-        out
+        (out, None)
     }
 
     /// Note a generation unless its destination names a secret. `key` is a
@@ -127,8 +130,9 @@ impl UuidVisitor<'_> {
     /// inside an unparsed macro body).
     fn note_site(&mut self, call: String, version: &'static str, line: usize, key: Option<String>) {
         let mut into: Vec<String> = key.into_iter().collect();
-        into.extend(self.flows_into());
-        if into.iter().any(|n| names_a_secret(n)) {
+        let (flows, bound) = self.flows_and_binding();
+        into.extend(flows);
+        if into.iter().any(|n| names_a_secret(n) || never_stored(n)) {
             return;
         }
         self.sites.push(UuidSite {
@@ -138,6 +142,7 @@ impl UuidVisitor<'_> {
             version,
             into,
             in_fn: self.scope.enclosing(),
+            bound,
         });
     }
 
@@ -151,7 +156,31 @@ impl UuidVisitor<'_> {
                 name = format!("{} -> {}", name, r);
             }
         }
+        let before = self.sites.len();
         self.inside(name, true, |v| v.visit_block(block));
+        // One step further than the first name: `let token_id = Uuid::new_v4()`
+        // is half of `let token = format!("{}.{}", token_id.simple(), …)`, and
+        // `let id = format!("pi_{}", Uuid::new_v4())` builds `client_secret:
+        // format!("{id}_secret")` (FIELD_REPORTS 2026-12-06 #27). A value that
+        // flows into a secret stays v4 whatever it was first called.
+        let flows = later_flows(block);
+        let fn_sites = self.sites.split_off(before);
+        for site in fn_sites {
+            let feeds_secret = site.bound.as_ref().is_some_and(|b| {
+                let mut reached: Vec<&str> = vec![b.as_str()];
+                for _ in 0..2 {
+                    for (target, mentions) in &flows {
+                        if !reached.contains(&target.as_str()) && reached.iter().any(|r| mentions.contains(*r)) {
+                            reached.push(target.as_str());
+                        }
+                    }
+                }
+                reached.iter().skip(1).any(|n| names_a_secret(n))
+            });
+            if !feeds_secret {
+                self.sites.push(site);
+            }
+        }
         self.scope.leave_fn();
     }
 
@@ -284,6 +313,16 @@ impl<'ast> Visit<'ast> for UuidVisitor<'_> {
         });
     }
 
+    /// `Uuid::new_v4().simple().to_string()[..12]` keeps a prefix, and the
+    /// first 12 hex digits of a v7 are its millisecond timestamp: a short
+    /// prefix needs the randomness up front (FIELD_REPORTS 2026-12-06 #27).
+    fn visit_expr_index(&mut self, ix: &'ast syn::ExprIndex) {
+        if short_prefix(&ix.index) && from_generator(&ix.expr) {
+            return;
+        }
+        visit::visit_expr_index(self, ix);
+    }
+
     fn visit_expr_method_call(&mut self, m: &'ast syn::ExprMethodCall) {
         // `Uuid::new_v4().into_bytes()` is a random-number source, not an id:
         // its bits become a code, a seed, a coordinate. A v7 would put its
@@ -357,6 +396,102 @@ const RAW_BITS: &[&str] = &[
     "as_fields",
     "to_fields_le",
 ];
+
+/// Names a value is never stored under: the JWT ID claim is written into a
+/// signed token and nowhere else (RFC 7519 §4.1.7), the "never stored" case.
+fn never_stored(name: &str) -> bool {
+    name.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).any(|i| i == "jti")
+}
+
+/// `[..n]` / `[0..n]` with `n` under 13 hex digits — inside a v7's timestamp.
+fn short_prefix(index: &syn::Expr) -> bool {
+    let syn::Expr::Range(r) = peel_expr(index) else {
+        return false;
+    };
+    let start_ok = match r.start.as_deref() {
+        None => true,
+        Some(syn::Expr::Lit(syn::ExprLit { lit: syn::Lit::Int(i), .. })) => i.base10_digits() == "0",
+        _ => false,
+    };
+    let end_small = matches!(r.end.as_deref(), Some(syn::Expr::Lit(syn::ExprLit { lit: syn::Lit::Int(i), .. }))
+        if i.base10_parse::<u32>().is_ok_and(|n| n < 13));
+    start_ok && end_small
+}
+
+/// Does this expression render a freshly generated UUID — a generator call
+/// under `.simple()`, `.to_string()` and the like?
+fn from_generator(e: &syn::Expr) -> bool {
+    match peel_expr(e) {
+        syn::Expr::MethodCall(m) => from_generator(&m.receiver),
+        syn::Expr::Call(c) => matches!(&*c.func, syn::Expr::Path(p) if generator_of(&path_segments(&p.path)).is_some()),
+        _ => false,
+    }
+}
+
+/// Every `let x = …`, struct field `f: …` and assignment in a fn body, with
+/// the names its value mentions — `format!("{id}_secret")` mentions `id`.
+fn later_flows(block: &syn::Block) -> Vec<(String, std::collections::BTreeSet<String>)> {
+    struct V(Vec<(String, std::collections::BTreeSet<String>)>);
+    fn mentions(e: &syn::Expr) -> std::collections::BTreeSet<String> {
+        struct M(std::collections::BTreeSet<String>);
+        impl<'ast> Visit<'ast> for M {
+            fn visit_ident(&mut self, i: &'ast proc_macro2::Ident) {
+                self.0.insert(i.to_string());
+            }
+            fn visit_macro(&mut self, m: &'ast syn::Macro) {
+                tokens(&m.tokens, &mut self.0);
+            }
+        }
+        fn tokens(ts: &proc_macro2::TokenStream, out: &mut std::collections::BTreeSet<String>) {
+            for tt in ts.clone() {
+                match tt {
+                    proc_macro2::TokenTree::Ident(i) => {
+                        out.insert(i.to_string());
+                    }
+                    proc_macro2::TokenTree::Literal(l) => {
+                        // Inline captures: `{id}`, `{id:?}`.
+                        let s = l.to_string();
+                        for part in s.split('{').skip(1) {
+                            let name: String = part.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
+                            if !name.is_empty() {
+                                out.insert(name);
+                            }
+                        }
+                    }
+                    proc_macro2::TokenTree::Group(g) => tokens(&g.stream(), out),
+                    proc_macro2::TokenTree::Punct(_) => {}
+                }
+            }
+        }
+        let mut m = M(Default::default());
+        m.visit_expr(e);
+        m.0
+    }
+    impl<'ast> Visit<'ast> for V {
+        fn visit_local(&mut self, l: &'ast syn::Local) {
+            if let (Some(name), Some(init)) = (pat_first_ident(&l.pat), &l.init) {
+                self.0.push((name, mentions(&init.expr)));
+            }
+            visit::visit_local(self, l);
+        }
+        fn visit_field_value(&mut self, fv: &'ast syn::FieldValue) {
+            self.0.push((member_name(&fv.member), mentions(&fv.expr)));
+            visit::visit_field_value(self, fv);
+        }
+        fn visit_expr_assign(&mut self, a: &'ast syn::ExprAssign) {
+            let name = match &*a.left {
+                syn::Expr::Field(f) => member_name(&f.member),
+                syn::Expr::Path(p) => path_last(&p.path),
+                _ => String::new(),
+            };
+            self.0.push((name, mentions(&a.right)));
+            visit::visit_expr_assign(self, a);
+        }
+    }
+    let mut v = V(Vec::new());
+    v.visit_block(block);
+    v.0
+}
 
 fn path_segments(p: &syn::Path) -> Vec<String> {
     p.segments.iter().map(|s| s.ident.to_string()).collect()

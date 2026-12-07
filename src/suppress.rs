@@ -1115,6 +1115,9 @@ fn item_at(spans: &[ItemSpan], next_code: usize) -> Option<ItemSpan> {
 pub fn scan(files: &[ParsedFile]) -> Suppressions {
     let mut out = Suppressions::default();
     for f in files {
+        // unruster: ok(error-swallows/let-else-ok) 2026-12-06 — the file was parsed from
+        // disk moments ago; if it no longer reads, its waivers go with it, as its rows
+        // already have.
         let Ok(src) = std::fs::read_to_string(&f.path) else {
             continue;
         };
@@ -1281,6 +1284,7 @@ mod tests {
         ("error-swallows", Some("match-err-wild")),
         ("error-swallows", Some("match-err-return")),
         ("error-swallows", Some("if-let-ok")),
+        ("error-swallows", Some("let-else-ok")),
         ("error-swallows", Some("while-let-ok")),
         ("error-swallows", Some("let-_")),
         ("error-swallows", None),

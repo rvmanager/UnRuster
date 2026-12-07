@@ -14008,16 +14008,23 @@ fn reported_option_defaults_and_propagations_do_not_gate_and_real_swallows_still
         .filter(|r| r.split('\t').nth(1).and_then(|s| s.parse::<f64>().ok()).is_some_and(|s| s >= 0.55))
         .map(String::as_str)
         .collect();
-    // Only the three controls: `let _ = remove_file`, `Err(_) => {}` after a
-    // write, and a substituting fallback on a read.
-    assert_eq!(gating.len(), 3, "{out}");
-    assert!(gating.iter().all(|r| r.contains("\tcontrols\t")), "{out}");
+    // Only the controls: `let _ = remove_file`, `Err(_) => {}` after a write,
+    // a substituting fallback on a read, and #34's let-else on `Ok`.
+    assert_eq!(gating.len(), 4, "{out}");
+    assert!(
+        gating.iter().all(|r| r.contains("\tcontrols\t") || r.starts_with("let-else-ok\t0.55\tio\tgather\t")),
+        "{out}"
+    );
     // #2 is still listed, as the propagating kind, below the gate.
     assert!(rows.iter().any(|r| r.starts_with("match-err-return\t0.40\t") && r.contains("load_from")), "{out}");
     // #5, #6, #12, #13 are benign: Option defaults and a propagated `?`;
     // #16's three fallbacks exit.
     let all = ur_all(&["--root", SWALLOWS_FIXTURE, "error-swallows", "--top", "0"]);
-    assert!(all.contains("12 of these are benign"), "{all}");
+    assert!(all.contains("15 of these are benign"), "{all}");
+    // #29 lock recovery, #30 an accessor, #31 a field after `?`: benign.
+    for f in ["\tFound::add\t", "\troute\t", "\tsaid\t"] {
+        assert!(rows.iter().filter(|r| r.contains(f)).all(|r| r.contains("\t0.25\t")), "{f}:\n{out}");
+    }
     // #17: `.get()` on a `use_params` memo is not I/O.
     assert!(
         rows.iter().filter(|r| r.contains("\tinvite_token\t")).all(|r| r.contains("\tunknown\t")),
@@ -14114,7 +14121,7 @@ fn a_type_name_two_crates_declare_is_two_types() {
     assert!(!rows.iter().any(|r| r.starts_with("newtype\t")), "{out}");
     // #3: `grant::KeyId` is not `seal::KeyId`, so `PublicKey::id` leaves the
     // cluster; the two `seal` keys still share one, below the gate.
-    let sig: Vec<&String> = rows.iter().filter(|r| r.starts_with("signature\t")).collect();
+    let sig: Vec<&String> = rows.iter().filter(|r| r.starts_with("signature\t") && r.contains("KeyId")).collect();
     assert_eq!(sig.len(), 1, "{out}");
     assert!(sig[0].contains("\t2\t") && !sig[0].contains("grant/"), "{out}");
     let score: f64 = sig[0].split('\t').nth(1).unwrap().parse().unwrap();
@@ -14152,9 +14159,12 @@ fn getters_encoders_app_entries_and_integer_records_are_not_concepts() {
     .to_string();
     let rows = rows_of(out.as_bytes());
     // #14 `channel` getters and `to_bytes` encoders, #18 `shell`/`App`, #19
-    // `{i32, i32, i32, i64}`: none cluster. Only #3's in-crate pair is left.
-    assert_eq!(rows.len(), 1, "{out}");
-    assert!(rows[0].contains("\tid\t") && rows[0].contains("seal/"), "{out}");
+    // `{i32, i32, i32, i64}`: none cluster. Left: #3's in-crate pair, and #24's
+    // pair — two members, `internal_id_by_public_id` counted once.
+    assert_eq!(rows.len(), 2, "{out}");
+    assert!(rows.iter().any(|r| r.contains("\tid\t") && r.contains("seal/")), "{out}");
+    let pair = rows.iter().find(|r| r.contains("u128")).unwrap_or_else(|| panic!("{out}"));
+    assert!(pair.contains("\t2\t") && pair.matches("internal_id_by_public_id").count() == 1, "{out}");
 }
 
 #[test]
@@ -14190,4 +14200,41 @@ fn a_crate_whose_roots_are_out_of_scope_is_not_judged() {
     // called unreachable from it.
     let out = ur_all(&["--root", "tests/fixtures/orphans", "--scope", "tests", "dead-code"]);
     assert!(!out.lines().any(|l| l.starts_with("file\t")), "{out}");
+}
+
+// ── messages and consistency: field reports 2026-12-06 #21, #24, #25 ───────
+
+#[test]
+fn validation_drift_names_both_audit_thresholds() {
+    let out = ur_all(&["--root", VALIDATION_FIXTURE, "validation-drift", "--min-score", "0.70"]);
+    assert!(out.contains("(audit lists from 0.55 and gates at 0.70)"), "{out}");
+    assert!(!out.contains("(audit gates at 0.55)"), "{out}");
+}
+
+// ── concepts: field reports 2026-12-06 #23, #28, #32, #33 ──────────────────
+
+#[test]
+fn chains_pipelines_per_trait_services_and_generic_id_pairs_do_not_gate() {
+    let out = ur_all(&["--root", "tests/fixtures/concepts2", "concepts", "--top", "0"]);
+    let rows: Vec<&str> = out.lines().filter(|l| !l.starts_with('(') && !l.trim().is_empty()).collect();
+    // #23 the three documented layers (doc and signature), #28 the three
+    // dev-accounts steps, #32 the per-trait service structs: no cluster.
+    assert!(!rows.iter().any(|r| r.starts_with("doc\t")), "{out}");
+    assert!(!rows.iter().any(|r| r.starts_with("struct-shape\t")), "{out}");
+    assert!(!rows.iter().any(|r| r.starts_with("signature\t")), "{out}");
+    // #33: `NodeId`/`RequestId` share only `Id` — listed, below the gate.
+    let ids = rows.iter().find(|r| r.starts_with("newtype\t")).unwrap_or_else(|| panic!("{out}"));
+    let score: f64 = ids.split('\t').nth(1).unwrap().parse().unwrap();
+    assert!(score < 0.70, "{out}");
+}
+
+// ── uuid-not-v7: field report 2026-12-06 #27 ───────────────────────────────
+
+#[test]
+fn v4s_that_feed_a_secret_a_jti_or_a_short_prefix_are_left_alone() {
+    let out = String::from_utf8_lossy(&ur_stdout_allow_findings(&["--root", "tests/fixtures/uuid2", "uuid-not-v7"]))
+        .to_string();
+    let rows = rows_of(out.as_bytes());
+    assert_eq!(rows.len(), 1, "{out}");
+    assert!(rows[0].contains("\tcreate_order\t"), "{out}");
 }

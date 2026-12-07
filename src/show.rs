@@ -717,6 +717,8 @@ const SKETCH_LINES: usize = 30;
 /// with `--max-lines 0` and grepped it for `^    // \|^    if \|^    for ` to
 /// get exactly this.
 fn sketch_tail(ctx: &AnalysisCtx, file: &str, cut_from: usize, end: usize) {
+    // unruster: ok(error-swallows/let-else-ok) 2026-12-06 — a sketch under a range `show`
+    // has already printed; an unreadable file adds no sketch and changes nothing printed.
     let Ok(src) = std::fs::read_to_string(file) else { return };
     let lines: Vec<&str> = src.lines().collect();
     if cut_from == 0 || cut_from > end || end > lines.len() {

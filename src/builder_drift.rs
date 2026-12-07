@@ -161,7 +161,7 @@ struct Drift<'c> {
 ///   different modules are suspicious because nobody sees them together; two
 ///   builder chains in *one function* are suspicious because somebody wrote
 ///   them together and missed one.
-fn score(shared: usize, differing: usize, same_fn: bool, same_file: bool) -> f64 {
+fn score_unrounded(shared: usize, differing: usize, same_fn: bool, same_file: bool) -> f64 {
     let total = (shared + differing) as f64;
     if total == 0.0 || differing == 0 {
         return 0.0;
@@ -176,6 +176,14 @@ fn score(shared: usize, differing: usize, same_fn: bool, same_file: bool) -> f64
         0.35
     };
     breadth * gap * locality
+}
+
+/// The score, rounded to the two decimals every row prints. A tiered gate
+/// compares this value and the row budget reads the printed one; rounded
+/// once here they cannot disagree, as 0.745 shown as "0.75" did
+/// (FIELD_REPORTS 2026-12-06 #25).
+fn score(shared: usize, differing: usize, same_fn: bool, same_file: bool) -> f64 {
+    crate::emit::round2(score_unrounded(shared, differing, same_fn, same_file))
 }
 
 pub fn run(

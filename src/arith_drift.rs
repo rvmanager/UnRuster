@@ -181,12 +181,20 @@ fn looks_like_string_concat(e: &syn::ExprBinary) -> bool {
 ///
 /// One raw among three checked is 0.75; one among one is 0.5, which is where
 /// the audit's floor sits, so an even split never reaches the battery.
-fn score(checked: usize, raw: usize) -> f64 {
+fn score_unrounded(checked: usize, raw: usize) -> f64 {
     let total = checked + raw;
     if total == 0 {
         return 0.0;
     }
     checked as f64 / total as f64
+}
+
+/// The score, rounded to the two decimals every row prints. A tiered gate
+/// compares this value and the row budget reads the printed one; rounded
+/// once here they cannot disagree, as 0.745 shown as "0.75" did
+/// (FIELD_REPORTS 2026-12-06 #25).
+fn score(checked: usize, raw: usize) -> f64 {
+    crate::emit::round2(score_unrounded(checked, raw))
 }
 
 pub fn run(ctx: &AnalysisCtx, min_score: f64) -> anyhow::Result<usize> {

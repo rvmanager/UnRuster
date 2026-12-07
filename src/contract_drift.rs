@@ -1849,6 +1849,8 @@ fn run_candidates(ctx: &AnalysisCtx, opts: &ContractOpts) -> anyhow::Result<usiz
 /// axis is where a contract drifts, so a fallible fn outranks an infallible one
 /// of the same size.
 fn return_shape(d: &Defn) -> &'static str {
+    // unruster: ok(error-swallows/let-else-ok) 2026-12-06 — a display helper: an unreadable
+    // file shows `—`, the row's own placeholder for a shape it cannot read.
     let Ok(src) = std::fs::read_to_string(&d.file) else {
         return "—";
     };

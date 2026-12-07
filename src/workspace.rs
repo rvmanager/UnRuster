@@ -129,6 +129,8 @@ impl Workspace {
     /// and what `cargo` answers to, and the path is already implied by the
     /// workspace directory the note prints alongside.
     pub fn packages_outside(&self, root: &Path) -> Vec<String> {
+        // unruster: ok(error-swallows/let-else-ok) 2026-12-06 — canonicalising the root the
+        // walk has already read; if that fails, no package is reported outside it.
         let Ok(root) = std::fs::canonicalize(root) else {
             return Vec::new();
         };
@@ -161,6 +163,9 @@ impl Workspace {
                 continue;
             }
             let path = entry.path();
+            // unruster: ok(error-swallows/let-else-ok) 2026-12-06 — a manifest the walk
+            // listed but cannot read is left out of the graph, which is built from the
+            // rest: the classification's stated best effort.
             let Ok(text) = std::fs::read_to_string(path) else {
                 continue;
             };
@@ -316,6 +321,8 @@ pub fn enclosing_workspace(start: &Path, levels: usize) -> Option<PathBuf> {
 /// opinion, the same way [`Workspace::discover`] skips an unreadable manifest
 /// rather than failing the scan over it.
 fn declares_workspace(manifest: &Path) -> bool {
+    // unruster: ok(error-swallows/let-else-ok) 2026-12-06 — an unreadable manifest declares
+    // no workspace; the caller keeps walking up, as for a missing one.
     let Ok(text) = std::fs::read_to_string(manifest) else {
         return false;
     };

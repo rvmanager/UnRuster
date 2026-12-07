@@ -127,3 +127,51 @@ pub fn invite_token() -> String {
 pub struct InviteParams {
     pub token: Option<String>,
 }
+
+// #29: a poisoned lock recovered by name.
+pub struct Found {
+    seen: std::sync::Mutex<Vec<u32>>,
+}
+
+impl Found {
+    pub fn add(&self, n: u32) {
+        self.seen.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(n);
+    }
+}
+
+// #30: `Uri::query()` is an accessor, not a database query.
+pub fn route(uri: &Uri) -> String {
+    uri.query().unwrap_or_default().to_owned()
+}
+
+pub struct Uri;
+impl Uri {
+    pub fn query(&self) -> Option<&str> {
+        None
+    }
+}
+
+// #31: the I/O error went to the caller with `?`; the field is absence.
+pub struct Answers {
+    pub draft: Option<String>,
+}
+
+pub fn said(path: &str) -> std::io::Result<String> {
+    Ok(answers(path)?.draft.map(|d| d.to_uppercase()).unwrap_or_default())
+}
+
+fn answers(path: &str) -> std::io::Result<Answers> {
+    std::fs::read_to_string(path).map(|d| Answers { draft: Some(d) })
+}
+
+// #34: let-else on `Ok` drops the error like `if let Ok` (a control, gating).
+pub fn gather(paths: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    for p in paths {
+        let Ok(text) = std::fs::read_to_string(p) else {
+            continue;
+        };
+        out.push(text);
+    }
+    out
+}

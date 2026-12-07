@@ -364,7 +364,7 @@ impl Cluster<'_> {
             && self.members.iter().all(|m| !m.is_pub())
     }
 
-    fn score(&self) -> f64 {
+    fn score_unrounded(&self) -> f64 {
         let n = self.members.len() as f64;
         // Zero at exactly two, saturating at five: past five the answer is
         // already "yes, consolidate", and letting it run would sort one large
@@ -382,7 +382,26 @@ impl Cluster<'_> {
         // rows (0.87, 0.77, 0.77, 0.89) all fall under the gate while the three
         // real ones (n ≤ 4, so unaffected) stay above it.
         let taxonomy = if self.taxonomy() { 0.25 } else { 0.0 };
-        (raw - taxonomy).clamp(0.0, 1.0)
+        // Two newtypes sharing only the word every identifier carries, in two
+        // modules: `NodeId(u64)` of a Raft group and `RequestId(u64)` of a
+        // simulated disk are two counters kept apart on purpose (FIELD_REPORTS
+        // 2026-12-06 #33). A third member, or one module, is evidence; a pair
+        // across modules is a lead, below the gate.
+        let generic_pair = self.kind == "newtype"
+            && self.members.len() < 3
+            && self.modules() > 1
+            && matches!(self.word.as_deref(), Some("id" | "key" | "index" | "idx" | "no" | "num" | "number"));
+        let generic = if generic_pair { 0.20 } else { 0.0 };
+        (raw - taxonomy - generic).clamp(0.0, 1.0)
+    }
+
+
+    /// The score, rounded to the two decimals every row prints. A tiered gate
+    /// compares this value and the row budget reads the printed one; rounded
+    /// once here they cannot disagree, as 0.745 shown as "0.75" did
+    /// (FIELD_REPORTS 2026-12-06 #25).
+    fn score(&self) -> f64 {
+        crate::emit::round2(self.score_unrounded())
     }
 
     fn first(&self) -> &ItemFact {
@@ -619,7 +638,11 @@ where
     let family = members.len();
     let mut by_word: BTreeMap<String, Vec<&ItemFact>> = BTreeMap::new();
     for m in &members {
-        for w in words_of(&m.name) {
+        // Each word once per member: `get_internal_id_by_public_id` spells `id`
+        // twice and was counted as two members of its own cluster, lifting a
+        // pair to a gating three (FIELD_REPORTS 2026-12-06 #24).
+        let words: BTreeSet<String> = words_of(&m.name).into_iter().collect();
+        for w in words {
             if stoplist && GENERIC_API_WORDS.contains(&w.as_str()) {
                 continue;
             }
@@ -1179,7 +1202,107 @@ fn collect<'a>(corpus: &'a Corpus, kind: Option<Kind>) -> Vec<Cluster<'a>> {
     if want("doc") {
         out.extend(doc_clusters(corpus));
     }
+    let leaves = body_leaves(corpus);
+    let mut by_name: BTreeMap<&str, Vec<&BTreeSet<&str>>> = BTreeMap::new();
+    for b in &corpus.bodies {
+        if let Some(l) = leaves.get(&(b.file.as_str(), b.line)) {
+            by_name.entry(b.name.as_str()).or_default().push(l);
+        }
+    }
+    out.retain(|c| match c.kind {
+        "doc" => !delegation_chain(c, &leaves, &by_name),
+        "signature" => !pipeline_steps(c, corpus) && !delegation_chain(c, &leaves, &by_name),
+        "struct-shape" => !one_trait_each(c, corpus),
+        _ => true,
+    });
     out
+}
+
+/// Every body's leaves, by the `(file, line)` of the item it belongs to.
+fn body_leaves(c: &Corpus) -> BTreeMap<(&str, usize), BTreeSet<&str>> {
+    c.bodies
+        .iter()
+        .map(|b| ((b.file.as_str(), b.line), b.leaves.iter().map(String::as_str).collect()))
+        .collect()
+}
+
+/// Do the members call one another, down a chain? A gRPC handler calling the
+/// domain method calling the repository method, each documented "Get a content
+/// header by ID.", is one job in three layers, not one concept declared three
+/// times — and a client of the RPC calling the handler's name is the fourth
+/// (FIELD_REPORTS 2026-12-06 #23). All but one member must be called by
+/// another member.
+///
+/// A call through one intermediate counts: `get_session` reaches the
+/// repository's `get_learning_session` by way of `get_authorized_session`.
+fn delegation_chain(c: &Cluster, leaves: &BTreeMap<(&str, usize), BTreeSet<&str>>, by_name: &BTreeMap<&str, Vec<&BTreeSet<&str>>>) -> bool {
+    let n = c.members.len();
+    let reach = |o: &ItemFact| -> BTreeSet<&str> {
+        let mut out: BTreeSet<&str> = BTreeSet::new();
+        if let Some(own) = leaves.get(&(o.file.as_str(), o.line)) {
+            out.extend(own.iter().copied());
+            for callee in own {
+                if *callee == o.name.as_str() {
+                    continue;
+                }
+                for l in by_name.get(callee).into_iter().flatten() {
+                    out.extend(l.iter().copied());
+                }
+            }
+        }
+        out
+    };
+    let reaches: Vec<BTreeSet<&str>> = c.members.iter().map(|o| reach(o)).collect();
+    let called = c
+        .members
+        .iter()
+        .enumerate()
+        .filter(|(i, m)| {
+            c.members.iter().enumerate().any(|(j, o)| {
+                j != *i && (o.file.as_str(), o.line) != (m.file.as_str(), m.line) && reaches[j].contains(m.name.as_str())
+            })
+        })
+        .count();
+    n >= 2 && called + 1 >= n
+}
+
+/// Are the members the steps of one pipeline — all called from one function
+/// that is not itself a member? `create_dev_accounts`, `create_dev_modules`
+/// and `create_dev_streets` run in turn from one match arm and share their
+/// signature because they share the command's context (FIELD_REPORTS
+/// 2026-12-06 #28).
+fn pipeline_steps(c: &Cluster, corpus: &Corpus) -> bool {
+    let members: BTreeSet<(&str, usize)> = c.members.iter().map(|m| (m.file.as_str(), m.line)).collect();
+    c.members.len() >= 2
+        && corpus.bodies.iter().any(|b| {
+            !members.contains(&(b.file.as_str(), b.line))
+                && c.members.iter().all(|m| b.leaves.iter().any(|l| l == &m.name))
+        })
+}
+
+/// Does each member implement trait methods no other member implements — one
+/// generated service trait each? 28 tonic service structs all holding the
+/// pool and the token verifier agree on fields because every service needs
+/// the same handles; one type cannot implement their 28 traits (FIELD_REPORTS
+/// 2026-12-06 #32). Members that implement the *same* trait share method
+/// names and stay clustered.
+fn one_trait_each(c: &Cluster, corpus: &Corpus) -> bool {
+    let methods: Vec<BTreeSet<&str>> = c
+        .members
+        .iter()
+        .map(|m| {
+            corpus
+                .items
+                .iter()
+                .filter(|i| i.in_trait_impl && i.qpath.rsplit_once("::").is_some_and(|(owner, _)| owner.ends_with(&format!("::{}", m.name)) || owner == m.name))
+                .map(|i| i.name.as_str())
+                .collect()
+        })
+        .collect();
+    if methods.iter().any(BTreeSet::is_empty) {
+        return false;
+    }
+    methods.iter().enumerate().all(|(i, a)| methods.iter().skip(i + 1).all(|b| a.is_disjoint(b)))
 }
 
 /// Every cluster at or above [`DEFAULT_MIN_SCORE`], as `(score, members)`.
@@ -1202,11 +1325,6 @@ pub fn clusters(corpus: &Corpus, kind: Option<Kind>) -> Vec<(f64, Vec<&ItemFact>
         .collect()
 }
 
-// unruster: ok(concepts/signature:counted) 2026-08-12 — the check entry-point
-// convention: every ranked check takes the context and its own `Opts` and
-// returns `Counts`. The bodies are not clones (`clones` reports zero between
-// them) — each collects different rows, ranks them differently and writes its
-// own summary. The shared thing is the calling convention, which is the point.
 pub fn run_counted(ctx: &AnalysisCtx, corpus: &Corpus, opts: &Opts) -> anyhow::Result<Counts> {
     let mut clusters: Vec<Cluster> = collect(corpus, opts.kind);
 

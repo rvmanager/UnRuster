@@ -3211,6 +3211,9 @@ fn run_gate_hook(
     .flatten() else {
         return Ok(());
     };
+    // unruster: ok(error-swallows/let-else-ok) 2026-12-06 — the pre-write hook must never
+    // block an edit: no corpus means no answer, and the write goes ahead as it would
+    // without the hook.
     let Ok(mut corpus) = corpus::Corpus::load(root, exclude, cache) else {
         return Ok(());
     };

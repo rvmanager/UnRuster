@@ -987,7 +987,7 @@ loss from casts and conversions, processes that will not stop.
   `--include-logged <bool>`.
   For "one callee, two levels of care", use `divergence --handling`.
   unruster error-swallows [--include-unwrap-or]
-  Signal: `match-err-wild` / `if-let-ok` / `let-_` / `.map_err(|_|)` /
+  Signal: `match-err-wild` / `if-let-ok` / `let-else-ok` / `let-_` / `.map_err(|_|)` /
   `.unwrap_or_default()` hits. Some are intentional (parse cascades,
   drop guards) — review per site.
 
@@ -1089,8 +1089,14 @@ loss from casts and conversions, processes that will not stop.
       (`api_key_id` is an id). The name is the nearest `let`, struct
       field, assignment or const the value flows into, plus any call it
       passes through on the way (`SessionToken::new(Uuid::new_v4())`),
-      or the fn whose value it is (`fn new_token() -> String`). The
-      `into` column shows the names that were read.
+      or the fn whose value it is (`fn new_token() -> String`). A value
+      bound first under an id name is followed into what the same fn
+      builds from it (`let token = format!("{}.{}", token_id, …)`,
+      `client_secret: format!("{id}_secret")`). The `into` column shows
+      the names that were read.
+    - a JWT ID claim (`jti`): written into a signed token, never stored.
+    - a v4 sliced to a prefix under 13 hex digits (`…simple()[..12]`):
+      that prefix of a v7 is its timestamp, so it collides.
     - `new_v3` / `new_v5`: name-based and deterministic on purpose.
     - tests (`--scope production`, the default, strips them).
   A row that is a secret under a name the list does not know (a bearer

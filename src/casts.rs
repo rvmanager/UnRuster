@@ -39,11 +39,6 @@ impl<'a> CastVisitor<'a> {
         self.scope.enclosing()
     }
 
-    // unruster: ok(concepts/signature:fn) 2026-08-12 — this signature IS the
-    // `fn_visits!(around …)` handler contract, so the eight methods that share it
-    // agree on purpose. The macro is what makes them identical; consolidating
-    // them further would mean consolidating the three visitors, which have
-    // nothing else in common.
     /// Open a fn: track `unsafe` nesting and push the local-type inference the
     /// receiver-typed cast classes read. Shared by every fn-shaped visit
     /// method — see [`fn_visits`].

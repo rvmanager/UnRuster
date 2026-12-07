@@ -269,7 +269,7 @@ struct Drift<'l> {
 ///   module are a local pair a reader sees at once; the same struct assembled
 ///   in two modules is where configurations quietly diverge, because nobody
 ///   ever has both on screen.
-fn score(agreed: usize, differing: usize, configs: usize, modules: usize, sites: usize) -> f64 {
+fn score_unrounded(agreed: usize, differing: usize, configs: usize, modules: usize, sites: usize) -> f64 {
     let total = (agreed + differing) as f64;
     if total == 0.0 || differing == 0 {
         return 0.0;
@@ -279,6 +279,14 @@ fn score(agreed: usize, differing: usize, configs: usize, modules: usize, sites:
     let focus = 1.0 / (configs.saturating_sub(1).max(1)) as f64;
     let scatter = modules as f64 / sites.max(1) as f64;
     breadth * gap * focus * scatter
+}
+
+/// The score, rounded to the two decimals every row prints. A tiered gate
+/// compares this value and the row budget reads the printed one; rounded
+/// once here they cannot disagree, as 0.745 shown as "0.75" did
+/// (FIELD_REPORTS 2026-12-06 #25).
+fn score(agreed: usize, differing: usize, configs: usize, modules: usize, sites: usize) -> f64 {
+    crate::emit::round2(score_unrounded(agreed, differing, configs, modules, sites))
 }
 
 /// Collect literals, group by type, and report the types whose sites disagree.

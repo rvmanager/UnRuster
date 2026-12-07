@@ -1260,6 +1260,8 @@ impl Out {
 /// nothing when the file can't be read — a missing snippet must never abort a
 /// scan that already found the row.
 fn snippet(file: &str, line: usize, n: usize) -> Vec<String> {
+    // unruster: ok(error-swallows/let-else-ok) 2026-12-06 — a `--context` snippet only: an
+    // unreadable file prints no lines and the row it decorates is unaffected.
     let Ok(src) = std::fs::read_to_string(file) else {
         return Vec::new();
     };
@@ -1418,6 +1420,11 @@ fn push_str(s: &mut String, v: &str) {
         }
     }
     s.push('"');
+}
+
+/// `x` rounded to two decimals, the precision every score cell prints.
+pub fn round2(x: f64) -> f64 {
+    (x * 100.0).round() / 100.0
 }
 
 #[cfg(test)]
