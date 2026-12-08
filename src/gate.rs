@@ -233,7 +233,12 @@ fn hits_for<'a>(c: &'a Corpus, p: &ItemFact, proposal: &FileFacts) -> Vec<Hit<'a
                 if e.name == p.name {
                     continue;
                 }
-                if e.doc.as_deref().map(crate::concepts::normalize_doc).as_deref() == Some(norm.as_str()) {
+                if e.doc
+                    .as_deref()
+                    .map(crate::concepts::normalize_doc)
+                    .as_deref()
+                    == Some(norm.as_str())
+                {
                     out.push(Hit {
                         verdict: Verdict::Warn,
                         kind: "doc",
@@ -306,7 +311,6 @@ fn hits_for<'a>(c: &'a Corpus, p: &ItemFact, proposal: &FileFacts) -> Vec<Hit<'a
     });
     out
 }
-
 
 // ──────────────────────────────────────────────────────────────────────────
 // Turning a proposal into facts
@@ -425,7 +429,11 @@ pub fn run(
         proposal.items.len(),
         all.len(),
         worst.as_str(),
-        if opts.warnings { "" } else { " (collisions only)" },
+        if opts.warnings {
+            ""
+        } else {
+            " (collisions only)"
+        },
         corpus.items.len(),
         corpus.cache_note()
     ));
@@ -512,7 +520,10 @@ mod tests {
             "src/a.rs",
             "pub fn parse_user(s: &str) -> Result<u64, E> { s.parse().map_err(E::from) }",
         )]);
-        let (v, kinds) = check(&c, "pub fn parse_owner(s: &str) -> Result<u64, E> { todo!() }");
+        let (v, kinds) = check(
+            &c,
+            "pub fn parse_owner(s: &str) -> Result<u64, E> { todo!() }",
+        );
         assert_eq!(v, Verdict::Warn);
         assert!(kinds.contains(&"signature".to_string()), "{kinds:?}");
     }
@@ -531,8 +542,12 @@ mod tests {
 
     #[test]
     fn a_body_already_in_the_tree_collides() {
-        let body = "{ let n = s.trim().len(); if n > 10 { return Err(E::Long); } Ok(Id(n as u64)) }";
-        let c = corpus_of(&[("src/a.rs", &format!("pub fn make(s: &str) -> Result<Id, E> {body}"))]);
+        let body =
+            "{ let n = s.trim().len(); if n > 10 { return Err(E::Long); } Ok(Id(n as u64)) }";
+        let c = corpus_of(&[(
+            "src/a.rs",
+            &format!("pub fn make(s: &str) -> Result<Id, E> {body}"),
+        )]);
         let (v, kinds) = check(&c, &format!("pub fn make(s: &str) -> Result<Id, E> {body}"));
         assert_eq!(v, Verdict::Collide);
         assert!(kinds.contains(&"body".to_string()), "{kinds:?}");
@@ -541,7 +556,10 @@ mod tests {
     #[test]
     fn a_genuinely_new_item_is_clear() {
         let c = corpus_of(&[("src/a.rs", "pub struct UserId(u64);")]);
-        let (v, kinds) = check(&c, "pub struct RetryPolicy { pub attempts: u8, pub backoff: Duration }");
+        let (v, kinds) = check(
+            &c,
+            "pub struct RetryPolicy { pub attempts: u8, pub backoff: Duration }",
+        );
         assert_eq!(v, Verdict::Clear, "{kinds:?}");
     }
 
@@ -553,7 +571,11 @@ mod tests {
         let c = corpus_of(&[("src/ids.rs", src)]);
         let p = facts_of_snippet(src, "src/ids.rs").expect("parses");
         let hits = hits_for(&c, &p.items[0], &p);
-        assert!(hits.is_empty(), "{:?}", hits.iter().map(|h| h.kind).collect::<Vec<_>>());
+        assert!(
+            hits.is_empty(),
+            "{:?}",
+            hits.iter().map(|h| h.kind).collect::<Vec<_>>()
+        );
     }
 
     #[test]

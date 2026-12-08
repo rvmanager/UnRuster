@@ -88,10 +88,7 @@ pub fn run(out: &crate::emit::Out, topic: Option<&str>) -> anyhow::Result<usize>
         Some(q) => {
             // Heading first: `explain divergence` should give the DIVERGENCE
             // topic, not every section that happens to invoke the command.
-            let mut hits: Vec<_> = secs
-                .iter()
-                .filter(|(h, _)| heading_matches(h, q))
-                .collect();
+            let mut hits: Vec<_> = secs.iter().filter(|(h, _)| heading_matches(h, q)).collect();
             let by_command = hits.is_empty();
             if by_command {
                 hits = secs

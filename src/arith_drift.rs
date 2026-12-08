@@ -167,7 +167,10 @@ fn looks_like_string_concat(e: &syn::ExprBinary) -> bool {
                 .last()
                 .is_some_and(|s| s.ident == "format"),
             syn::Expr::MethodCall(c) => {
-                matches!(c.method.to_string().as_str(), "to_string" | "to_owned" | "into")
+                matches!(
+                    c.method.to_string().as_str(),
+                    "to_string" | "to_owned" | "into"
+                )
             }
             syn::Expr::Reference(r) => is_stringy(&r.expr),
             syn::Expr::Binary(b) => is_stringy(&b.left) || is_stringy(&b.right),
@@ -273,7 +276,12 @@ pub fn run(ctx: &AnalysisCtx, min_score: f64) -> anyhow::Result<usize> {
                 "vs" => f.witness.spelling.clone(),
                 "vs_at" => site(&f.witness.file, f.witness.line),
             );
-            ctx.suggest("arith-drift", Some(f.raw.op), today, (&f.raw.file, f.raw.line));
+            ctx.suggest(
+                "arith-drift",
+                Some(f.raw.op),
+                today,
+                (&f.raw.file, f.raw.line),
+            );
         }
     }
     ctx.out.summary(&format!(

@@ -4,8 +4,8 @@
 //! commands can't drift apart.
 
 use crate::context::AnalysisCtx;
-use crate::parallel_matches::{collect_sites, enum_sealed, variant_names_of};
 use crate::emit::row;
+use crate::parallel_matches::{collect_sites, enum_sealed, variant_names_of};
 
 pub fn run(ctx: &AnalysisCtx, target: Option<&str>) -> anyhow::Result<usize> {
     // Bare ident or nothing matches — the same reduction `parallel-matches` and
@@ -16,7 +16,7 @@ pub fn run(ctx: &AnalysisCtx, target: Option<&str>) -> anyhow::Result<usize> {
         Some(enum_name) => {
             let variant_names = variant_names_of(ctx.files, enum_name);
             if variant_names.is_empty() {
-                    return Err(ctx.unknown_target("enum", enum_name));
+                return Err(ctx.unknown_target("enum", enum_name));
             }
             let (count, sealed_rows) = scan_one(ctx, enum_name, &variant_names, false);
             ctx.out.summary(&format!(

@@ -18,13 +18,13 @@
 //! *after* the rows it was supposed to introduce, and readers had to slice the
 //! output by line number to tell the sections apart.
 
-use crate::casts::CastClass;
-use crate::emit::{row, site};
-use crate::clones;
-use crate::context::{AnalysisCtx, Counts};
 use crate::builder_drift;
+use crate::casts::CastClass;
+use crate::clones;
 use crate::config_drift;
+use crate::context::{AnalysisCtx, Counts};
 use crate::divergence;
+use crate::emit::{row, site};
 use crate::metrics::SortKey;
 use crate::parse::ParsedFile;
 use crate::{
@@ -203,7 +203,10 @@ pub fn rerun_cmd(check: &str) -> String {
             }
             c
         }
-        "validation-drift" => format!("validation-drift --min-score {}", VALIDATION_DRIFT_MIN_SCORE),
+        "validation-drift" => format!(
+            "validation-drift --min-score {}",
+            VALIDATION_DRIFT_MIN_SCORE
+        ),
         "config-drift" => format!("config-drift --min-score {}", CONFIG_DRIFT_MIN_SCORE),
         "builder-drift" => format!("builder-drift --min-score {}", BUILDER_DRIFT_MIN_SCORE),
         "arith-drift" => format!("arith-drift --min-score {}", ARITH_DRIFT_MIN_SCORE),
@@ -314,11 +317,7 @@ impl Selection {
     /// missing five of fifteen sections has to say which five, or it reads as a
     /// battery that shrank.
     fn omitted(&self) -> Vec<&'static str> {
-        CHECKS
-            .iter()
-            .filter(|c| !self.wants(c))
-            .copied()
-            .collect()
+        CHECKS.iter().filter(|c| !self.wants(c)).copied().collect()
     }
 }
 
@@ -379,11 +378,11 @@ pub fn panic_opts() -> panics::PanicOpts {
 }
 
 pub const CAST_CLASSES: &[CastClass] = &[
-        CastClass::NarrowInt,
-        CastClass::SignedFlip,
-        CastClass::FloatInt,
-        CastClass::NarrowFloat,
-        CastClass::Ptr,
+    CastClass::NarrowInt,
+    CastClass::SignedFlip,
+    CastClass::FloatInt,
+    CastClass::NarrowFloat,
+    CastClass::Ptr,
     // `usize-cross` deliberately absent: on a 64-bit target it is dominated by
     // lossless `u32 as usize` widening, now classified as `usize-widen` and
     // reachable on demand.
@@ -486,9 +485,7 @@ pub fn run_silent_battery(
         }),
         ("conversion-pairs", &|| conversion_pairs::run(ctx)),
         ("uuid-not-v7", &|| uuid_not_v7::run(ctx)),
-        ("clones", &|| {
-            clones::run(ctx, clones::DEFAULT_MIN_TOKENS)
-        }),
+        ("clones", &|| clones::run(ctx, clones::DEFAULT_MIN_TOKENS)),
         ("near-clones", &|| {
             near_clones::run(
                 ctx,
@@ -534,7 +531,9 @@ pub fn run_silent_battery(
         }),
         ("error-swallows", &|| error_swallows::run(ctx, cfg.swallows)),
         ("panics", &|| panics::run(ctx, cfg.panics)),
-        ("shutdown", &|| shutdown::run(ctx, shutdown::AUDIT_MIN_SCORE)),
+        ("shutdown", &|| {
+            shutdown::run(ctx, shutdown::AUDIT_MIN_SCORE)
+        }),
         ("casts", &|| {
             casts::run(ctx, cfg.cast_classes, None, false, cfg.include_unsafe_ptr)
         }),
@@ -550,16 +549,28 @@ pub fn run_silent_battery(
         // The advisory three too. They consult no waivers, so they add nothing
         // to hit counting — but a *baseline* comparison that omitted them would
         // report every stringly and metrics row as new on the first run.
-        ("stringly", &|| {
-            stringly::run(ctx, false, false, None)
-        }),
+        ("stringly", &|| stringly::run(ctx, false, false, None)),
         ("metrics", &|| {
-            metrics::run(ctx, SortKey::Cyclo, Some(CYCLO_THRESHOLD), true, crate::context::GroupBy::Fn, None)
+            metrics::run(
+                ctx,
+                SortKey::Cyclo,
+                Some(CYCLO_THRESHOLD),
+                true,
+                crate::context::GroupBy::Fn,
+                None,
+            )
         }),
         // Missing from this list while `audit` showed it, so every
         // `--since`/`--fail-on-new` run reported each params row as new.
         ("metrics-params", &|| {
-            metrics::run(ctx, SortKey::Params, Some(PARAMS_THRESHOLD), true, crate::context::GroupBy::Fn, None)
+            metrics::run(
+                ctx,
+                SortKey::Params,
+                Some(PARAMS_THRESHOLD),
+                true,
+                crate::context::GroupBy::Fn,
+                None,
+            )
         }),
         ("pass-through", &|| pass_through::run(ctx, 1)),
     ];
@@ -664,8 +675,7 @@ pub fn run(
     // pipes to `tail` sees the summary that names them. Eight reruns of one
     // battery, each with a different `grep`/`awk` slice, were spent finding a
     // single gating row that sat at line 6 of a 353-line digest.
-    let held =
-        !ctx.out.is_silent() && !summary_mode && ctx.out.format != crate::emit::Format::Json;
+    let held = !ctx.out.is_silent() && !summary_mode && ctx.out.format != crate::emit::Format::Json;
     if held {
         ctx.out.start_buffering();
     }
@@ -922,7 +932,15 @@ pub fn run(
         "dead-code",
         Gate::Gating,
         None,
-        &mut || Ok(Counts::flat(dead_code::run(ctx, dead_call_source, None, false, false)?)),
+        &mut || {
+            Ok(Counts::flat(dead_code::run(
+                ctx,
+                dead_call_source,
+                None,
+                false,
+                false,
+            )?))
+        },
     )?;
     section(
         "[high] conversion-pairs — one concept in two shapes; gating: every row (explain: replication)",
@@ -1125,7 +1143,13 @@ pub fn run(
         // gating check that can never reach zero is one nobody runs.
         Gate::Advisory,
         Some(10),
-        &mut || Ok(Counts::flat(config_drift::run(ctx, None, CONFIG_DRIFT_MIN_SCORE)?)),
+        &mut || {
+            Ok(Counts::flat(config_drift::run(
+                ctx,
+                None,
+                CONFIG_DRIFT_MIN_SCORE,
+            )?))
+        },
     )?;
     section(
         "[medium] builder-drift — sibling chains, one missing a step (explain: builder-drift)",
@@ -1136,7 +1160,13 @@ pub fn run(
         // `.current_dir()` resolved the wrong repository.
         Gate::Advisory,
         Some(10),
-        &mut || Ok(Counts::flat(builder_drift::run(ctx, None, BUILDER_DRIFT_MIN_SCORE)?)),
+        &mut || {
+            Ok(Counts::flat(builder_drift::run(
+                ctx,
+                None,
+                BUILDER_DRIFT_MIN_SCORE,
+            )?))
+        },
     )?;
     section(
         "[medium] arith-drift — one raw operator among saturating siblings (explain: divergence)",
@@ -1155,7 +1185,15 @@ pub fn run(
         "casts",
         Gate::Advisory,
         None,
-        &mut || Ok(Counts::flat(casts::run(ctx, CAST_CLASSES, None, false, false)?)),
+        &mut || {
+            Ok(Counts::flat(casts::run(
+                ctx,
+                CAST_CLASSES,
+                None,
+                false,
+                false,
+            )?))
+        },
     )?;
     // Low-volume checks: show the offending line inline. Skipped when the
     // caller set `--context` themselves — their choice wins.
@@ -1689,20 +1727,20 @@ fn print_gating_digest(
     let pre = rows.iter().filter(|g| g.change == "pre-existing").count();
     if holding > 0 {
         ctx.out.print_now(&format!(
-        "## gating — {} of {} row(s) hold the exit code open{}{}; each is marked `!` in its \
+            "## gating — {} of {} row(s) hold the exit code open{}{}; each is marked `!` in its \
          section below",
-        holding,
-        rows.len(),
-        if ctx.changed.is_some() {
-            format!(
-                ", {} in changed lines and {} pre-existing in a changed file (last column \
+            holding,
+            rows.len(),
+            if ctx.changed.is_some() {
+                format!(
+                    ", {} in changed lines and {} pre-existing in a changed file (last column \
                  says which)",
-                changed, pre
-            )
-        } else {
-            String::new()
-        },
-        verdict(true)
+                    changed, pre
+                )
+            } else {
+                String::new()
+            },
+            verdict(true)
         ));
     }
     // The waiver lines triple a digest's height. On the handful of rows a
@@ -1748,20 +1786,21 @@ fn install_change_classifier(ctx: &AnalysisCtx) {
         .iter()
         .map(|d| (d.file.clone(), d.doc_start, d.end))
         .collect();
-    ctx.out.set_change_of(Some(Box::new(move |check, file, line| {
-        let (start, end) = if crate::emit::kind_of_check(check) == "item" {
-            extents
-                .iter()
-                .filter(|(f, s, e)| f == file && *s <= line && line <= *e)
-                .min_by_key(|(_, s, e)| e - s)
-                .map_or((line, line), |(_, s, e)| (*s, *e))
-        } else {
-            (line, line)
-        };
-        changed
-            .classify(file, start, end)
-            .map_or("", crate::context::ChangeKind::as_str)
-    })));
+    ctx.out
+        .set_change_of(Some(Box::new(move |check, file, line| {
+            let (start, end) = if crate::emit::kind_of_check(check) == "item" {
+                extents
+                    .iter()
+                    .filter(|(f, s, e)| f == file && *s <= line && line <= *e)
+                    .min_by_key(|(_, s, e)| e - s)
+                    .map_or((line, line), |(_, s, e)| (*s, *e))
+            } else {
+                (line, line)
+            };
+            changed
+                .classify(file, start, end)
+                .map_or("", crate::context::ChangeKind::as_str)
+        })));
 }
 
 /// How `audit` runs, gathered so the signature stops growing a flag at a time.
@@ -1829,11 +1868,8 @@ pub const ADVISORY_TOP: usize = 5;
 /// reader (or an `awk` pipeline) that does not care about the baseline sees
 /// exactly what it saw before.
 pub fn print_diff(ctx: &AnalysisCtx, against: &str, d: &crate::baseline::Diff) {
-    ctx.out.section(&format!(
-        "[baseline] vs {} — {}",
-        against,
-        d.summary()
-    ));
+    ctx.out
+        .section(&format!("[baseline] vs {} — {}", against, d.summary()));
     for f in &d.gone {
         row!(
             ctx.out,
@@ -1862,6 +1898,7 @@ pub fn print_diff(ctx: &AnalysisCtx, against: &str, d: &crate::baseline::Diff) {
             "what" => f.label.clone(),
         );
     }
-    ctx.out.summary(&format!("(baseline: {} vs {})", d.summary(), against));
+    ctx.out
+        .summary(&format!("(baseline: {} vs {})", d.summary(), against));
     ctx.out.section_end();
 }

@@ -135,11 +135,9 @@ fn identity_cells(cells: &[(&'static str, Val)]) -> Vec<String> {
             ),
             // `Span` joins `Site` here for the same reason: it is line numbers,
             // which is exactly what a fingerprint must not depend on.
-            Val::Num(_)
-            | Val::Float(_)
-            | Val::Bool(_)
-            | Val::Site { .. }
-            | Val::Span { .. } => None,
+            Val::Num(_) | Val::Float(_) | Val::Bool(_) | Val::Site { .. } | Val::Span { .. } => {
+                None
+            }
         })
         .collect()
 }
@@ -189,7 +187,10 @@ mod tests {
         assert_eq!(normalize(here), normalize(snap));
         assert_eq!(normalize(here), "duplicate | a::f b::g");
         // Not a location: no `.rs`, or `.rs` is the whole token.
-        assert_eq!(normalize("foo.rsx bar.rs.bak .rs"), "foo.rsx bar.rs.bak .rs");
+        assert_eq!(
+            normalize("foo.rsx bar.rs.bak .rs"),
+            "foo.rsx bar.rs.bak .rs"
+        );
     }
 
     #[test]

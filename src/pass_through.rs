@@ -3,8 +3,8 @@ use syn::visit::Visit;
 
 use crate::ast::{line_of, path_to_string, scope_visits, ScopeTracker};
 use crate::context::AnalysisCtx;
-use crate::parse::display_path;
 use crate::emit::{row, site};
+use crate::parse::display_path;
 
 #[derive(Debug)]
 struct Hit {
@@ -57,11 +57,13 @@ impl<'a> PTVisitor<'a> {
 ///   { return g(args); }
 fn single_call_in_body(body: &syn::Block) -> Option<syn::Expr> {
     let stmts = &body.stmts;
-    if stmts.len() == 1 { if let syn::Stmt::Expr(e, _) = &stmts[0] {
-        if is_call_like(e) {
-            return Some(e.clone());
+    if stmts.len() == 1 {
+        if let syn::Stmt::Expr(e, _) = &stmts[0] {
+            if is_call_like(e) {
+                return Some(e.clone());
+            }
         }
-    } }
+    }
     None
 }
 
@@ -133,8 +135,7 @@ pub fn run(ctx: &AnalysisCtx, max_loc: usize) -> anyhow::Result<usize> {
     }
     ctx.out.summary(&format!(
         "({} pass-through fn(s); max_loc={})",
-        total,
-        max_loc
+        total, max_loc
     ));
     Ok(total)
 }

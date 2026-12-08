@@ -1,9 +1,11 @@
 use syn::visit::{self, Visit};
 
-use crate::ast::{is_mut_ref, line_of, scope_visits, ScopeTracker, type_last_segment, type_short, type_to_string};
+use crate::ast::{
+    is_mut_ref, line_of, scope_visits, type_last_segment, type_short, type_to_string, ScopeTracker,
+};
 use crate::context::{AnalysisCtx, TargetNotFound};
-use crate::parse::display_path;
 use crate::emit::{row, site};
+use crate::parse::display_path;
 
 #[derive(Debug)]
 struct Hit {
@@ -214,7 +216,8 @@ pub fn run(ctx: &AnalysisCtx, ty: &str) -> anyhow::Result<usize> {
             );
         }
     }
-    ctx.out.summary(&format!("({} fn(s) take `&mut {}`)", all.len(), ty));
+    ctx.out
+        .summary(&format!("({} fn(s) take `&mut {}`)", all.len(), ty));
     if !known && all.is_empty() {
         return Err(TargetNotFound::err("type", ty));
     }

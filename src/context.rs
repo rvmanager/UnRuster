@@ -436,8 +436,7 @@ impl AnalysisCtx<'_> {
         // The reader read the list as "not here" and grepped the file instead.
         if name.contains("::") {
             if let Some((ty, decl, copies)) = self.owner_type_of(name) {
-                let (members, total) =
-                    self.idx.members_of(decl, crate::ast::last_segment(name), 8);
+                let (members, total) = self.idx.members_of(decl, crate::ast::last_segment(name), 8);
                 // Naming one of several same-named types without saying so is
                 // how the wrong one gets read as the only one.
                 let chosen = if copies > 1 {
@@ -545,7 +544,8 @@ impl AnalysisCtx<'_> {
                 what,
                 name,
                 // The noun alone: "no fn or method close to it".
-                what.trim_end_matches(" matching").trim_end_matches(" named")
+                what.trim_end_matches(" matching")
+                    .trim_end_matches(" named")
             ));
         } else if near.iter().all(|d| d.name.eq_ignore_ascii_case(exact)) {
             self.out.answer(&format!(
@@ -685,6 +685,18 @@ impl AnalysisCtx<'_> {
     /// an unchanged file has zero hits by construction — the check dropped its
     /// rows there before the waiver could ever be consulted. Asking this per
     /// waiver is what keeps that tally from calling a live ledger dead.
+    /// The display paths of the files a program wrote (`@generated`). The
+    /// replication checks drop a finding whose every copy is in one of them:
+    /// nobody edits such a file, so there is no copy to remove (FIELD_REPORTS
+    /// 2026-12-07 #55). A finding with one hand-written copy stays.
+    pub fn generated_files(&self) -> std::collections::HashSet<String> {
+        self.files
+            .iter()
+            .filter(|f| f.is_generated())
+            .map(|f| crate::parse::display_path(&f.path))
+            .collect()
+    }
+
     pub fn in_scope(&self, file: &str) -> bool {
         match &self.changed {
             None => true,
@@ -793,7 +805,9 @@ fn parse_hunks(diff: &str) -> std::collections::HashMap<String, Vec<(usize, usiz
         };
         let len = it.next().and_then(|n| n.parse::<usize>().ok()).unwrap_or(1);
         let end = if len == 0 { start } else { start + len - 1 };
-        out.entry(cur.clone()).or_default().push((start.max(1), end.max(1)));
+        out.entry(cur.clone())
+            .or_default()
+            .push((start.max(1), end.max(1)));
     }
     out
 }
@@ -910,7 +924,11 @@ pub struct TargetNotFound {
 
 impl std::fmt::Display for TargetNotFound {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "no {} `{}` found in the scanned tree", self.what, self.name)
+        write!(
+            f,
+            "no {} `{}` found in the scanned tree",
+            self.what, self.name
+        )
     }
 }
 

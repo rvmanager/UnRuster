@@ -4,10 +4,10 @@ use syn::visit::{self, Visit};
 
 use crate::ast::{line_of, line_of_span, pat_is_ok, peel_grouping, scope_visits, ScopeTracker};
 use crate::context::{AnalysisCtx, Counts};
+use crate::emit::{row, site};
 use crate::parse::display_path;
 use crate::pure_fns::PureFns;
 use crate::semantic::UseMap;
-use crate::emit::{row, site};
 
 #[derive(Debug)]
 struct Hit {
@@ -119,7 +119,6 @@ impl Hit {
     fn score(&self) -> f64 {
         crate::emit::round2(self.score_unrounded())
     }
-
 }
 
 /// Weight of the value-substitution term. Tuned to the boundary it exists to
@@ -179,10 +178,29 @@ impl Effect {
 /// Verbs that are external state changes on sight — no other Rust API spells
 /// them, so seeing one anywhere in the chain settles the question.
 const STRONG_MUTATION_VERBS: &[&str] = &[
-    "execute", "commit", "rollback", "publish", "upsert", "persist", "write_all", "flush",
-    "sync_all", "sync_data", "set_permissions", "set_len", "create_dir", "create_dir_all",
-    "remove_file", "remove_dir", "remove_dir_all", "hard_link", "symlink", "spawn", "kill",
-    "commit_async", "bind_execute",
+    "execute",
+    "commit",
+    "rollback",
+    "publish",
+    "upsert",
+    "persist",
+    "write_all",
+    "flush",
+    "sync_all",
+    "sync_data",
+    "set_permissions",
+    "set_len",
+    "create_dir",
+    "create_dir_all",
+    "remove_file",
+    "remove_dir",
+    "remove_dir_all",
+    "hard_link",
+    "symlink",
+    "spawn",
+    "kill",
+    "commit_async",
+    "bind_execute",
 ];
 
 /// Verbs that name an external mutation *in an external context* and an
@@ -214,10 +232,38 @@ const WEAK_MUTATION_VERBS: &[&str] = &[
 /// `std::fs::write(…)` and `self.db.insert(…)` both qualify while
 /// `self.map.insert(…)` does not.
 const IO_ROOTS: &[&str] = &[
-    "fs", "File", "OpenOptions", "Path", "PathBuf", "io", "net", "process", "Command", "sqlx",
-    "diesel", "reqwest", "hyper", "client", "conn", "connection", "db", "pool", "socket", "stream",
-    "writer", "sink", "producer", "publisher", "transaction", "session", "storage", "bucket",
-    "s3", "redis", "cache_dir", "tokio",
+    "fs",
+    "File",
+    "OpenOptions",
+    "Path",
+    "PathBuf",
+    "io",
+    "net",
+    "process",
+    "Command",
+    "sqlx",
+    "diesel",
+    "reqwest",
+    "hyper",
+    "client",
+    "conn",
+    "connection",
+    "db",
+    "pool",
+    "socket",
+    "stream",
+    "writer",
+    "sink",
+    "producer",
+    "publisher",
+    "transaction",
+    "session",
+    "storage",
+    "bucket",
+    "s3",
+    "redis",
+    "cache_dir",
+    "tokio",
     // `tx` and `channel` are deliberately absent. `tx` reads as "transaction"
     // but in Rust it is overwhelmingly an `mpsc::Sender`, and
     // `let _ = tx.send(v)` — whose failure means only that the receiver was
@@ -227,9 +273,31 @@ const IO_ROOTS: &[&str] = &[
 
 /// Verbs that reach outside the process without changing it.
 const IO_VERBS: &[&str] = &[
-    "fetch", "fetch_one", "fetch_all", "fetch_optional", "query", "query_as", "query_scalar",
-    "get", "post", "put", "patch", "head", "request", "call", "connect", "read", "read_to_string",
-    "read_to_end", "read_dir", "load", "open", "metadata", "canonicalize", "lock", "acquire",
+    "fetch",
+    "fetch_one",
+    "fetch_all",
+    "fetch_optional",
+    "query",
+    "query_as",
+    "query_scalar",
+    "get",
+    "post",
+    "put",
+    "patch",
+    "head",
+    "request",
+    "call",
+    "connect",
+    "read",
+    "read_to_string",
+    "read_to_end",
+    "read_dir",
+    "load",
+    "open",
+    "metadata",
+    "canonicalize",
+    "lock",
+    "acquire",
     "begin",
     // `recv` and `poll` are deliberately absent: `mpsc::Receiver::recv` and
     // `Future::poll` are in-process, and `wgpu::Device::poll` is a synchronous
@@ -248,9 +316,27 @@ const ACCESSOR_IO_VERBS: &[&str] = &[
 
 /// Verbs that only reshape data the process already holds.
 const DECODE_VERBS: &[&str] = &[
-    "parse", "parse_str", "from_str", "from_slice", "from_bytes", "from_utf8", "decode",
-    "deserialize", "try_into", "try_from", "into", "to_str", "as_str", "encode", "serialize",
-    "to_string", "strip_prefix", "strip_suffix", "split_once", "from_hex", "to_vec",
+    "parse",
+    "parse_str",
+    "from_str",
+    "from_slice",
+    "from_bytes",
+    "from_utf8",
+    "decode",
+    "deserialize",
+    "try_into",
+    "try_from",
+    "into",
+    "to_str",
+    "as_str",
+    "encode",
+    "serialize",
+    "to_string",
+    "strip_prefix",
+    "strip_suffix",
+    "split_once",
+    "from_hex",
+    "to_vec",
 ];
 
 /// Is `name` one of the conversion verbs, by the same rule
@@ -303,8 +389,16 @@ pub fn is_io_root(name: &str) -> bool {
 /// memo, resource or the router's params/query map. On such a receiver they
 /// are not the I/O their names suggest (FIELD_REPORTS 2026-12-06 #5, #17).
 const REACTIVE_READS: &[&str] = &[
-    "get", "get_untracked", "try_get", "try_get_untracked", "read", "read_untracked", "with",
-    "with_untracked", "try_read", "try_with",
+    "get",
+    "get_untracked",
+    "try_get",
+    "try_get_untracked",
+    "read",
+    "read_untracked",
+    "with",
+    "with_untracked",
+    "try_read",
+    "try_with",
 ];
 
 /// As [`classify_effect`], knowing which local names hold reactive values: a
@@ -558,14 +652,36 @@ fn fallback_is_logged(e: &syn::ExprMethodCall) -> bool {
     e.args.iter().any(crate::ast::mentions_logging)
 }
 
-
 /// Methods that yield `Option` and have no `Result` counterpart. Reaching one
 /// while walking back up a call chain proves the chain's value is an `Option`.
 const OPTION_SOURCES: &[&str] = &[
-    "last", "first", "get", "get_mut", "next", "next_back", "find", "find_map", "pop", "peek",
-    "position", "rposition", "strip_prefix", "strip_suffix", "file_name", "file_stem",
-    "extension", "parent", "to_str", "checked_add", "checked_sub", "checked_mul", "checked_div",
-    "chars_next", "front", "back", "iter_next",
+    "last",
+    "first",
+    "get",
+    "get_mut",
+    "next",
+    "next_back",
+    "find",
+    "find_map",
+    "pop",
+    "peek",
+    "position",
+    "rposition",
+    "strip_prefix",
+    "strip_suffix",
+    "file_name",
+    "file_stem",
+    "extension",
+    "parent",
+    "to_str",
+    "checked_add",
+    "checked_sub",
+    "checked_mul",
+    "checked_div",
+    "chars_next",
+    "front",
+    "back",
+    "iter_next",
 ];
 
 /// Combinators that pass the Option/Result shape through unchanged, so the walk
@@ -634,7 +750,8 @@ impl OptionOracle<'_> {
                 OPTION_SOURCES.contains(&name.as_str())
                     || FALLBACKS.contains(&name.as_str())
                     || self.sigs.return_type(&name) == Some("Option")
-                    || (SHAPE_PRESERVING.contains(&name.as_str()) && self.is_option_at(&mc.receiver, d))
+                    || (SHAPE_PRESERVING.contains(&name.as_str())
+                        && self.is_option_at(&mc.receiver, d))
             }
             // `….await?` — the error went to the caller; what is left is the
             // success value, and defaulting it is defaulting an `Option`.
@@ -651,7 +768,8 @@ impl OptionOracle<'_> {
                     return self.is_option_at(body, d);
                 }
                 p.path.segments.last().is_some_and(|s| {
-                    s.ident == "Some" || self.sigs.return_type(&s.ident.to_string()) == Some("Option")
+                    s.ident == "Some"
+                        || self.sigs.return_type(&s.ident.to_string()) == Some("Option")
                 })
             }
             syn::Expr::Path(p) => p
@@ -666,17 +784,26 @@ impl OptionOracle<'_> {
             syn::Expr::Field(f) => match &f.member {
                 syn::Member::Named(n) => {
                     let name = n.to_string();
-                    let mut decls = self.sigs.field_types.iter().filter(|((_, f), _)| *f == name).peekable();
+                    let mut decls = self
+                        .sigs
+                        .field_types
+                        .iter()
+                        .filter(|((_, f), _)| *f == name)
+                        .peekable();
                     decls.peek().is_some() && decls.all(|(_, ty)| ty == "Option")
                 }
                 syn::Member::Unnamed(_) => false,
             },
             syn::Expr::If(i) => match &i.else_branch {
-                Some((_, els)) => self.block_is_option(&i.then_branch, d) && self.is_option_at(els, d),
+                Some((_, els)) => {
+                    self.block_is_option(&i.then_branch, d) && self.is_option_at(els, d)
+                }
                 None => false,
             },
             syn::Expr::Block(b) => self.block_is_option(&b.block, d),
-            syn::Expr::Match(m) => !m.arms.is_empty() && m.arms.iter().all(|a| self.is_option_at(&a.body, d)),
+            syn::Expr::Match(m) => {
+                !m.arms.is_empty() && m.arms.iter().all(|a| self.is_option_at(&a.body, d))
+            }
             _ => false,
         }
     }
@@ -686,7 +813,8 @@ impl OptionOracle<'_> {
     fn local_closure(&self, p: &syn::ExprPath) -> Option<&syn::Expr> {
         let i = p.path.get_ident()?;
         let at = i.span().start();
-        self.nullary_locals.closure_body_at(&i.to_string(), (at.line, at.column))
+        self.nullary_locals
+            .closure_body_at(&i.to_string(), (at.line, at.column))
     }
 
     fn block_is_option(&self, b: &syn::Block, depth: usize) -> bool {
@@ -708,7 +836,9 @@ impl OptionOracle<'_> {
                 };
                 if p.path.segments.len() == 1 {
                     let at = p.path.segments[0].ident.span().start();
-                    if let Some(nullary) = self.nullary_locals.nullary_at(&last, (at.line, at.column)) {
+                    if let Some(nullary) =
+                        self.nullary_locals.nullary_at(&last, (at.line, at.column))
+                    {
                         return nullary;
                     }
                 }
@@ -760,7 +890,9 @@ impl LocalBindings {
         }
         impl V {
             fn enter(&mut self, span: proc_macro2::Span, sig: &syn::Signature) {
-                self.out.fns.push((pos(span), (span.end().line, span.end().column)));
+                self.out
+                    .fns
+                    .push((pos(span), (span.end().line, span.end().column)));
                 self.out.externs.push(sig.abi.is_some());
                 self.stack.push(self.out.fns.len() - 1);
             }
@@ -772,9 +904,13 @@ impl LocalBindings {
                 collect_pat_idents(pat, &mut idents);
                 for i in idents {
                     if let Some(b) = body {
-                        self.out.closure_bodies.insert(self.out.bindings.len(), b.clone());
+                        self.out
+                            .closure_bodies
+                            .insert(self.out.bindings.len(), b.clone());
                     }
-                    self.out.bindings.push((i.to_string(), pos(i.span()), f, nullary));
+                    self.out
+                        .bindings
+                        .push((i.to_string(), pos(i.span()), f, nullary));
                 }
             }
         }
@@ -817,7 +953,10 @@ impl LocalBindings {
                 self.bind(&l.pat, nullary, closure.map(|c| &*c.body));
             }
         }
-        let mut v = V { out: LocalBindings::default(), stack: Vec::new() };
+        let mut v = V {
+            out: LocalBindings::default(),
+            stack: Vec::new(),
+        };
         v.visit_file(file);
         v.out
     }
@@ -831,7 +970,8 @@ impl LocalBindings {
     /// The body of the local closure `name` names at `at`, if the binding in
     /// scope there is one.
     fn closure_body_at(&self, name: &str, at: Pos) -> Option<&syn::Expr> {
-        self.binding_at(name, at).and_then(|i| self.closure_bodies.get(&i))
+        self.binding_at(name, at)
+            .and_then(|i| self.closure_bodies.get(&i))
     }
 
     /// Is the innermost fn around `at` an `extern "…"` fn?
@@ -949,15 +1089,36 @@ fn is_reactive_ctor(e: &syn::Expr) -> bool {
     let syn::Expr::Path(p) = peel_grouping(&c.func) else {
         return false;
     };
-    let segs: Vec<String> = p.path.segments.iter().map(|s| s.ident.to_string()).collect();
+    let segs: Vec<String> = p
+        .path
+        .segments
+        .iter()
+        .map(|s| s.ident.to_string())
+        .collect();
     let last = segs.last().map(String::as_str).unwrap_or("");
     let owner = segs.iter().rev().nth(1).map(String::as_str).unwrap_or("");
     matches!(
         last,
-        "use_params" | "use_params_map" | "use_query" | "use_query_map" | "create_memo"
-            | "create_signal" | "create_rw_signal" | "signal" | "create_resource"
+        "use_params"
+            | "use_params_map"
+            | "use_query"
+            | "use_query_map"
+            | "create_memo"
+            | "create_signal"
+            | "create_rw_signal"
+            | "signal"
+            | "create_resource"
     ) || (matches!(last, "new" | "derive" | "new_blocking")
-        && matches!(owner, "Memo" | "RwSignal" | "Signal" | "ArcRwSignal" | "Resource" | "LocalResource" | "ArcMemo"))
+        && matches!(
+            owner,
+            "Memo"
+                | "RwSignal"
+                | "Signal"
+                | "ArcRwSignal"
+                | "Resource"
+                | "LocalResource"
+                | "ArcMemo"
+        ))
 }
 
 fn pat_idents(p: &syn::Pat, out: &mut Vec<String>) {
@@ -976,14 +1137,20 @@ fn diverging_fns(files: &[crate::parse::ParsedFile]) -> HashSet<String> {
     impl<'ast> Visit<'ast> for V {
         fn visit_signature(&mut self, sig: &'ast syn::Signature) {
             let never = matches!(&sig.output, syn::ReturnType::Type(_, t) if matches!(**t, syn::Type::Never(_)));
-            self.0.entry(sig.ident.to_string()).and_modify(|n| *n &= never).or_insert(never);
+            self.0
+                .entry(sig.ident.to_string())
+                .and_modify(|n| *n &= never)
+                .or_insert(never);
         }
     }
     let mut v = V(std::collections::HashMap::new());
     for f in files {
         v.visit_file(&f.ast);
     }
-    v.0.into_iter().filter(|(_, n)| *n).map(|(k, _)| k).collect()
+    v.0.into_iter()
+        .filter(|(_, n)| *n)
+        .map(|(k, _)| k)
+        .collect()
 }
 
 /// Does this fallback never produce a value — a closure whose body ends in a
@@ -995,19 +1162,31 @@ fn fallback_diverges(e: &syn::ExprMethodCall, diverging: &HashSet<String>) -> bo
         match peel_grouping(e) {
             syn::Expr::Call(c) => match peel_grouping(&c.func) {
                 syn::Expr::Path(p) => {
-                    let segs: Vec<String> = p.path.segments.iter().map(|s| s.ident.to_string()).collect();
+                    let segs: Vec<String> = p
+                        .path
+                        .segments
+                        .iter()
+                        .map(|s| s.ident.to_string())
+                        .collect();
                     let last = segs.last().map(String::as_str).unwrap_or("");
-                    diverging.contains(last) || (last == "exit" && segs.iter().any(|s| s == "process"))
+                    diverging.contains(last)
+                        || (last == "exit" && segs.iter().any(|s| s == "process"))
                 }
                 _ => false,
             },
             syn::Expr::Macro(m) => m.mac.path.segments.last().is_some_and(|s| {
-                matches!(s.ident.to_string().as_str(), "panic" | "unreachable" | "todo" | "unimplemented")
+                matches!(
+                    s.ident.to_string().as_str(),
+                    "panic" | "unreachable" | "todo" | "unimplemented"
+                )
             }),
             syn::Expr::Block(b) => match b.block.stmts.last() {
                 Some(syn::Stmt::Expr(tail, _)) => diverges(tail, diverging),
                 Some(syn::Stmt::Macro(m)) => m.mac.path.segments.last().is_some_and(|s| {
-                    matches!(s.ident.to_string().as_str(), "panic" | "unreachable" | "todo" | "unimplemented")
+                    matches!(
+                        s.ident.to_string().as_str(),
+                        "panic" | "unreachable" | "todo" | "unimplemented"
+                    )
                 }),
                 _ => false,
             },
@@ -1041,10 +1220,10 @@ fn block_diverges(b: &syn::Block) -> bool {
         peel_grouping(e),
         syn::Expr::Return(_) | syn::Expr::Break(_) | syn::Expr::Continue(_)
     ) || matches!(peel_grouping(e), syn::Expr::Macro(m)
-        if m.mac.path.segments.last().is_some_and(|s| {
-            let n = s.ident.to_string();
-            n == "panic" || n == "unreachable" || n == "todo"
-        }))
+    if m.mac.path.segments.last().is_some_and(|s| {
+        let n = s.ident.to_string();
+        n == "panic" || n == "unreachable" || n == "todo"
+    }))
 }
 
 impl<'a> SwallowVisitor<'a> {
@@ -1098,9 +1277,7 @@ impl<'a> SwallowVisitor<'a> {
 fn pat_is_discarded(p: &syn::Pat) -> bool {
     match p {
         syn::Pat::Wild(_) => true,
-        syn::Pat::Ident(i) => {
-            i.subpat.is_none() && i.ident.to_string().starts_with('_')
-        }
+        syn::Pat::Ident(i) => i.subpat.is_none() && i.ident.to_string().starts_with('_'),
         syn::Pat::Reference(r) => pat_is_discarded(&r.pat),
         syn::Pat::Paren(p) => pat_is_discarded(&p.pat),
         _ => false,
@@ -1196,7 +1373,8 @@ fn closure_uses_its_error(c: &syn::ExprClosure) -> bool {
             proc_macro2::TokenTree::Ident(i) => i == name,
             proc_macro2::TokenTree::Literal(l) => {
                 let s = l.to_string();
-                s.starts_with('"') && (s.contains(&format!("{{{name}}}")) || s.contains(&format!("{{{name}:")))
+                s.starts_with('"')
+                    && (s.contains(&format!("{{{name}}}")) || s.contains(&format!("{{{name}:")))
             }
             proc_macro2::TokenTree::Group(g) => tokens_name(&g.stream(), name),
             proc_macro2::TokenTree::Punct(_) => false,
@@ -1281,12 +1459,22 @@ fn arm_yields_err(body: &syn::Expr) -> bool {
     match peel_grouping(body) {
         e if is_err_call(e) => true,
         syn::Expr::Return(r) => r.expr.as_deref().is_some_and(is_err_call),
-        syn::Expr::Macro(m) => m.mac.path.segments.last().is_some_and(|s| s.ident == "bail"),
+        syn::Expr::Macro(m) => m
+            .mac
+            .path
+            .segments
+            .last()
+            .is_some_and(|s| s.ident == "bail"),
         syn::Expr::Block(b) => match b.block.stmts.last() {
             Some(syn::Stmt::Expr(tail, None)) => arm_yields_err(tail),
             // With a `;` only a `return` still carries the value out.
             Some(syn::Stmt::Expr(tail @ syn::Expr::Return(_), Some(_))) => arm_yields_err(tail),
-            Some(syn::Stmt::Macro(m)) => m.mac.path.segments.last().is_some_and(|s| s.ident == "bail"),
+            Some(syn::Stmt::Macro(m)) => m
+                .mac
+                .path
+                .segments
+                .last()
+                .is_some_and(|s| s.ident == "bail"),
             _ => false,
         },
         _ => false,
@@ -1313,9 +1501,16 @@ fn pat_is_err_swallow(p: &syn::Pat) -> bool {
     }
 }
 
-
 impl<'ast, 'a> Visit<'ast> for SwallowVisitor<'a> {
-    scope_visits!(item_mod, item_impl, item_trait, item_fn, impl_item_fn, trait_item_fn, expr_closure_tail);
+    scope_visits!(
+        item_mod,
+        item_impl,
+        item_trait,
+        item_fn,
+        impl_item_fn,
+        trait_item_fn,
+        expr_closure_tail
+    );
 
     fn visit_expr_try(&mut self, e: &'ast syn::ExprTry) {
         // Runs before the child method call is visited, so the mark is in
@@ -1391,7 +1586,6 @@ impl<'ast, 'a> Visit<'ast> for SwallowVisitor<'a> {
         visit::visit_expr_method_call(self, e);
         self.closure_tail.pop();
     }
-
 
     fn visit_expr_match(&mut self, e: &'ast syn::ExprMatch) {
         for arm in &e.arms {
@@ -1471,7 +1665,10 @@ impl<'ast, 'a> Visit<'ast> for SwallowVisitor<'a> {
                     } else if handled {
                         Some("handled-else")
                     } else if returns_a_sentinel(els)
-                        && self.options.nullary_locals.in_extern_fn((at.line, at.column))
+                        && self
+                            .options
+                            .nullary_locals
+                            .in_extern_fn((at.line, at.column))
                     {
                         // An `extern "C"` fn can only say it failed by what it
                         // returns: a null pointer or a status constant is the
@@ -1480,7 +1677,13 @@ impl<'ast, 'a> Visit<'ast> for SwallowVisitor<'a> {
                     } else {
                         None
                     };
-                    self.record_tagged("let-else-ok", line_of(&l.let_token), benign, &init.expr, false);
+                    self.record_tagged(
+                        "let-else-ok",
+                        line_of(&l.let_token),
+                        benign,
+                        &init.expr,
+                        false,
+                    );
                 }
             }
         }
@@ -1548,7 +1751,8 @@ fn returns_a_sentinel(els: &syn::Expr) -> bool {
             syn::Expr::Path(p) => p.path.segments.last().is_some_and(|s| {
                 let n = s.ident.to_string();
                 n.chars().any(|c| c.is_ascii_uppercase())
-                    && n.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+                    && n.chars()
+                        .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
             }),
             _ => false,
         }
@@ -1566,11 +1770,15 @@ fn returns_a_sentinel(els: &syn::Expr) -> bool {
 fn benign_kept(benign: Option<&str>, opts: SwallowOpts) -> bool {
     match benign {
         Some("infallible-write") => opts.include_infallible,
-        Some("logged-fallback") | Some("combinator-ok") | Some("propagated")
-        | Some("option-default") | Some("fallthrough-is-handler") | Some("error-used")
-        | Some("diverges") | Some("handled-else") | Some("returns-sentinel") => {
-            opts.include_logged
-        }
+        Some("logged-fallback")
+        | Some("combinator-ok")
+        | Some("propagated")
+        | Some("option-default")
+        | Some("fallthrough-is-handler")
+        | Some("error-used")
+        | Some("diverges")
+        | Some("handled-else")
+        | Some("returns-sentinel") => opts.include_logged,
         _ => true,
     }
 }
@@ -1614,10 +1822,7 @@ pub fn run(ctx: &AnalysisCtx, opts: SwallowOpts) -> anyhow::Result<usize> {
 /// As [`run`], but also reporting how many rows clear [`GATING_SCORE`] — the
 /// split `audit` gates on. Every row is still printed; the tier only decides
 /// which ones hold the loop open.
-pub fn run_counted(
-    ctx: &AnalysisCtx,
-    opts: SwallowOpts,
-) -> anyhow::Result<Counts> {
+pub fn run_counted(ctx: &AnalysisCtx, opts: SwallowOpts) -> anyhow::Result<Counts> {
     let mut counts = Counts::default();
     let include_unwrap_or = opts.include_unwrap_or;
     let files = ctx.files;
@@ -1661,11 +1866,7 @@ pub fn run_counted(
         "error-swallows",
         &mut all,
         |h| crate::suppress::Site::keyed(h.file.as_str(), h.line, h.kind),
-        |h| {
-            benign_kept(h.benign, opts)
-                && h.score() >= opts.min_score
-                && h.score() >= GATING_SCORE
-        },
+        |h| benign_kept(h.benign, opts) && h.score() >= opts.min_score && h.score() >= GATING_SCORE,
     );
     let before = all.len();
     all.retain(|h| benign_kept(h.benign, opts));
@@ -1724,7 +1925,10 @@ pub fn run_counted(
             ctx.suggest("error-swallows", Some(h.kind), today, (&h.file, h.line));
         }
     }
-    let substituting = all.iter().filter(|h| h.substitutes && h.benign.is_none()).count();
+    let substituting = all
+        .iter()
+        .filter(|h| h.substitutes && h.benign.is_none())
+        .count();
     ctx.out.summary(&format!(
         "({} swallow site(s){}{}{}; {}; include_unwrap_or={}{}{}; explain: silent-fallbacks)",
         total,
@@ -1796,10 +2000,15 @@ mod tests {
     #[test]
     fn effect_separates_external_mutation_from_local_decode() {
         assert_eq!(
-            effect_of(r#"sqlx::query("DELETE FROM stripe_events WHERE id = $1").bind(id).execute(&mut *tx).await"#),
+            effect_of(
+                r#"sqlx::query("DELETE FROM stripe_events WHERE id = $1").bind(id).execute(&mut *tx).await"#
+            ),
             Effect::Mutation
         );
-        assert_eq!(effect_of("std::fs::remove_dir_all(&self.dir)"), Effect::Mutation);
+        assert_eq!(
+            effect_of("std::fs::remove_dir_all(&self.dir)"),
+            Effect::Mutation
+        );
         assert_eq!(effect_of("client.send(&payload).await"), Effect::Mutation);
 
         assert_eq!(
@@ -1808,11 +2017,17 @@ mod tests {
         );
         assert_eq!(effect_of("std::fs::read_to_string(path)"), Effect::Io);
 
-        assert_eq!(effect_of("Uuid::from_slice(&scanned.snagpin_id)"), Effect::Decode);
+        assert_eq!(
+            effect_of("Uuid::from_slice(&scanned.snagpin_id)"),
+            Effect::Decode
+        );
         assert_eq!(effect_of("s.parse::<u32>()"), Effect::Decode);
         assert_eq!(effect_of("base64::decode(token)"), Effect::Decode);
 
-        assert_eq!(effect_of("self.require_business(sponsor).await"), Effect::Unknown);
+        assert_eq!(
+            effect_of("self.require_business(sponsor).await"),
+            Effect::Unknown
+        );
     }
 
     /// The regression this whole strong/weak split exists to prevent.
@@ -2023,7 +2238,10 @@ mod tests {
                 src
             );
         }
-        assert!(fallback_substitutes(".unwrap_or", &call("x.unwrap_or(cached)")));
+        assert!(fallback_substitutes(
+            ".unwrap_or",
+            &call("x.unwrap_or(cached)")
+        ));
         // The kinds that produce no replacement value cannot substitute.
         assert!(!fallback_substitutes(".ok", &call("x.ok()")));
         assert!(!fallback_substitutes(
@@ -2054,7 +2272,12 @@ mod tests {
     /// bottom without needing a special case for it.
     #[test]
     fn propagating_kinds_rank_below_vanishing_ones() {
-        for e in [Effect::Mutation, Effect::Io, Effect::Decode, Effect::Unknown] {
+        for e in [
+            Effect::Mutation,
+            Effect::Io,
+            Effect::Decode,
+            Effect::Unknown,
+        ] {
             assert!(hit(".map_err(|_|)", e).score() < hit("let-_", e).score());
         }
     }
@@ -2079,7 +2302,12 @@ mod tests {
     /// did not gate, and stayed silent through the same outage.
     #[test]
     fn a_substituted_value_vanishes_more_completely_than_an_option() {
-        for e in [Effect::Mutation, Effect::Io, Effect::Decode, Effect::Unknown] {
+        for e in [
+            Effect::Mutation,
+            Effect::Io,
+            Effect::Decode,
+            Effect::Unknown,
+        ] {
             assert!(
                 hit(".unwrap_or_default", e).score() > hit(".ok", e).score(),
                 "{e:?}: a substituted value outranks an Option"

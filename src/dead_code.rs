@@ -6,8 +6,8 @@ use syn::visit::{self, Visit};
 use crate::ast::{fn_visits, local_scope_visits, path_to_string, scope_visits, ScopeTracker};
 use crate::callers::LocalScopes;
 use crate::context::AnalysisCtx;
-use crate::parse::ParsedFile;
 use crate::emit::row;
+use crate::parse::ParsedFile;
 
 /// Build a set of every "called" last-segment name we observe across the tree,
 /// attributed to the item whose body named it.
@@ -172,7 +172,11 @@ impl<'ast> Visit<'ast> for CallSink {
     /// (`ServerAction::<OpenVisit>`, `OpenVisit { … }`), not its name.
     fn visit_path(&mut self, p: &'ast syn::Path) {
         for seg in &p.segments {
-            if seg.ident.to_string().starts_with(|c: char| c.is_ascii_uppercase()) {
+            if seg
+                .ident
+                .to_string()
+                .starts_with(|c: char| c.is_ascii_uppercase())
+            {
                 self.saw(format!("type:{}", seg.ident));
             }
         }
@@ -324,10 +328,17 @@ fn server_structs(files: &[ParsedFile]) -> std::collections::BTreeMap<(String, u
     impl<'ast> Visit<'ast> for V<'_> {
         fn visit_item_fn(&mut self, f: &'ast syn::ItemFn) {
             for a in &f.attrs {
-                if a.path().segments.last().is_some_and(|s| s.ident == "server") {
-                    let name = server_struct_name(a).unwrap_or_else(|| pascal_case(&f.sig.ident.to_string()));
-                    self.out
-                        .insert((self.file.to_string(), crate::ast::line_of(&f.sig.ident)), name);
+                if a.path()
+                    .segments
+                    .last()
+                    .is_some_and(|s| s.ident == "server")
+                {
+                    let name = server_struct_name(a)
+                        .unwrap_or_else(|| pascal_case(&f.sig.ident.to_string()));
+                    self.out.insert(
+                        (self.file.to_string(), crate::ast::line_of(&f.sig.ident)),
+                        name,
+                    );
                 }
             }
             visit::visit_item_fn(self, f);
@@ -336,7 +347,10 @@ fn server_structs(files: &[ParsedFile]) -> std::collections::BTreeMap<(String, u
     let mut out = std::collections::BTreeMap::new();
     for f in files {
         let file = crate::parse::display_path(&f.path);
-        let mut v = V { file: &file, out: std::mem::take(&mut out) };
+        let mut v = V {
+            file: &file,
+            out: std::mem::take(&mut out),
+        };
         v.visit_file(&f.ast);
         out = v.out;
     }
@@ -352,7 +366,8 @@ fn server_struct_name(a: &syn::Attribute) -> Option<String> {
     let toks: Vec<TokenTree> = ml.tokens.clone().into_iter().collect();
     for (i, t) in toks.iter().enumerate() {
         if let TokenTree::Ident(id) = t {
-            let is_assign = matches!(toks.get(i + 1), Some(TokenTree::Punct(p)) if p.as_char() == '=');
+            let is_assign =
+                matches!(toks.get(i + 1), Some(TokenTree::Punct(p)) if p.as_char() == '=');
             if id == "name" && is_assign {
                 if let Some(TokenTree::Ident(v)) = toks.get(i + 2) {
                     return Some(v.to_string());
@@ -372,7 +387,9 @@ fn pascal_case(snake: &str) -> String {
         .filter(|w| !w.is_empty())
         .map(|w| {
             let mut c = w.chars();
-            c.next().map(|f| f.to_uppercase().chain(c).collect::<String>()).unwrap_or_default()
+            c.next()
+                .map(|f| f.to_uppercase().chain(c).collect::<String>())
+                .unwrap_or_default()
         })
         .collect()
 }
@@ -394,7 +411,8 @@ fn referenced_types(files: &[ParsedFile]) -> BTreeSet<String> {
     }
     impl V {
         fn note(&mut self, name: String) {
-            if name.starts_with(|c: char| c.is_ascii_uppercase()) && self.own.last() != Some(&name) {
+            if name.starts_with(|c: char| c.is_ascii_uppercase()) && self.own.last() != Some(&name)
+            {
                 self.out.insert(name);
             }
         }
@@ -452,7 +470,10 @@ fn referenced_types(files: &[ParsedFile]) -> BTreeSet<String> {
             }
         }
     }
-    let mut v = V { own: Vec::new(), out: BTreeSet::new() };
+    let mut v = V {
+        own: Vec::new(),
+        out: BTreeSet::new(),
+    };
     for f in files {
         v.visit_file(&f.ast);
     }
@@ -549,7 +570,9 @@ pub fn run(
     let orphaned = |d: &crate::index::Defn| -> bool {
         d.kind == "impl-fn"
             && !d.in_trait_impl
-            && d.owner.as_deref().is_some_and(|t| declared_types.contains(t) && !referenced.contains(t))
+            && d.owner
+                .as_deref()
+                .is_some_and(|t| declared_types.contains(t) && !referenced.contains(t))
     };
     // The names under which a call keeps `d` alive: its own, and for a
     // `#[server]` fn its generated struct as a type or a bare identifier.
@@ -588,7 +611,10 @@ pub fn run(
         .filter(|d| reportable(d) && !is_called(d, &called))
         .map(|d| (d.kind, d, None))
         .collect();
-    let orphan_rows = hits.iter().filter(|h| orphaned(h.1) && called.contains(&h.1.name)).count();
+    let orphan_rows = hits
+        .iter()
+        .filter(|h| orphaned(h.1) && called.contains(&h.1.name))
+        .count();
 
     // Deleting a dead `pub fn` exposes the private helpers only it called, and
     // deleting those exposes theirs. Verified locally that rustc's own
@@ -704,13 +730,21 @@ pub fn run(
         |h| crate::suppress::Site::keyed(h.1.file.as_str(), h.1.line, h.1.name.as_str()),
         |h| h.2.is_none(),
     );
-    hits.sort_by(|a, b| a.1.file.cmp(&b.1.file).then_with(|| a.1.line.cmp(&b.1.line)));
+    hits.sort_by(|a, b| {
+        a.1.file
+            .cmp(&b.1.file)
+            .then_with(|| a.1.line.cmp(&b.1.line))
+    });
 
     // Files no target root reaches through `mod`: never compiled, so dead as a
     // whole, and already left out of every check including the rows above —
     // their items calling one another kept them off this list before
     // (FIELD_REPORTS 2026-12-06 #15). No visibility applies to a file.
-    let mut orphans: Vec<String> = if vis.is_none() { crate::orphans::found() } else { Vec::new() };
+    let mut orphans: Vec<String> = if vis.is_none() {
+        crate::orphans::found()
+    } else {
+        Vec::new()
+    };
     ctx.retain_changed(&mut orphans, |f| f.as_str());
 
     // The summary counts the whole result set; `--top` only bounds the list.
@@ -774,8 +808,7 @@ pub fn run(
         // Rows for the fraction, distinct names for the list: two items can
         // wear one name, and both rows are equally undeletable.
         let mut affected = 0usize;
-        let mut named: std::collections::BTreeMap<&str, usize> =
-            std::collections::BTreeMap::new();
+        let mut named: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
         for (_, d, _) in &hits {
             // A file importing an item it also defines is the `use self::…`
             // shape, not a reference a deletion has to reach.

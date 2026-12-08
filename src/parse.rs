@@ -40,9 +40,54 @@ pub struct EnumDef {
 pub struct Derived {
     idents: std::sync::OnceLock<std::collections::HashSet<String>>,
     enums: std::sync::OnceLock<Vec<EnumDef>>,
+    /// The file says in its leading comments that a program wrote it (see
+    /// [`is_generated_source`]). Read from the source, which `syn` drops the
+    /// comments of, so it is set where the file is read and false elsewhere.
+    generated: bool,
+}
+
+impl Derived {
+    /// The facts known as soon as the source is read, before any parse.
+    pub fn of_source(source: &str) -> Derived {
+        Derived {
+            generated: is_generated_source(source),
+            ..Default::default()
+        }
+    }
+}
+
+/// Does `source` carry a generated-file marker in its leading comments?
+///
+/// The markers are the ones other tools already honour: `@generated` (rustfmt's
+/// `format_generated_files`, Phabricator, GitHub linguist) and Go's
+/// `Code generated … DO NOT EDIT.`. Only the comment block before the first
+/// line of code is read, so a string or a comment further down that mentions
+/// the marker does not make a hand-written file generated. A generated file is
+/// never edited, so the replication checks have nothing to ask of its bodies
+/// against each other (FIELD_REPORTS 2026-12-07 #55).
+pub fn is_generated_source(source: &str) -> bool {
+    for line in source.lines() {
+        let t = line.trim();
+        if t.is_empty() {
+            continue;
+        }
+        let comment = t.starts_with("//") || t.starts_with("/*") || t.starts_with('*');
+        if !comment {
+            return false;
+        }
+        if t.contains("@generated") || (t.contains("Code generated") && t.contains("DO NOT EDIT")) {
+            return true;
+        }
+    }
+    false
 }
 
 impl ParsedFile {
+    /// Did a program write this file? See [`is_generated_source`].
+    pub fn is_generated(&self) -> bool {
+        self.derived.generated
+    }
+
     /// Does this file spell `name` as an identifier anywhere — macro bodies
     /// included, since the enum scanners parse those too?
     ///
@@ -133,8 +178,7 @@ pub fn build_walker(root: &Path, excludes: &[String]) -> anyhow::Result<ignore::
 /// out of a production scan, `None` for production code left out of a test scan.
 type Skip = (PathBuf, Option<TestReason>);
 
-static SCOPE_SKIPPED: std::sync::Mutex<Option<(PathBuf, Vec<Skip>)>> =
-    std::sync::Mutex::new(None);
+static SCOPE_SKIPPED: std::sync::Mutex<Option<(PathBuf, Vec<Skip>)>> = std::sync::Mutex::new(None);
 
 /// The test-support crates the last scan classified from the dependency graph,
 /// for the note that has to name them.
@@ -203,7 +247,7 @@ pub fn parse_excluded() -> Vec<ParsedFile> {
                 path: path.clone(),
                 ast,
                 module: module_path_for(root, path),
-                derived: Default::default(),
+                derived: Derived::of_source(&source),
             })
         })
         .collect()
@@ -255,9 +299,9 @@ fn test_reason(path: &Path, root: &Path, ws: &crate::workspace::Workspace) -> Op
     match ws.verdict(path) {
         crate::workspace::Verdict::TestSupport => Some(TestReason::TestSupportCrate),
         crate::workspace::Verdict::Production => None,
-        crate::workspace::Verdict::Unknown => {
-            crate_name_of(path).filter(|n| name_says_test_support(n)).map(|_| TestReason::TestCrateName)
-        }
+        crate::workspace::Verdict::Unknown => crate_name_of(path)
+            .filter(|n| name_says_test_support(n))
+            .map(|_| TestReason::TestCrateName),
     }
 }
 
@@ -342,7 +386,7 @@ pub fn parse_dir(
                     path: path.to_path_buf(),
                     ast,
                     module,
-                    derived: Default::default(),
+                    derived: Derived::of_source(&source),
                 });
             }
             Err(e) => {
@@ -370,7 +414,9 @@ pub fn parse_dir(
             .collect();
         names.sort_unstable();
         names.dedup();
-        *TEST_SUPPORT_CRATES.lock().unwrap_or_else(|e| e.into_inner()) = names;
+        *TEST_SUPPORT_CRATES
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = names;
     }
     if scope != Scope::All {
         *SCOPE_SKIPPED.lock().unwrap_or_else(|e| e.into_inner()) =
@@ -532,21 +578,12 @@ fn looks_like_test_named(p: &Path) -> bool {
 /// through scaffolding's normal edges (see [`crate::workspace`]).
 pub(crate) fn name_says_test_support(name: &str) -> bool {
     // Compare on `-`; Cargo lets either spelling name the same package.
-    name.replace('_', "-")
-        .split('-')
-        .any(|w| {
-            matches!(
-                w,
-                "test"
-                    | "tests"
-                    | "testing"
-                    | "testkit"
-                    | "testutil"
-                    | "testutils"
-                    | "mock"
-                    | "mocks"
-            )
-        })
+    name.replace('_', "-").split('-').any(|w| {
+        matches!(
+            w,
+            "test" | "tests" | "testing" | "testkit" | "testutil" | "testutils" | "mock" | "mocks"
+        )
+    })
 }
 
 /// Where a file scanned on its own takes its module path from, with the file
@@ -557,14 +594,16 @@ pub(crate) fn name_says_test_support(name: &str) -> bool {
 /// with `git show`), which has no module to recover.
 fn single_file_base(file: &Path) -> Option<(PathBuf, PathBuf)> {
     let abs = std::fs::canonicalize(file).ok()?;
-    if let Some(cwd) = std::env::current_dir().ok().and_then(|d| std::fs::canonicalize(d).ok()) {
+    if let Some(cwd) = std::env::current_dir()
+        .ok()
+        .and_then(|d| std::fs::canonicalize(d).ok())
+    {
         if abs.starts_with(&cwd) {
             return Some((abs, cwd));
         }
     }
     let krate = abs.parent()?.ancestors().find(|d| {
-        std::fs::read_to_string(d.join("Cargo.toml"))
-            .is_ok_and(|m| package_name(&m).is_some())
+        std::fs::read_to_string(d.join("Cargo.toml")).is_ok_and(|m| package_name(&m).is_some())
     })?;
     let krate = krate.to_path_buf();
     Some((abs, krate))
@@ -625,7 +664,9 @@ fn package_name(manifest: &str) -> Option<String> {
 /// a `#[test]` / `#[bench]` attribute (those imply test scope).
 fn strip_dead_cfg_items(items: &mut Vec<syn::Item>, env: &CfgEnv) {
     items.retain(|item| {
-        let Some(attrs) = item_attrs(item) else { return true; };
+        let Some(attrs) = item_attrs(item) else {
+            return true;
+        };
         // Always strip #[test]/#[bench]/etc. when test is not set.
         if !env.bools.contains("test") && has_test_attr(attrs) {
             return false;
@@ -671,16 +712,17 @@ mod tests {
 
     #[test]
     fn enums_finds_nested_declarations_and_the_sealed_marker() {
-        let f = pf(
-            "pub enum Top { A, B }\n\
+        let f = pf("pub enum Top { A, B }\n\
              mod inner {\n    /// unruster: sealed\n    pub enum Deep { X }\n}\n\
-             fn f() { enum Local { L } }\n",
-        );
+             fn f() { enum Local { L } }\n");
         let names: Vec<(&str, usize, bool)> = f
             .enums()
             .iter()
             .map(|e| (e.name.as_str(), e.variants.len(), e.sealed))
             .collect();
-        assert_eq!(names, [("Top", 2, false), ("Deep", 1, true), ("Local", 1, false)]);
+        assert_eq!(
+            names,
+            [("Top", 2, false), ("Deep", 1, true), ("Local", 1, false)]
+        );
     }
 }

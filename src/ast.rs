@@ -170,8 +170,10 @@ impl ScopeTracker {
     pub fn enter_fn(&mut self, name: impl Into<String>, span: (usize, usize)) {
         self.fn_stack.push(name.into());
         self.fn_span_stack.push(span);
-        self.fn_depth_stack
-            .push((self.mod_stack.len(), self.impl_stack.len() + self.trait_stack.len()));
+        self.fn_depth_stack.push((
+            self.mod_stack.len(),
+            self.impl_stack.len() + self.trait_stack.len(),
+        ));
     }
     pub fn leave_fn(&mut self) {
         self.fn_stack.pop();
@@ -280,12 +282,7 @@ pub struct Extent {
 /// has no one trait for "this item's attributes" — [`item_attrs`] covers
 /// `syn::Item` and nothing else, while impl/trait members carry their own.
 pub fn extent_of<T: Spanned>(node: &T, attrs: &[syn::Attribute], decl: usize) -> Extent {
-    let doc_start = attrs
-        .iter()
-        .map(line_of)
-        .min()
-        .unwrap_or(decl)
-        .min(decl);
+    let doc_start = attrs.iter().map(line_of).min().unwrap_or(decl).min(decl);
     Extent {
         doc_start,
         decl,
@@ -551,7 +548,11 @@ pub fn type_to_string(t: &syn::Type) -> String {
         ),
         syn::Type::Ptr(p) => format!(
             "*{}{}",
-            if p.mutability.is_some() { "mut " } else { "const " },
+            if p.mutability.is_some() {
+                "mut "
+            } else {
+                "const "
+            },
             type_to_string(&p.elem)
         ),
         syn::Type::Tuple(t) => {
@@ -580,7 +581,9 @@ pub fn type_to_string(t: &syn::Type) -> String {
 
 /// `Trait + Send + 'a` for an `impl`/`dyn` bound list. Empty renders `_`, which
 /// is unreachable in valid source but keeps `impl `/`dyn ` from ending bare.
-fn bounds_to_string(bounds: &syn::punctuated::Punctuated<syn::TypeParamBound, syn::Token![+]>) -> String {
+fn bounds_to_string(
+    bounds: &syn::punctuated::Punctuated<syn::TypeParamBound, syn::Token![+]>,
+) -> String {
     let parts: Vec<String> = bounds
         .iter()
         .map(|b| match b {
@@ -666,7 +669,11 @@ pub fn has_test_attr(attrs: &[syn::Attribute]) -> bool {
     for a in attrs {
         let p = a.path();
         // Direct `#[test]` / `#[bench]` / `#[tokio::test]` etc.
-        let last = p.segments.last().map(|s| s.ident.to_string()).unwrap_or_default();
+        let last = p
+            .segments
+            .last()
+            .map(|s| s.ident.to_string())
+            .unwrap_or_default();
         if last == "test" || last == "bench" {
             return true;
         }
@@ -757,7 +764,11 @@ fn macro_is_unwritten(m: &syn::Macro) -> bool {
 /// a project whose macOS shell talks to the core over a hand-written C API,
 /// that was the whole FFI crate — 30 of one audit's 77 gating rows, none of
 /// them actionable, on the check whose every row is gating.
-pub fn is_abi_export(attrs: &[syn::Attribute], sig: &syn::Signature, vis: &syn::Visibility) -> bool {
+pub fn is_abi_export(
+    attrs: &[syn::Attribute],
+    sig: &syn::Signature,
+    vis: &syn::Visibility,
+) -> bool {
     let named = |a: &syn::Attribute| {
         let p = a.path();
         if p.is_ident("no_mangle") || p.is_ident("export_name") {
@@ -1377,7 +1388,10 @@ mod shared_predicate_tests {
         // what the parser inserted, `peel_expr` also removes what changes the
         // *reference* but not the value.
         assert!(matches!(peel_grouping(&expr("((x))")), syn::Expr::Path(_)));
-        assert!(matches!(peel_grouping(&expr("&x")), syn::Expr::Reference(_)));
+        assert!(matches!(
+            peel_grouping(&expr("&x")),
+            syn::Expr::Reference(_)
+        ));
         assert!(matches!(peel_expr(&expr("&(*x)")), syn::Expr::Path(_)));
         assert!(matches!(peel_expr(&expr("*(&x)")), syn::Expr::Path(_)));
     }
@@ -1433,7 +1447,15 @@ mod shared_predicate_tests {
     fn the_logging_name_test_is_shape_based_not_an_allow_list() {
         // Every project spells its logger differently; an allow-list silently
         // fails on the next one.
-        for n in ["log", "dbg_log", "macos_warn", "warn", "report_err", "eprintln", "panic"] {
+        for n in [
+            "log",
+            "dbg_log",
+            "macos_warn",
+            "warn",
+            "report_err",
+            "eprintln",
+            "panic",
+        ] {
             assert!(looks_like_logging(n), "{} should read as logging", n);
         }
         for n in ["push", "insert", "len", "collect", "name"] {

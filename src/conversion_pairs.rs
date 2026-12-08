@@ -4,8 +4,8 @@ use syn::visit::{self, Visit};
 
 use crate::ast::{line_of_span, type_last_segment};
 use crate::context::AnalysisCtx;
-use crate::parse::display_path;
 use crate::emit::{row, site};
+use crate::parse::display_path;
 
 #[derive(Debug, Clone)]
 struct FromImpl {
@@ -97,11 +97,7 @@ pub fn run(ctx: &AnalysisCtx) -> anyhow::Result<usize> {
     // outlive the call.
     let mut pairs: Vec<(FromImpl, FromImpl, String)> = Vec::new();
     for fi in &impls {
-        let key_reverse = (
-            fi.trait_name.clone(),
-            fi.dst.clone(),
-            fi.src.clone(),
-        );
+        let key_reverse = (fi.trait_name.clone(), fi.dst.clone(), fi.src.clone());
         if fi.src == fi.dst {
             continue;
         }
@@ -164,7 +160,12 @@ pub fn run(ctx: &AnalysisCtx) -> anyhow::Result<usize> {
                 "at" => site(&forward.file, forward.line),
                 "reverse_at" => site(&reverse.file, reverse.line),
             );
-            ctx.suggest("conversion-pairs", Some(key), today, (&forward.file, forward.line));
+            ctx.suggest(
+                "conversion-pairs",
+                Some(key),
+                today,
+                (&forward.file, forward.line),
+            );
         }
     }
     ctx.out.summary(&format!(

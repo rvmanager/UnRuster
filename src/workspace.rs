@@ -139,9 +139,7 @@ impl Workspace {
         let mut out: Vec<String> = self
             .by_dir
             .iter()
-            .filter(|(dir, _)| {
-                std::fs::canonicalize(dir).is_ok_and(|d| !d.starts_with(&root))
-            })
+            .filter(|(dir, _)| std::fs::canonicalize(dir).is_ok_and(|d| !d.starts_with(&root)))
             .map(|(_, name)| name.clone())
             .collect();
         out.sort_unstable();
@@ -463,7 +461,10 @@ mod tests {
             pkg("harness", &["harness-test-helpers"], &[]),
             pkg("harness-test-helpers", &[], &[]),
         ]);
-        assert_eq!(ws.test_support_crates(), vec!["harness", "harness-test-helpers"]);
+        assert_eq!(
+            ws.test_support_crates(),
+            vec!["harness", "harness-test-helpers"]
+        );
     }
 
     /// FIELD_REPORTS 2026-12-07 #50: a test crate dev-depends on a
@@ -479,8 +480,14 @@ mod tests {
             pkg("other", &[], &[]),
         ]);
         assert_eq!(ws.test_support_crates(), vec!["sim"]);
-        assert_eq!(ws.verdict(Path::new("store/src/lib.rs")), Verdict::Production);
-        assert_eq!(ws.verdict(Path::new("wire/src/lib.rs")), Verdict::Production);
+        assert_eq!(
+            ws.verdict(Path::new("store/src/lib.rs")),
+            Verdict::Production
+        );
+        assert_eq!(
+            ws.verdict(Path::new("wire/src/lib.rs")),
+            Verdict::Production
+        );
     }
 
     /// A crate that production code also depends on normally is production,
@@ -518,7 +525,10 @@ mod tests {
     /// An incoming *normal* edge is evidence, and it is what outranks a name.
     #[test]
     fn a_normally_depended_on_crate_is_positively_production() {
-        let ws = classify(vec![pkg("app", &["core-tests"], &[]), pkg("core-tests", &[], &[])]);
+        let ws = classify(vec![
+            pkg("app", &["core-tests"], &[]),
+            pkg("core-tests", &[], &[]),
+        ]);
         assert_eq!(
             ws.verdict(Path::new("core-tests/src/lib.rs")),
             Verdict::Production
@@ -528,8 +538,14 @@ mod tests {
 
     #[test]
     fn a_file_with_no_manifest_above_it_is_unknown() {
-        let ws = classify(vec![pkg("app", &[], &["harness"]), pkg("harness", &[], &[])]);
-        assert_eq!(ws.verdict(Path::new("elsewhere/src/lib.rs")), Verdict::Unknown);
+        let ws = classify(vec![
+            pkg("app", &[], &["harness"]),
+            pkg("harness", &[], &[]),
+        ]);
+        assert_eq!(
+            ws.verdict(Path::new("elsewhere/src/lib.rs")),
+            Verdict::Unknown
+        );
     }
 
     // ── manifest reading ──────────────────────────────────────────────────
@@ -567,7 +583,9 @@ mod tests {
             "#,
         );
         assert_eq!(m.name.as_deref(), Some("app"));
-        for d in ["inline", "plain", "dotted", "subtable", "builder", "unixdep"] {
+        for d in [
+            "inline", "plain", "dotted", "subtable", "builder", "unixdep",
+        ] {
             assert!(m.normal.contains(d), "missing normal dep {d}: {m:?}");
         }
         for d in ["harness", "windev"] {

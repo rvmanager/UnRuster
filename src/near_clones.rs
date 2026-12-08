@@ -141,7 +141,11 @@ impl Pair<'_> {
         let dictated = if self.dictated { 0.20 } else { 0.0 };
         // Same weight, same reasoning: a per-RPC wrapper surface has one body
         // per method because the generated client has one method per RPC.
-        let self_named = if self.self_named || self.sql_only || self.subject_only { 0.20 } else { 0.0 };
+        let self_named = if self.self_named || self.sql_only || self.subject_only {
+            0.20
+        } else {
+            0.0
+        };
         (raw - dictated - self_named).clamp(0.0, 1.0)
     }
 
@@ -185,7 +189,10 @@ impl Pair<'_> {
 /// names its own binary (FIELD_REPORTS 2026-12-06 #18).
 fn self_named(a: &BodyFact, b: &BodyFact, diffs: &[(&str, &str)]) -> bool {
     fn norm(s: &str) -> String {
-        s.chars().filter(|c| *c != '_' && *c != '-').flat_map(char::to_lowercase).collect()
+        s.chars()
+            .filter(|c| *c != '_' && *c != '-')
+            .flat_map(char::to_lowercase)
+            .collect()
     }
     let crate_name = |f: &str| {
         let c = crate::concepts::crate_of(f);
@@ -200,9 +207,14 @@ fn self_named(a: &BodyFact, b: &BodyFact, diffs: &[(&str, &str)]) -> bool {
     }
     let own = |leaf: &str, ids: &[String], other: &[String]| {
         let l = norm(leaf);
-        ids.iter().zip(other).any(|(i, o)| i != o && !i.is_empty() && l.contains(i.as_str()))
+        ids.iter()
+            .zip(other)
+            .any(|(i, o)| i != o && !i.is_empty() && l.contains(i.as_str()))
     };
-    !diffs.is_empty() && diffs.iter().all(|(x, y)| own(x, &ids_a, &ids_b) && own(y, &ids_b, &ids_a))
+    !diffs.is_empty()
+        && diffs
+            .iter()
+            .all(|(x, y)| own(x, &ids_a, &ids_b) && own(y, &ids_b, &ids_a))
 }
 
 /// Is every difference a whole SQL statement, one string literal against
@@ -213,9 +225,20 @@ fn self_named(a: &BodyFact, b: &BodyFact, diffs: &[(&str, &str)]) -> bool {
 /// predicate one statement has and its twin lacks is worth a reader's look.
 fn sql_only(diffs: &[(&str, &str)]) -> bool {
     fn statement(leaf: &str) -> bool {
-        let body = leaf.trim_start_matches('r').trim_matches('#').trim_matches('"').trim_start();
-        let head: String = body.chars().take_while(|c| c.is_ascii_alphabetic()).collect::<String>().to_ascii_uppercase();
-        matches!(head.as_str(), "SELECT" | "INSERT" | "UPDATE" | "DELETE" | "WITH" | "UPSERT" | "MERGE")
+        let body = leaf
+            .trim_start_matches('r')
+            .trim_matches('#')
+            .trim_matches('"')
+            .trim_start();
+        let head: String = body
+            .chars()
+            .take_while(|c| c.is_ascii_alphabetic())
+            .collect::<String>()
+            .to_ascii_uppercase();
+        matches!(
+            head.as_str(),
+            "SELECT" | "INSERT" | "UPDATE" | "DELETE" | "WITH" | "UPSERT" | "MERGE"
+        )
     }
     !diffs.is_empty() && diffs.iter().all(|(a, b)| statement(a) && statement(b))
 }
@@ -236,10 +259,13 @@ fn subject_only(a: &BodyFact, b: &BodyFact, diffs: &[(&str, &str)]) -> bool {
     /// Under the token count at which `bulk` saturates: not a substantial body.
     const SHORT: usize = 40;
     fn name(leaf: &str) -> bool {
-        leaf.chars().next().is_some_and(|c| c.is_alphabetic() || c == '_')
+        leaf.chars()
+            .next()
+            .is_some_and(|c| c.is_alphabetic() || c == '_')
             && leaf.chars().all(|c| c.is_alphanumeric() || c == '_')
     }
-    let once = |leaves: &[String], leaf: &str| leaves.iter().filter(|l| l.as_str() == leaf).count() == 1;
+    let once =
+        |leaves: &[String], leaf: &str| leaves.iter().filter(|l| l.as_str() == leaf).count() == 1;
     a.tokens < SHORT
         && !diffs.is_empty()
         && diffs
@@ -352,6 +378,9 @@ pub fn run_counted(ctx: &AnalysisCtx, corpus: &Corpus, opts: &Opts) -> anyhow::R
     }
     let scanned: usize = buckets.values().map(Vec::len).sum();
 
+    // Two bodies both in generated files are no pair: neither can be edited by
+    // hand (#55). Left out as edges, so they cannot carry a family either.
+    let generated = ctx.generated_files();
     let mut pairs: Vec<Pair> = Vec::new();
     let mut skipped_buckets = 0usize;
     let mut skipped_bodies = 0usize;
@@ -373,6 +402,9 @@ pub fn run_counted(ctx: &AnalysisCtx, corpus: &Corpus, opts: &Opts) -> anyhow::R
                 // Zero differences is an exact clone; `clones` owns those, and
                 // reporting them here would double-count every one of them.
                 if diffs.is_empty() || diffs.len() > opts.max_diff {
+                    continue;
+                }
+                if generated.contains(&members[i].file) && generated.contains(&members[j].file) {
                     continue;
                 }
                 edges.push((diffs.len(), i, j));
@@ -432,9 +464,7 @@ pub fn run_counted(ctx: &AnalysisCtx, corpus: &Corpus, opts: &Opts) -> anyhow::R
                 crate::suppress::Site::keyed(p.b.file.as_str(), p.b.line, &p.label),
             ]
         },
-        |p| {
-            p.score(opts.max_diff) >= opts.min_score && p.score(opts.max_diff) >= GATING_SCORE
-        },
+        |p| p.score(opts.max_diff) >= opts.min_score && p.score(opts.max_diff) >= GATING_SCORE,
     );
 
     let below = {
@@ -582,7 +612,10 @@ mod tests {
     /// comparison would be lining up unrelated leaves.
     #[test]
     fn a_pair_differing_only_in_its_sql_statement_is_driver_shaped() {
-        let diffs = [(r##"r#" UPDATE a SET x = $2 WHERE id = $1 "#"##, r##"r#" UPDATE b SET y = $2 WHERE id = $1 "#"##)];
+        let diffs = [(
+            r##"r#" UPDATE a SET x = $2 WHERE id = $1 "#"##,
+            r##"r#" UPDATE b SET y = $2 WHERE id = $1 "#"##,
+        )];
         assert!(sql_only(&diffs));
         assert!(!sql_only(&[("\"users\"", "\"orders\"")]));
     }
@@ -590,13 +623,25 @@ mod tests {
     #[test]
     fn restructured_code_is_not_a_near_clone() {
         let c = bodies(&[
-            ("src/a.rs", "fn f(x: T) -> u32 { let y = x.a(); y + x.b() + x.c() }"),
-            ("src/b.rs", "fn g(x: T) -> u32 { x.a() + x.b() + x.c() + 1 }"),
+            (
+                "src/a.rs",
+                "fn f(x: T) -> u32 { let y = x.a(); y + x.b() + x.c() }",
+            ),
+            (
+                "src/b.rs",
+                "fn g(x: T) -> u32 { x.a() + x.b() + x.c() + 1 }",
+            ),
         ]);
         assert_ne!(c.bodies[0].skeleton, c.bodies[1].skeleton);
     }
 
-    fn pair<'a>(a: &'a BodyFact, b: &'a BodyFact, diffs: usize, tokens: usize, named: bool) -> Pair<'a> {
+    fn pair<'a>(
+        a: &'a BodyFact,
+        b: &'a BodyFact,
+        diffs: usize,
+        tokens: usize,
+        named: bool,
+    ) -> Pair<'a> {
         Pair {
             a,
             b,
@@ -681,7 +726,10 @@ mod tests {
         // nodes has two edges; both cheap ones must win.
         let kept = spanning_pairs(vec![(2, 0, 1), (1, 0, 2), (1, 1, 2)], 3);
         assert_eq!(kept.len(), 2);
-        assert!(!kept.contains(&(0, 1)), "the expensive edge should be dropped");
+        assert!(
+            !kept.contains(&(0, 1)),
+            "the expensive edge should be dropped"
+        );
     }
 
     /// Per-variant trait boilerplate must not crowd the gate — 42 of 82 pairs

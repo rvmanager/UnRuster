@@ -120,10 +120,18 @@ fn populate_hits(ctx: &AnalysisCtx, call_source: &[ParsedFile]) {
     // "0 orphaned" while a third of it had stopped mattering.
     for (mode, cfg) in [
         (HitMode::Gating, crate::audit::BatteryConfig::gating()),
-        (HitMode::BelowAudit, crate::audit::BatteryConfig::permissive()),
+        (
+            HitMode::BelowAudit,
+            crate::audit::BatteryConfig::permissive(),
+        ),
     ] {
         ctx.suppressions.set_hit_mode(mode);
-        crate::audit::run_silent_battery(&probe, call_source, cfg, &crate::audit::Selection::default());
+        crate::audit::run_silent_battery(
+            &probe,
+            call_source,
+            cfg,
+            &crate::audit::Selection::default(),
+        );
     }
     ctx.suppressions.set_hit_mode(HitMode::Gating);
 }
@@ -316,12 +324,7 @@ fn note_groupable(ctx: &AnalysisCtx, all: &[Waiver]) {
         "(note: {} site(s) carry one waiver per check where a single group key would do — \
          {}{})",
         pairs.len(),
-        pairs
-            .iter()
-            .take(3)
-            .cloned()
-            .collect::<Vec<_>>()
-            .join(", "),
+        pairs.iter().take(3).cloned().collect::<Vec<_>>().join(", "),
         if pairs.len() > 3 { ", …" } else { "" }
     ));
 }
@@ -379,9 +382,14 @@ fn list(ctx: &AnalysisCtx, chosen: &[&Waiver], opts: &WaiverOpts) {
     let widest = all.iter().map(|w| w.hits()).max().unwrap_or(0);
     let mut by_check: BTreeMap<&str, usize> = BTreeMap::new();
     for w in all {
-        *by_check.entry(w.check.as_deref().unwrap_or("(legacy)")).or_insert(0) += 1;
+        *by_check
+            .entry(w.check.as_deref().unwrap_or("(legacy)"))
+            .or_insert(0) += 1;
     }
-    let breakdown: Vec<String> = by_check.iter().map(|(k, n)| format!("{}={}", k, n)).collect();
+    let breakdown: Vec<String> = by_check
+        .iter()
+        .map(|(k, n)| format!("{}={}", k, n))
+        .collect();
     ctx.out.summary(&format!(
         "({} of {} waiver(s) shown; {}; {} item-scoped; {} orphaned — earning nothing in \
          `audit` ({} suppress nothing at all, {} only below audit thresholds{}{}); {} legacy; \
@@ -439,7 +447,11 @@ fn list(ctx: &AnalysisCtx, chosen: &[&Waiver], opts: &WaiverOpts) {
             w.check.as_deref().unwrap_or(""),
             w.key.as_deref().unwrap_or(""),
             w.check.as_deref().unwrap_or(""),
-            w.near_keys().iter().map(|k| format!("`{k}`")).collect::<Vec<_>>().join(", "),
+            w.near_keys()
+                .iter()
+                .map(|k| format!("`{k}`"))
+                .collect::<Vec<_>>()
+                .join(", "),
         ));
     }
     if sub_threshold > 0 && opts.orphaned && !opts.include_below_audit {
@@ -522,7 +534,11 @@ fn mutate(
                 w.file,
                 w.comment_line,
                 w.check.as_deref().unwrap_or(""),
-                w.near_keys().iter().map(|k| format!("`{k}`")).collect::<Vec<_>>().join(", "),
+                w.near_keys()
+                    .iter()
+                    .map(|k| format!("`{k}`"))
+                    .collect::<Vec<_>>()
+                    .join(", "),
             ));
             continue;
         }
@@ -915,10 +931,7 @@ fn apply(ctx: &AnalysisCtx, source: &str, opts: &WaiverOpts) -> Result<usize> {
                     lines[a.line - 1] = rebuilt;
                 }
                 crate::suppress::Scope::Item => {
-                    let indent: String = target
-                        .chars()
-                        .take_while(|c| c.is_whitespace())
-                        .collect();
+                    let indent: String = target.chars().take_while(|c| c.is_whitespace()).collect();
                     let inserted = format!("{}{}", indent, comment);
                     preview(ctx, &file, a.line, &target, None);
                     ctx.out.line(&format!("+{}:{}: {}", file, a.line, inserted));
@@ -942,7 +955,11 @@ fn apply(ctx: &AnalysisCtx, source: &str, opts: &WaiverOpts) -> Result<usize> {
     ctx.out.summary(&format!(
         "({} waiver(s) {}{}{}{})",
         written,
-        if opts.write { "applied" } else { "would be applied" },
+        if opts.write {
+            "applied"
+        } else {
+            "would be applied"
+        },
         if refused.is_empty() {
             String::new()
         } else {

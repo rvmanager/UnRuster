@@ -481,6 +481,9 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let p = dir.join("not-a-baseline.tsv");
         std::fs::write(&p, "hello\n").unwrap();
-        assert!(read(&p).unwrap_err().to_string().contains("not an unruster baseline"));
+        assert!(read(&p)
+            .unwrap_err()
+            .to_string()
+            .contains("not an unruster baseline"));
     }
 }

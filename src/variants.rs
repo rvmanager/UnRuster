@@ -2,8 +2,8 @@ use syn::visit::{self, Visit};
 
 use crate::ast::{enum_variant_of_path, line_of, scope_visits, ScopeTracker};
 use crate::context::AnalysisCtx;
-use crate::parse::display_path;
 use crate::emit::{row, site};
+use crate::parse::display_path;
 
 #[derive(Debug, Clone)]
 struct VariantDef {
@@ -79,15 +79,19 @@ impl<'a> SiteVisitor<'a> {
     }
 
     fn line_of_path(p: &syn::Path) -> usize {
-        p.segments
-            .last()
-            .map(|s| line_of(&s.ident))
-            .unwrap_or(0)
+        p.segments.last().map(|s| line_of(&s.ident)).unwrap_or(0)
     }
 }
 
 impl<'ast, 'a> Visit<'ast> for SiteVisitor<'a> {
-    scope_visits!(item_mod, item_impl, item_trait, item_fn, impl_item_fn, trait_item_fn);
+    scope_visits!(
+        item_mod,
+        item_impl,
+        item_trait,
+        item_fn,
+        impl_item_fn,
+        trait_item_fn
+    );
 
     fn visit_arm(&mut self, a: &'ast syn::Arm) {
         let saved = self.in_pat;
@@ -301,7 +305,6 @@ fn run_one(
     }
     Ok(sites.len())
 }
-
 
 /// The sweep: every enum in the tree, one after another.
 fn run_all(ctx: &AnalysisCtx, bare: bool) -> anyhow::Result<usize> {

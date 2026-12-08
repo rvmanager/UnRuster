@@ -296,7 +296,12 @@ pub fn run_counted(ctx: &AnalysisCtx, corpus: &Corpus, opts: &Opts) -> anyhow::R
                     }
                 ));
             }
-            ctx.suggest("vocabulary", Some(&f.concept), today, (&f.item.file, f.item.line));
+            ctx.suggest(
+                "vocabulary",
+                Some(&f.concept),
+                today,
+                (&f.item.file, f.item.line),
+            );
         }
     }
 
@@ -362,8 +367,14 @@ mod tests {
     #[test]
     fn two_claimants_of_one_concept_are_both_reported() {
         let c = corpus_of(&[
-            ("src/a.rs", "/// unruster: concept(user.id)\npub struct UserId(u64);"),
-            ("src/b.rs", "/// unruster: concept(user.id)\npub struct Principal(u64);"),
+            (
+                "src/a.rs",
+                "/// unruster: concept(user.id)\npub struct UserId(u64);",
+            ),
+            (
+                "src/b.rs",
+                "/// unruster: concept(user.id)\npub struct Principal(u64);",
+            ),
         ]);
         let m = claims(&c);
         assert_eq!(m["user.id"].len(), 2);
@@ -388,7 +399,10 @@ mod tests {
     /// `//` line comment must not be mistaken for one.
     #[test]
     fn a_line_comment_is_not_a_declaration() {
-        let c = corpus_of(&[("src/a.rs", "// unruster: concept(user.id)\npub struct X(u64);")]);
+        let c = corpus_of(&[(
+            "src/a.rs",
+            "// unruster: concept(user.id)\npub struct X(u64);",
+        )]);
         assert_eq!(c.items[0].concept, None);
     }
 

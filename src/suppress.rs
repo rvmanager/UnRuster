@@ -391,7 +391,6 @@ impl Waiver {
     pub fn is_legacy(&self) -> bool {
         self.check.is_none()
     }
-
 }
 
 /// A finding offered up for suppression matching.
@@ -518,7 +517,9 @@ impl Suppressions {
             return false;
         };
         let covers = |w: &Waiver| {
-            site.line >= w.covers.0 && site.line <= w.covers.1 && check_matches(w.check.as_deref(), check)
+            site.line >= w.covers.0
+                && site.line <= w.covers.1
+                && check_matches(w.check.as_deref(), check)
         };
         // A finding another waiver on these lines already matches by its exact
         // key is that waiver's, not the misspelled target of one that matches
@@ -841,9 +842,7 @@ fn parse_head(line: &str) -> Option<Head> {
     let spaced = tail.trim_start();
     cursor += tail.len() - spaced.len();
     let mut date = None;
-    let tok_len = spaced
-        .find(char::is_whitespace)
-        .unwrap_or(spaced.len());
+    let tok_len = spaced.find(char::is_whitespace).unwrap_or(spaced.len());
     if let Some(d) = Date::parse(&spaced[..tok_len]) {
         date = Some(d);
         cursor += tok_len;
@@ -1133,7 +1132,12 @@ fn item_at(spans: &[ItemSpan], next_code: usize) -> Option<ItemSpan> {
         .iter()
         .copied()
         .filter(|s| s.header_start <= next_code && next_code <= s.keyword)
-        .max_by_key(|s| (s.last.saturating_sub(s.keyword), std::cmp::Reverse(s.keyword)))
+        .max_by_key(|s| {
+            (
+                s.last.saturating_sub(s.keyword),
+                std::cmp::Reverse(s.keyword),
+            )
+        })
 }
 
 // ---------------------------------------------------------------------------
@@ -1202,10 +1206,7 @@ fn scan_source(out: &mut Suppressions, display: &str, src: &str, spans: &FileSpa
         // reason that already started is prose, not a field.
         let mut date = head.date;
         while end + 1 < lines.len() && is_continuation(lines[end + 1]) {
-            let mut extra = lines[end + 1]
-                .trim_start()
-                .trim_start_matches('/')
-                .trim();
+            let mut extra = lines[end + 1].trim_start().trim_start_matches('/').trim();
             if date.is_none() && reason.is_empty() {
                 let tok = extra.find(char::is_whitespace).unwrap_or(extra.len());
                 if let Some(d) = Date::parse(&extra[..tok]) {
@@ -1291,7 +1292,13 @@ fn cites_field_report(reason: &str) -> bool {
         let rest = reason[i + m.len()..].trim_start();
         let date = rest.get(..10).unwrap_or("");
         let is_date = date.len() == 10
-            && date.char_indices().all(|(j, c)| if j == 4 || j == 7 { c == '-' } else { c.is_ascii_digit() });
+            && date.char_indices().all(|(j, c)| {
+                if j == 4 || j == 7 {
+                    c == '-'
+                } else {
+                    c.is_ascii_digit()
+                }
+            });
         is_date
             && rest[10..]
                 .trim_start()
@@ -1304,8 +1311,12 @@ fn cites_field_report(reason: &str) -> bool {
 mod tests {
     #[test]
     fn a_reason_cites_a_field_report_only_with_its_date_and_number() {
-        assert!(super::cites_field_report("unruster FIELD_REPORTS 2026-12-07 #36"));
-        assert!(super::cites_field_report("see FIELD_REPORTS  2026-01-01 #7, until fixed"));
+        assert!(super::cites_field_report(
+            "unruster FIELD_REPORTS 2026-12-07 #36"
+        ));
+        assert!(super::cites_field_report(
+            "see FIELD_REPORTS  2026-01-01 #7, until fixed"
+        ));
         assert!(!super::cites_field_report("lossless by construction"));
         assert!(!super::cites_field_report("FIELD_REPORTS #36"));
         assert!(!super::cites_field_report("FIELD_REPORTS 2026-12-07"));
@@ -1373,7 +1384,11 @@ mod tests {
     /// suppresses nothing. That shipped once, for the `.map_err(|_|)` key.
     #[test]
     fn waiver_roundtrip_survives_parenthesised_keys() {
-        let today = Date { y: 2026, m: 8, d: 6 };
+        let today = Date {
+            y: 2026,
+            m: 8,
+            d: 6,
+        };
         for (check, key) in EMITTED_KEYS {
             let spec = match key {
                 Some(k) => format!("{}/{}", check, k),
@@ -1440,11 +1455,14 @@ mod tests {
 
     /// Every `retain_unsuppressed("<name>"` / `suggest("<name>"` literal in
     /// `src/`, excluding this module (which names every check by construction).
+    /// Whitespace may stand between the `(` and the literal: rustfmt puts a
+    /// long call's first argument on a line of its own.
     fn checks_used_in_source() -> std::collections::BTreeSet<String> {
         const CALLS: &[&str] = &[
-            "retain_unsuppressed(\"",
-            "retain_unsuppressed_tiered(\"",
-            "suggest(\"",
+            "retain_unsuppressed(",
+            "retain_unsuppressed_tiered(",
+            "retain_unsuppressed_multi(",
+            "suggest(",
         ];
         let mut found = std::collections::BTreeSet::new();
         let mut stack = vec![std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src")];
@@ -1465,7 +1483,10 @@ mod tests {
                 for call in CALLS {
                     let mut rest = text.as_str();
                     while let Some(at) = rest.find(call) {
-                        let after = &rest[at + call.len()..];
+                        rest = rest[at + call.len()..].trim_start();
+                        let Some(after) = rest.strip_prefix('"') else {
+                            continue;
+                        };
                         match after.find('"') {
                             Some(end) => {
                                 found.insert(after[..end].to_string());
@@ -1532,7 +1553,14 @@ mod tests {
             .unwrap();
         assert_eq!(h.check.as_deref(), Some("divergence"));
         assert_eq!(h.key.as_deref(), Some("NodeContent::Group"));
-        assert_eq!(h.date, Some(Date { y: 2026, m: 8, d: 6 }));
+        assert_eq!(
+            h.date,
+            Some(Date {
+                y: 2026,
+                m: 8,
+                d: 6
+            })
+        );
         assert_eq!(h.reason, "structural edge");
         assert!(!h.trailing);
     }
@@ -1713,8 +1741,7 @@ mod tests {
         let w = &s.all()[0];
         assert_eq!(w.date, Date::parse("2026-08-15"));
         assert_eq!(
-            w.reason,
-            "two commands, one shape, deliberately parallel",
+            w.reason, "two commands, one shape, deliberately parallel",
             "the date must not survive into the reason"
         );
         assert_eq!(w.check.as_deref(), Some("near-clones"));
@@ -1806,7 +1833,8 @@ mod tests {
 
     #[test]
     fn matching_respects_check_and_key() {
-        let src = "// unruster: ok(divergence/NodeContent::Group) 2026-08-06 — structural\nfn f() {}\n";
+        let src =
+            "// unruster: ok(divergence/NodeContent::Group) 2026-08-06 — structural\nfn f() {}\n";
         let s = scan_str(src);
         assert!(s.matches("divergence", Site::keyed("f.rs", 2, "NodeContent::Group")));
         // Wrong variant, wrong check, and unkeyed findings must all survive.
@@ -1861,7 +1889,9 @@ mod tests {
     /// replaced — a malformed `date` is never allowed to invent an offset.
     #[test]
     fn unparseable_utc_offsets_fall_back_to_utc() {
-        for bad in ["", "0500", "+05:00", "+05000", "+0560", "+1500", "z0500", "+05a0"] {
+        for bad in [
+            "", "0500", "+05:00", "+05000", "+0560", "+1500", "z0500", "+05a0",
+        ] {
             assert_eq!(parse_utc_offset(bad), 0, "{bad} should have been rejected");
         }
     }

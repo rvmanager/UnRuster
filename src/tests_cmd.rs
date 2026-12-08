@@ -16,8 +16,8 @@ use syn::visit::{self, Visit};
 
 use crate::ast::{line_of, lit_str, scope_visits, ScopeTracker};
 use crate::context::AnalysisCtx;
-use crate::parse::{display_path, ParsedFile};
 use crate::emit::row;
+use crate::parse::{display_path, ParsedFile};
 
 #[derive(Debug)]
 struct TestInfo {
@@ -293,7 +293,6 @@ fn extract_string_array(e: &syn::Expr) -> Option<Vec<String>> {
     }
 }
 
-
 /// A subcommand looks like `lowercase-with-hyphens`, doesn't start with `-`,
 /// and contains no `/` or `.`.
 fn looks_like_subcommand(s: &str) -> bool {
@@ -461,18 +460,11 @@ pub fn run(
 /// "no test covers this subcommand" (worth knowing, and actionable) from "you
 /// typed a subcommand that does not exist" (a typo), and it offers nothing
 /// either way.
-fn filter_to(
-    ctx: &AnalysisCtx,
-    all: Vec<TestInfo>,
-    want: &str,
-) -> anyhow::Result<Vec<TestInfo>> {
+fn filter_to(ctx: &AnalysisCtx, all: Vec<TestInfo>, want: &str) -> anyhow::Result<Vec<TestInfo>> {
     // Owned: the failure path needs this list after `all` has been consumed by
     // the filter, and it is only built when the filter is in play.
     let covered: Vec<String> = {
-        let mut v: Vec<String> = all
-            .iter()
-            .filter_map(|t| t.subcommand.clone())
-            .collect();
+        let mut v: Vec<String> = all.iter().filter_map(|t| t.subcommand.clone()).collect();
         v.sort_unstable();
         v.dedup();
         v
@@ -504,7 +496,10 @@ fn filter_to(
             near.join(", ")
         ));
     }
-    Err(crate::context::TargetNotFound::err("tested subcommand", want))
+    Err(crate::context::TargetNotFound::err(
+        "tested subcommand",
+        want,
+    ))
 }
 
 /// One row per test: attr, `file:start-end`, qpath, and optionally the hint.
@@ -515,7 +510,11 @@ fn listing(
     only: Option<&str>,
     mentions: Option<&str>,
 ) -> anyhow::Result<usize> {
-    all.sort_by(|a, b| a.file.cmp(&b.file).then_with(|| a.line_start.cmp(&b.line_start)));
+    all.sort_by(|a, b| {
+        a.file
+            .cmp(&b.file)
+            .then_with(|| a.line_start.cmp(&b.line_start))
+    });
 
     if !ctx.summary {
         for t in &all {
@@ -555,7 +554,10 @@ fn listing(
     for t in &all {
         *by_attr.entry(t.attr).or_insert(0) += 1;
     }
-    let parts: Vec<String> = by_attr.iter().map(|(k, n)| format!("{}={}", k, n)).collect();
+    let parts: Vec<String> = by_attr
+        .iter()
+        .map(|(k, n)| format!("{}={}", k, n))
+        .collect();
     let scope = match (only, mentions) {
         (Some(s), Some(m)) => format!(" invoking `{}` and naming `{}`", s, m),
         (Some(s), None) => format!(" invoking `{}`", s),

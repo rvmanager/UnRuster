@@ -441,10 +441,18 @@ fn nested_fn_defns(ctx: &AnalysisCtx, query: &str) -> Vec<Defn> {
 
     let mut out = Vec::new();
     for outer in &outers {
-        let Some(file) = ctx.files.iter().find(|f| crate::parse::display_path(&f.path) == outer.file) else {
+        let Some(file) = ctx
+            .files
+            .iter()
+            .find(|f| crate::parse::display_path(&f.path) == outer.file)
+        else {
             continue;
         };
-        let mut v = V { want, within: (outer.line, outer.end), found: Vec::new() };
+        let mut v = V {
+            want,
+            within: (outer.line, outer.end),
+            found: Vec::new(),
+        };
         v.visit_file(&file.ast);
         for f in v.found {
             let decl = crate::ast::line_of(&f.sig.ident);
@@ -563,10 +571,9 @@ fn resolve(ctx: &AnalysisCtx, query: &str, opts: &ShowOpts) -> anyhow::Result<Ve
         let types: Vec<&Defn> = hits.iter().filter(|d| is_type(d.kind)).collect();
         if let [t] = types[..] {
             let own = t.name.clone();
-            if hits
-                .iter()
-                .all(|d| is_type(d.kind) || (d.kind == "impl" && d.owner.as_deref() == Some(own.as_str())))
-            {
+            if hits.iter().all(|d| {
+                is_type(d.kind) || (d.kind == "impl" && d.owner.as_deref() == Some(own.as_str()))
+            }) {
                 hits.retain(|d| is_type(d.kind));
             }
         }
@@ -629,7 +636,14 @@ fn note_impl_blocks(ctx: &AnalysisCtx, d: &Defn, opts: &ShowOpts) {
     // ambiguous the note's own command answered with every same-named type's
     // blocks, and a reader who narrowed it themselves — the thing every other
     // note here tells them to do — used to get nothing back.
-    let rerun = if ctx.idx.lookup(&d.name).iter().filter(|o| is_type(o.kind)).count() > 1 {
+    let rerun = if ctx
+        .idx
+        .lookup(&d.name)
+        .iter()
+        .filter(|o| is_type(o.kind))
+        .count()
+        > 1
+    {
         d.qpath.as_str()
     } else {
         d.name.as_str()
@@ -640,9 +654,14 @@ fn note_impl_blocks(ctx: &AnalysisCtx, d: &Defn, opts: &ShowOpts) {
             let fns = ctx
                 .idx
                 .iter()
-                .filter(|m| m.kind == "impl-fn" && m.file == i.file && i.line <= m.line && m.line <= i.end)
+                .filter(|m| {
+                    m.kind == "impl-fn" && m.file == i.file && i.line <= m.line && m.line <= i.end
+                })
                 .count();
-            format!("{} {}:{}-{} ({} fn(s))", i.qpath, i.file, i.line, i.end, fns)
+            format!(
+                "{} {}:{}-{} ({} fn(s))",
+                i.qpath, i.file, i.line, i.end, fns
+            )
         })
         .collect();
     ctx.out.note(&format!(
@@ -738,7 +757,12 @@ fn show_one(ctx: &AnalysisCtx, d: &Defn, opts: &ShowOpts) {
 /// `head -120`, which cut mid-variant, after which the reader analysed a
 /// truncated variant list without ever learning it was truncated. Arithmetic a
 /// reader has to do is a fact the tool did not report.
-fn note_size_and_route(ctx: &AnalysisCtx, d: &Defn, range: Option<(usize, usize)>, opts: &ShowOpts) {
+fn note_size_and_route(
+    ctx: &AnalysisCtx,
+    d: &Defn,
+    range: Option<(usize, usize)>,
+    opts: &ShowOpts,
+) {
     if !prints_source(opts.part) {
         return;
     }
@@ -765,7 +789,9 @@ fn note_size_and_route(ctx: &AnalysisCtx, d: &Defn, range: Option<(usize, usize)
     // lifting the cap and then cutting by hand. A reader who wanted less of a
     // long fn is offered less; one who wanted all of it is not warned about a
     // cut that will not happen.
-    let Some(budget) = cut_budget(opts.max_lines) else { return };
+    let Some(budget) = cut_budget(opts.max_lines) else {
+        return;
+    };
     if lines <= budget {
         return;
     }
@@ -796,7 +822,9 @@ const SKETCH_LINES: usize = 30;
 fn sketch_tail(ctx: &AnalysisCtx, file: &str, cut_from: usize, end: usize) {
     // unruster: ok(error-swallows/let-else-ok) 2026-12-06 — a sketch under a range `show`
     // has already printed; an unreadable file adds no sketch and changes nothing printed.
-    let Ok(src) = std::fs::read_to_string(file) else { return };
+    let Ok(src) = std::fs::read_to_string(file) else {
+        return;
+    };
     let lines: Vec<&str> = src.lines().collect();
     if cut_from == 0 || cut_from > end || end > lines.len() {
         return;
@@ -840,7 +868,10 @@ fn sketch_tail(ctx: &AnalysisCtx, file: &str, cut_from: usize, end: usize) {
         ctx.out.line(&format!("  {:>5}| {}", n, l));
     }
     if picked.len() > SKETCH_LINES {
-        ctx.out.line(&format!("  … {} more landmark(s)", picked.len() - SKETCH_LINES));
+        ctx.out.line(&format!(
+            "  … {} more landmark(s)",
+            picked.len() - SKETCH_LINES
+        ));
     }
 }
 

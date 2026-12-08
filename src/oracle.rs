@@ -95,7 +95,8 @@ pub fn sightings(files: &[SourceFile], name: &str) -> Vec<Sighting> {
                 // A callee is followed by `(`; a fn handed to a combinator is
                 // followed by `)` or `,`. Both are uses; neither is a
                 // definition, which `fn name` catches below.
-                let used = after.starts_with('(') || after.starts_with(')') || after.starts_with(',');
+                let used =
+                    after.starts_with('(') || after.starts_with(')') || after.starts_with(',');
                 if !used || defines_here(&line, at) {
                     continue;
                 }
@@ -280,7 +281,10 @@ mod tests {
     /// treated as proof that anything was called.
     #[test]
     fn a_variable_in_argument_position_is_not_a_call() {
-        let s = sightings(&f("fn go() { let far = 1; assert!(near > far, \"x\"); }"), "far");
+        let s = sightings(
+            &f("fn go() { let far = 1; assert!(near > far, \"x\"); }"),
+            "far",
+        );
         assert!(s.iter().all(|x| !x.call), "{:?}", s);
     }
 

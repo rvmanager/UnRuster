@@ -157,8 +157,8 @@ fn panics(block: &syn::Block) -> Panic {
             if m == "unwrap" || m == "expect" || m == "unwrap_err" || m == "expect_err" {
                 // `.expect("…")` carries its own invariant; a lock unwrap is the
                 // idiom. Neither demands a heading, both back one.
-                let self_documenting = m.starts_with("expect")
-                    || crate::panics::receiver_is_lock(&e.receiver);
+                let self_documenting =
+                    m.starts_with("expect") || crate::panics::receiver_is_lock(&e.receiver);
                 self.0 = self.0.max(if self_documenting {
                     Panic::Incidental
                 } else {
@@ -171,7 +171,12 @@ fn panics(block: &syn::Block) -> Panic {
             if let Some(last) = m.path.segments.last() {
                 if matches!(
                     last.ident.to_string().as_str(),
-                    "panic" | "unreachable" | "todo" | "unimplemented" | "assert" | "assert_eq"
+                    "panic"
+                        | "unreachable"
+                        | "todo"
+                        | "unimplemented"
+                        | "assert"
+                        | "assert_eq"
                         | "assert_ne"
                 ) {
                     self.0 = Panic::Explicit;
@@ -206,7 +211,11 @@ fn has_section(docs: &[String], heading: &str) -> bool {
     docs.iter().any(|l| {
         let t = l.trim();
         t.strip_prefix('#')
-            .map(|r| r.trim_start_matches('#').trim().eq_ignore_ascii_case(heading))
+            .map(|r| {
+                r.trim_start_matches('#')
+                    .trim()
+                    .eq_ignore_ascii_case(heading)
+            })
             .unwrap_or(false)
     })
 }
@@ -235,10 +244,11 @@ fn backticked_idents(docs: &[String]) -> Vec<String> {
             if inner.is_empty() || inner.len() > 40 {
                 continue;
             }
-            let ok = inner
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '_')
-                && inner.chars().next().is_some_and(|c| c.is_alphabetic() || c == '_');
+            let ok = inner.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                && inner
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c.is_alphabetic() || c == '_');
             if ok && !out.iter().any(|x: &String| x == inner) {
                 out.push(inner.to_string());
             }
@@ -325,7 +335,13 @@ struct DocVisitor<'a> {
 }
 
 impl DocVisitor<'_> {
-    fn check(&mut self, attrs: &[syn::Attribute], sig: &syn::Signature, body: Option<&syn::Block>, is_pub: bool) {
+    fn check(
+        &mut self,
+        attrs: &[syn::Attribute],
+        sig: &syn::Signature,
+        body: Option<&syn::Block>,
+        is_pub: bool,
+    ) {
         let docs = doc_lines(attrs);
         if docs.is_empty() {
             // An undocumented fn is undocumented, not drifted. There is no
@@ -563,7 +579,13 @@ pub fn run_counted(ctx: &AnalysisCtx, opts: &Opts) -> anyhow::Result<Counts> {
 fn panicking_fns(files: &[ParsedFile]) -> std::collections::HashSet<String> {
     struct V(std::collections::HashMap<String, bool>);
     impl V {
-        fn note(&mut self, attrs: &[syn::Attribute], sig: &syn::Signature, body: Option<&syn::Block>, _is_pub: bool) {
+        fn note(
+            &mut self,
+            attrs: &[syn::Attribute],
+            sig: &syn::Signature,
+            body: Option<&syn::Block>,
+            _is_pub: bool,
+        ) {
             let panics_here = body.is_some_and(|b| panics(b) != Panic::None)
                 || has_section(&doc_lines(attrs), "Panics");
             self.0
@@ -579,7 +601,10 @@ fn panicking_fns(files: &[ParsedFile]) -> std::collections::HashSet<String> {
     for f in files {
         v.visit_file(&f.ast);
     }
-    v.0.into_iter().filter(|(_, p)| *p).map(|(n, _)| n).collect()
+    v.0.into_iter()
+        .filter(|(_, p)| *p)
+        .map(|(n, _)| n)
+        .collect()
 }
 
 /// Does this body call (as a fn or a method) any of `names`?
@@ -588,7 +613,11 @@ fn calls_any(body: &syn::Block, names: &std::collections::HashSet<String>) -> bo
     impl<'ast> Visit<'ast> for V<'_> {
         fn visit_expr_call(&mut self, c: &'ast syn::ExprCall) {
             if let syn::Expr::Path(p) = &*c.func {
-                if p.path.segments.last().is_some_and(|s| self.0.contains(&s.ident.to_string())) {
+                if p.path
+                    .segments
+                    .last()
+                    .is_some_and(|s| self.0.contains(&s.ident.to_string()))
+                {
                     self.1 = true;
                 }
             }
@@ -712,7 +741,10 @@ mod tests {
     #[test]
     fn a_documented_pub_fn_that_panics_without_saying_so_is_reported() {
         assert_eq!(
-            kinds("/// Reads it.\npub fn f(v: &[u32]) -> u32 { *v.first().unwrap() }", false),
+            kinds(
+                "/// Reads it.\npub fn f(v: &[u32]) -> u32 { *v.first().unwrap() }",
+                false
+            ),
             ["panics-undocumented"]
         );
     }
@@ -738,7 +770,10 @@ mod tests {
         // …but the bare form records nothing, so the doc is the only place the
         // invariant could live.
         assert_eq!(
-            kinds("/// Converts it.\npub fn f(n: usize) -> u32 { u32::try_from(n).unwrap() }", false),
+            kinds(
+                "/// Converts it.\npub fn f(n: usize) -> u32 { u32::try_from(n).unwrap() }",
+                false
+            ),
             ["panics-undocumented"]
         );
         // …and an `.expect` still *backs* a heading somebody wrote.
@@ -760,7 +795,10 @@ mod tests {
         .is_empty());
         // …but an unwrap on anything else still does.
         assert_eq!(
-            kinds("/// Reads it.\npub fn f(s: &str) -> u8 { s.parse().unwrap() }", false),
+            kinds(
+                "/// Reads it.\npub fn f(s: &str) -> u8 { s.parse().unwrap() }",
+                false
+            ),
             ["panics-undocumented"]
         );
     }
@@ -787,7 +825,10 @@ mod tests {
     #[test]
     fn an_errors_section_on_an_infallible_fn_is_reported() {
         assert_eq!(
-            kinds("/// Does it.\n///\n/// # Errors\n///\n/// Never.\npub fn f() -> u32 { 1 }", false),
+            kinds(
+                "/// Does it.\n///\n/// # Errors\n///\n/// Never.\npub fn f() -> u32 { 1 }",
+                false
+            ),
             ["errors-doc-unbacked"]
         );
         assert!(kinds(
@@ -806,7 +847,12 @@ mod tests {
              pub fn split(text: &str, sep: char) -> Vec<&str> { Vec::new() }",
             true,
         );
-        assert_eq!(h.len(), 1, "{:?}", h.iter().map(|x| &x.key).collect::<Vec<_>>());
+        assert_eq!(
+            h.len(),
+            1,
+            "{:?}",
+            h.iter().map(|x| &x.key).collect::<Vec<_>>()
+        );
         assert_eq!(h[0].key, "limit");
     }
 

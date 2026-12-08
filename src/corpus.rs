@@ -71,11 +71,7 @@ impl Corpus {
     /// question being asked ("what already exists?") is answerable from the
     /// rest of the tree, and refusing to answer at all because one file is
     /// mid-edit is the wrong trade for a check that runs in front of an edit.
-    pub fn load(
-        root: &Path,
-        excludes: &[String],
-        cache: Option<&Cache>,
-    ) -> anyhow::Result<Corpus> {
+    pub fn load(root: &Path, excludes: &[String], cache: Option<&Cache>) -> anyhow::Result<Corpus> {
         let paths = crate::parse::walk_rs_files(root, excludes)?;
         let mut c = Corpus::default();
         for p in &paths {
@@ -83,7 +79,9 @@ impl Corpus {
             // unruster: ok(error-swallows/let-else-ok) 2026-12-06 — the walk has just
             // listed this file; one that vanished or will not read is left out of the
             // corpus, as `parse_dir` leaves it out of the tree.
-            let Ok(bytes) = std::fs::read(p) else { continue };
+            let Ok(bytes) = std::fs::read(p) else {
+                continue;
+            };
             let key = Cache::key(&bytes);
             if let Some(f) = cache.and_then(|c| c.get(&key, &display)) {
                 c.hits += 1;

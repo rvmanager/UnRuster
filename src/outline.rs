@@ -174,7 +174,10 @@ pub fn run(ctx: &AnalysisCtx, paths: &[String], opts: &OutlineOpts) -> anyhow::R
         items.extend(hits);
     }
     if missed.len() == paths.len() {
-        return Err(crate::context::TargetNotFound::err("file", &paths.join(", ")));
+        return Err(crate::context::TargetNotFound::err(
+            "file",
+            &paths.join(", "),
+        ));
     }
     // Two paths can name one file (`main.rs src/main.rs`, or a file and its
     // directory); an outline lists each item once.
@@ -207,7 +210,8 @@ pub fn run(ctx: &AnalysisCtx, paths: &[String], opts: &OutlineOpts) -> anyhow::R
     }
 
     // One read per file, for `--sig`.
-    let mut sources: std::collections::HashMap<&str, Vec<String>> = std::collections::HashMap::new();
+    let mut sources: std::collections::HashMap<&str, Vec<String>> =
+        std::collections::HashMap::new();
     if !ctx.summary {
         for d in &items {
             // Indented: the short name, because the indent says whose it is.
@@ -244,10 +248,16 @@ pub fn run(ctx: &AnalysisCtx, paths: &[String], opts: &OutlineOpts) -> anyhow::R
                 // `--spans` stays accepted and is a no-op here. `inventory`
                 // still honours it: a whole-tree census is scanned, not read
                 // from, and there the flag is the reader asking to widen it.
-                ("at", crate::emit::span_site(&d.file, d.line, d.end.max(d.line))),
+                (
+                    "at",
+                    crate::emit::span_site(&d.file, d.line, d.end.max(d.line)),
+                ),
             ];
             if opts.docs {
-                cells.push(("doc", Val::from(d.doc.clone().unwrap_or_else(|| "—".into()))));
+                cells.push((
+                    "doc",
+                    Val::from(d.doc.clone().unwrap_or_else(|| "—".into())),
+                ));
             }
             let sig: Vec<String> = if opts.sig {
                 let src = sources.entry(d.file.as_str()).or_insert_with(|| {
@@ -263,9 +273,16 @@ pub fn run(ctx: &AnalysisCtx, paths: &[String], opts: &OutlineOpts) -> anyhow::R
                         .unwrap_or_default()
                 });
                 let all = signature_lines(d, src);
-                let mut v: Vec<String> = all.iter().take(SIG_LINES_MAX).map(|l| l.to_string()).collect();
+                let mut v: Vec<String> = all
+                    .iter()
+                    .take(SIG_LINES_MAX)
+                    .map(|l| l.to_string())
+                    .collect();
                 if all.len() > SIG_LINES_MAX {
-                    v.push(format!("… {} more signature line(s)", all.len() - SIG_LINES_MAX));
+                    v.push(format!(
+                        "… {} more signature line(s)",
+                        all.len() - SIG_LINES_MAX
+                    ));
                 }
                 v
             } else {
@@ -323,7 +340,11 @@ pub fn run(ctx: &AnalysisCtx, paths: &[String], opts: &OutlineOpts) -> anyhow::R
         if missed.is_empty() {
             String::new()
         } else {
-            format!("; {} path(s) unresolved: {}", missed.len(), missed.join(", "))
+            format!(
+                "; {} path(s) unresolved: {}",
+                missed.len(),
+                missed.join(", ")
+            )
         }
     ));
     Ok(items.len())
@@ -500,16 +521,16 @@ fn between_items(
     line: usize,
     items: &[&Defn],
 ) -> anyhow::Result<usize> {
-    let before = items
-        .iter()
-        .filter(|d| d.end < line)
-        .max_by_key(|d| d.end);
+    let before = items.iter().filter(|d| d.end < line).max_by_key(|d| d.end);
     let after = items
         .iter()
         .filter(|d| d.doc_start > line)
         .min_by_key(|d| d.doc_start);
     let describe = |d: Option<&Defn>, rel: &str| match d {
-        Some(d) => format!("{} `{}` ({} {}-{})", rel, d.qpath, d.kind, d.doc_start, d.end),
+        Some(d) => format!(
+            "{} `{}` ({} {}-{})",
+            rel, d.qpath, d.kind, d.doc_start, d.end
+        ),
         None => format!("{} nothing", rel),
     };
     ctx.out.summary(&format!(

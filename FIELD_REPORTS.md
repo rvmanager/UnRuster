@@ -1091,3 +1091,134 @@ adds the case to its tests (a not-a-finding case for a false positive, a seeded 
 - **Why it is wrong:** (1) The `rules` cluster has eleven members and the row says `via taxonomy`. `unruster explain concepts` says such a cluster is "*demoted* rather than reported … so you do not have to waive what the tool already accepted", yet at 0.70 it still holds the exit code open, and the only way past it is the waiver the text says is not needed. Expected: a `taxonomy` cluster does not gate (or the explanation says that it can). (2) The `seen` cluster is the same family one size smaller: a struct of flags per model, one per module, the same name by design, and not one field in common, so there is no canonical declaration to convert the others to. Five members is under the threshold of six and it is called `duplicate` at 0.95. Expected: for the `doc` view, same-named structs in sibling modules whose field sets are disjoint count as a family as `taxonomy` does, or rank under the gate; the doc sentence alone says less than the fields do.
 - **Waived meanwhile:** `// unruster: ok(concepts/doc:the_rules_each_of_which_a_test_can_take_out) 2026-12-07 — one struct of switches per model, with no field in common — unruster FIELD_REPORTS 2026-12-07 #52` above `crates/model/src/election.rs:48`, and `// unruster: ok(concepts/doc:what_happened_that_the_properties_are_stated_ove) 2026-12-07 — one record of flags per model, with no field in common — unruster FIELD_REPORTS 2026-12-07 #52` above `crates/model/src/handover.rs:144` (fleetpicket)
 - **Resolution (0.1.106):** a cluster the tool calls a family (`taxonomy`, `shape`, `family`, `roles`) scores 0.65 at most and never gates; a `doc` cluster of same-named structs, one per module, no two sharing a field, is a family `via roles`. Two same-named structs sharing their fields stay a duplicate. Test: `concept_families_never_gate_and_strip_is_api_vocabulary`.
+
+### 2026-12-07 #53 — divergence (Node): a one-variant `matches!` without a guard, the whole body of an `is_<variant>` predicate, is paired with a sibling that maps several variants — pg_vitess   [fixed in 0.1.107]
+
+- **Version:** unruster 0.1.106
+- **Command:** `unruster audit --gating-only`, from the pg_vitess repository root
+- **Row:** `divergence	Node	0.50	name+scope	A_Star	crates::sql::gram::is_string	crates/sql/src/gram.rs:127	crates::sql::gram::name_list_to_string [2/223]	crates/sql/src/gram.rs:961`
+- **Code:** `crates/sql/src/gram.rs`:
+  ```rust
+  /// `IsA(n, String)`.
+  pub fn is_string(node: &Option<Node>) -> bool {
+      matches!(node, Some(Node::String(_)))
+  }
+
+  fn name_list_to_string(names: &List) -> String {
+      names.iter().map(|n| match n {
+          Some(Node::String(s)) => s.clone(),
+          Some(Node::A_Star(_)) => "*".into(),
+          _ => String::new(),
+      }).collect::<Vec<_>>().join(".")
+  }
+  ```
+- **Why it is wrong:** `is_string` is a predicate named after the one variant it tests; an `A_Star` is not a `String`, so there is no arm for it to be missing from. #45 made a one-variant `matches!` *with an `if` guard* a predicate; the same holds without a guard when the `matches!` is the whole body of a `-> bool` function (here one of a family `is_list`, `is_string`, `is_integer`, … each testing its own variant). Expected: a one-variant `matches!` that is a function's whole `bool` result is a predicate and is not compared with a sibling's variant set.
+- **Waived meanwhile:** `// unruster: ok(divergence/Node::A_Star) 2026-12-07 — the predicate IsA(n, String), which asks about one variant only — unruster FIELD_REPORTS 2026-12-07 #53`, above `crates/sql/src/gram.rs:127` (pg_vitess)
+- **Resolution (0.1.107):** a one-variant `matches!` that is the whole body of a `-> bool` fn named `is_<variant>` (case and underscores aside) is a predicate. The name is the signal: without it the rule also silenced `handle_anchor_delete_anim`, the whole-body one-variant `matches!` that forgot its twin's variant and is the case `divergence` was built for. Test: `a_whole_body_one_variant_matches_is_a_predicate`. The pg_vitess waiver was removed with `waivers --orphaned --remove`.
+
+### 2026-12-07 #54 — divergence (Ty, Stmt): matches in one `impl` that ask different questions of a type enum, each ending in an arm that fails with the variant's name, are paired as one dispatch — pg_vitess   [fixed in 0.1.107]
+
+- **Version:** unruster 0.1.106
+- **Command:** `unruster audit --gating-only`, from the pg_vitess repository root
+- **Rows:**
+  ```
+  divergence	Ty	0.80	name+scope	Embedded	crates::sql-gen::actions::Ctx::type_call	crates/sql-gen/src/actions.rs:1041	crates::sql-gen::actions::Ctx::call [5/16]	crates/sql-gen/src/actions.rs:1114
+  divergence	Ty	0.48	scope	Str	crates::sql-gen::actions::Ctx::type_call	crates/sql-gen/src/actions.rs:1041	crates::sql-gen::actions::Ctx::cond [5/16]	crates/sql-gen/src/actions.rs:872
+  divergence	Ty	0.48	scope	Str	crates::sql-gen::actions::Ctx::call	crates/sql-gen/src/actions.rs:1109	crates::sql-gen::actions::Ctx::cond [5/16]	crates/sql-gen/src/actions.rs:872
+  divergence	Ty	0.48	scope	Str	crates::sql-gen::actions::Ctx::call	crates/sql-gen/src/actions.rs:1114	crates::sql-gen::actions::Ctx::cond [5/16]	crates/sql-gen/src/actions.rs:872
+  divergence	Ty	0.45	scope	List	crates::sql-gen::actions::Ctx::place	crates/sql-gen/src/actions.rs:627	crates::sql-gen::actions::Ctx::type_call [4/16] (+1 more sibling(s))	crates/sql-gen/src/actions.rs:1041
+  divergence	Stmt	0.48	scope	Expr	crates::sql-gen::actions::defer_stores	crates/sql-gen/src/actions.rs:1767	crates::sql-gen::actions::assigns_result [5/9]	crates/sql-gen/src/actions.rs:1588
+  ```
+  (line numbers before the waivers were added)
+- **Code:** `crates/sql-gen/src/actions.rs`, a C-to-Rust translator whose `Ty` enum is the type of a translated expression. Each match asks something else of it:
+  ```rust
+  // cond: how a comparison with NULL is written
+  let test = match ty {
+      Ty::List => format!("{code}.is_empty()"),
+      Ty::Node | Ty::Str | Ty::Ptr(_) | Ty::Cell => format!("{code}.is_none()"),
+      t => return Err(format!("{} compared with NULL", t.rust())),
+  };
+  // type_call, IsA: what IsA can test
+  let code = match ty {
+      Ty::Node | Ty::Cell => code,
+      Ty::Ptr(s) if s == name => return Ok((format!("{code}.is_some()"), Ty::Bool)),
+      Ty::List => format!("Some(Node::List({code}.clone()))"),
+      t => return Err(format!("IsA of {}", t.rust())),
+  };
+  // call: whether a returned value can hold a node
+  let stores = matches!(proto.ret, Ty::Node | Ty::Cell | Ty::List | Ty::Ptr(_));
+  // call: how an argument the callee changes is passed
+  let code = match (p, &ty) {
+      (Ty::Ptr(s), Ty::Ptr(t)) if s == t => format!("gram::deref(&mut {code})"),
+      (Ty::Ptr(s), Ty::Embedded(t)) if s == t => format!("&mut {code}"),
+      (Ty::Node, Ty::Node | Ty::Cell) | (Ty::List, Ty::List) => format!("&mut {code}"),
+      _ => return Err(format!("{name}: changed argument of type {}", ty.rust())),
+  };
+  ```
+  and `defer_stores`, whose `match s { Stmt::Block(b) => …, Stmt::If(..) => …, Stmt::Foreach(..) => …, Stmt::Switch(..) => …, _ => {} }` only recurses into the statements a statement holds, against `assigns_result`, which asks whether a statement assigns `$$`.
+- **Why it is wrong:** a `Str` can be compared with NULL but is not a node, so `IsA` of it, a changed argument of it and "a returned string stores a node" are all rightly absent; an `Embedded` struct is not a node either; a `List` is no node to cast to a struct. In every `Ty` case the omitted variant falls into a last arm that **fails with an error naming the variant** (`t => return Err(format!("IsA of {}", t.rust()))`): that is handling, deliberately, not an omission. And the 0.80 row pairs `IsA`'s match with the changed-argument match because both mention `Embedded`, though one takes a single `Ty` and the other a `(Ty, Ty)` pair. `Stmt::Expr` holds no statements, so the recursion has nothing to do with it. Expected: (1) a catch-all arm that returns an `Err` (or panics) built from the scrutinee counts as handling every variant it catches, so the match is not a candidate; (2) a match on a tuple is not paired with a match on one of its elements; (3) optionally, a match whose arms only recurse into the variant's own children is a traversal, not a dispatch, and variants without children are not missing from it.
+- **Waived meanwhile:** at `crates/sql-gen/src/actions.rs` (pg_vitess), each with reason `— unruster FIELD_REPORTS 2026-12-07 #54`: `ok(divergence/Ty::List)` above the cast match in `Ctx::place`; `ok(divergence/Ty::Embedded)` and `ok(divergence/Ty::Str)` above the `IsA` match in `Ctx::type_call`; `ok(divergence/Ty::Str)` above `let stores` and above the changed-argument match in `Ctx::call`; `ok(divergence/Stmt::Expr)` above the recursion in `defer_stores`.
+- **Resolution (0.1.107):** (1) a match whose catch-all arm (unguarded) fails — `Err(…)`, possibly returned and inside a one-statement block, or `panic!`/`unreachable!`/`unimplemented!` — with an error naming the arm's binding or an identifier of the scrutinee (`self` aside) is `rejecting`, and a rejecting site is never the lean side of a pair. An error naming nothing it caught (`_ => Err("unsupported")`) stays an omission. This retires the `place`, `IsA` and changed-argument rows. (2) Not done: with (1) the 0.80 row's lean side already rejects, and splitting a tuple scrutinee's variants by element is a larger change than any row here needs. (3) Not done, and the two remaining rows are not defects of the check: `let stores = matches!(…)` is a classification and `defer_stores` a traversal whose catch-all is `{}`, both shaped exactly like a handler that forgot a variant; their waivers stay in pg_vitess as judgments, without this report's name. Test: `a_catch_all_that_fails_naming_the_value_is_not_the_lean_side`.
+
+### 2026-12-07 #55 — near-clones, clones (and dead-code): a file that starts `// @generated` is analysed as hand-written, and no waiver can reach it — pg_vitess   [fixed in 0.1.107]
+
+- **Version:** unruster 0.1.106
+- **Command:** `unruster audit --gating-only`, from the pg_vitess repository root
+- **Row:** `exit 1: clones ×2 (crates/sql/src/generated/nodes.rs:12681), near-clones ×377 (crates/sql/src/generated/nodes.rs:12769)`; for example
+  ```
+  near-clones	r938/r946	0.80	1	3	152	1→2	crates/sql/src/generated/actions.rs:984	crates::sql::generated::actions::r938	crates/sql/src/generated/actions.rs:996	crates::sql::generated::actions::r946	free
+  near-clones	clear_locations	0.95	1	8	42	result→format	crates/sql/src/generated/nodes.rs:12769	crates::sql::generated::nodes::CaseWhen::clear_locations	crates/sql/src/generated/nodes.rs:12962	crates::sql::generated::nodes::JsonIsPredicate::clear_locations	free
+  clones	clear_locations	0.80	5	25	crates/sql/src/generated/nodes.rs:12681	crates::sql::generated::nodes::FuncExpr::clear_locations	…
+  ```
+  and, before the generator was changed to emit only the conversions it uses, `dead-code	impl-fn	priv	crates::sql::generated::actions::Yv::into_aind	crates/sql/src/generated/actions.rs:273`.
+- **Code:** `crates/sql/src/generated/nodes.rs` (223 node structs with a `write` and a `clear_locations` each) and `crates/sql/src/generated/actions.rs` (2,312 functions, one per action of PostgreSQL's `gram.y`), both written by the repository's own generator `pgv-sql-gen` and checked by a test to equal its output. Each begins:
+  ```rust
+  // @generated by pgv-sql-gen from vendor/postgresql-19.0/src/backend/parser/gram.y.
+  // Do not edit: run `cargo run -p pgv-sql-gen` to write it again.
+  ```
+  They are included as `#[rustfmt::skip] #[path = "generated/actions.rs"] mod actions;` from `crates/sql/src/lib.rs`, with `#![allow(dead_code, clippy::all, …)]` inside.
+- **Why it is wrong:** the near-clones are real (gram.y's actions for `MODE_PLPGSQL_ASSIGN1/2/3` differ by one constant, and `clear_locations` of two structs with the same field kinds differs by the field names), but there is no edit to make: the file is never edited, the generator writes one body per item by design, and gram.y is vendored. The gate stays red with no way out: a waiver above `mod actions;` / `pub mod nodes;` in `lib.rs` does not reach the `#[path]` file (tried: 386 → 386 rows), and the generator cannot write waivers keyed by pairs it does not know (`ok(near-clones/r938/r946)`); writing an unkeyed one above each of 2,535 items would leave thousands of orphaned waivers. Expected: a file whose first comment line contains `@generated` (the convention rustfmt, GitHub linguist, Phabricator and the Go toolchain's `// Code generated … DO NOT EDIT.` use) is left out of the replication checks (`clones`, `near-clones`, `conversion-pairs`, `pass-through`) and of `dead-code` for private items, or at most reported as advisory; and a waiver above a `mod` declaration covers a `#[path]`/out-of-line module's items, as it does an inline one's.
+- **Waived meanwhile:** nothing (no waiver can be placed); pg_vitess's gate fails on these 379 rows until this is fixed.
+- **Resolution (0.1.107):** a file whose comment block before the first line of code contains `@generated`, or `Code generated` with `DO NOT EDIT`, is generated (`parse::is_generated_source`, kept on the parsed file). `clones` drops a group whose every copy is in generated files; `near-clones` drops an edge whose two bodies are, before families are built, so a generated pair can neither be a row nor chain a family. A hand-written copy of a generated body is still reported. Not done: `dead-code` still reports items in generated files (the dead `Yv::into_aind` was a real defect of the generator, fixed there), and a waiver above a `mod` declaration still does not reach a `#[path]` file. Test: `bodies_alike_only_inside_generated_files_are_not_replication`. pg_vitess's audit: 379 gating rows to 0.
+
+### 2026-12-07 #56 — dead-code: the functions prost-build writes for every enum are gated in a generated file — fleetpicket   [open]
+
+- **Version:** unruster 0.1.106
+- **Command:** `unruster audit --gating-only`, from the fleetpicket repository root
+- **Row:** eight rows, two for each enum of the `.proto` files, for example
+  ```
+  dead-code	impl-fn	pub	crates::wire::generated::fleetpicket_v1::Level::as_str_name	crates/wire/src/generated/fleetpicket_v1.rs:256
+  dead-code	impl-fn	pub	crates::wire::generated::fleetpicket_v1::Level::from_str_name	crates/wire/src/generated/fleetpicket_v1.rs:265
+  ```
+  They appeared with 0.1.106: the fix of #50 put `crates/wire` into the production scope, where it belongs.
+- **Code:** `crates/wire/src/generated/fleetpicket_v1.rs`, written by the repository's generator `fleetpicket-wire-gen`, which runs `prost-build` and adds a header. The gate checks that the committed file equals the generator's output. `prost-build` writes for every enum:
+  ```rust
+  impl Level {
+      pub fn as_str_name(&self) -> &'static str { match self { Self::Unspecified => "LEVEL_UNSPECIFIED", … } }
+      pub fn from_str_name(value: &str) -> ::core::option::Option<Self> { match value { … } }
+  }
+  ```
+- **Why it is wrong:** the same defect as #55, seen from a second repository and a third-party generator: the functions are dead, and there is no edit to make. The file is never edited, `prost-build` has no switch that leaves them out, and nothing in fleetpicket spells a value's name. Expected: a file that says it is generated (`// @generated`, which the header now begins with) is not held to `dead-code`, or is reported once as "generated, not analysed" in the advisory part.
+- **Waived meanwhile:** unlike in #55 a waiver can be placed here, because the generator is the repository's own: `fleetpicket-wire-gen` writes `// unruster: ok(dead-code/as_str_name) 2026-12-07 — prost-build writes it for every enum, and no code of fleetpicket spells a value's name — unruster FIELD_REPORTS 2026-12-07 #56` (and the same for `from_str_name`) above each of the eight functions (`waived` in `crates/wire-gen/src/main.rs`). When this is fixed, `unruster waivers --orphaned` lists them and that function goes.
+
+### 2026-12-07 #57 — concepts (newtype): four numbers of unrelated things over `u64` gate at 0.98, as #33's resolution foresaw — fleetpicket   [open]
+
+- **Version:** unruster 0.1.106
+- **Command:** `unruster audit --gating-only`, from the fleetpicket repository root
+- **Row:** `concepts	newtype	0.98	4	id	(u64)	crates/core/src/world.rs:24	crates::core::world::RequestId	duplicate	crates::core::world::ProposalId crates/core/src/world.rs:29  crates::raft::node::WriteId crates/raft/src/node.rs:135  crates::raft::types::NodeId crates/raft/src/types.rs:10`
+- **Code:**
+  ```rust
+  // crates/core/src/world.rs
+  /// The name a process gives one of its disk requests, to recognise the answer by.
+  pub struct RequestId(pub u64);
+  /// The name the one who proposes gives a proposal, to recognise the answer by.
+  pub struct ProposalId(pub u64);
+  // crates/raft/src/node.rs
+  /// The name of one write, of the term and vote or of the log, to report it done by.
+  pub struct WriteId(u64);
+  // crates/raft/src/types.rs
+  pub struct NodeId(u64);
+  ```
+- **Why it is wrong:** #33's resolution says of this cluster "if those three are unrelated too, the generic-word rule needs to go further". They are, and with `ProposalId` (which 0.1.106 sees since #50 put `crates/core` into the production scope) there are four: a request a process makes of its disk or host, a proposal somebody puts to a member, a write of the Raft node, a member of the group. None is converted into another, no function takes two of them in one role, `WriteId` is numbered by the node in order and private while the others are chosen by their owner, and the reason each is a type is that a request's number must not be passed for a proposal's. The only shared word is `Id`. More members of a generic-word cluster are not more evidence: a code base that names its counters carefully has many. Expected: a cluster whose only shared word is a generic identifier word gates on evidence that members stand for one thing (a conversion between two of them, a function generic over them, the same doc sentence), not on its size.
+- **The waiver's key** is still `concepts/newtype:id:u64` (#33's second point): it hides a fifth `SomethingId(u64)` that really would duplicate one of these.
+- **Waived meanwhile:** `// unruster: ok(concepts/newtype:id:u64) 2026-12-07 — four numbers of unrelated things (a request of a process, a proposal, a write, a member), each a type of its own so that none is passed for another — unruster FIELD_REPORTS 2026-12-07 #57`, above `crates/core/src/world.rs:24`.

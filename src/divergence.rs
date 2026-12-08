@@ -230,6 +230,11 @@ fn diverge_one<'s>(
                 .filter(|v| !lean.variants.contains(v))
                 .cloned()
                 .collect();
+            // A lean side whose catch-all fails naming the value turned the
+            // missing variants away on purpose (#54).
+            if lean.rejecting {
+                continue;
+            }
             // No delta = the two sides agree; that's the healthy case.
             if delta.is_empty() {
                 continue;
@@ -355,11 +360,7 @@ fn print_pair(ctx: &AnalysisCtx, p: &Pair, prefixed: bool, others: usize) {
 /// The whole tree is scanned before anything is printed. `--top` then cuts the
 /// *ranking*, not the scan: capping mid-scan meant the sections a reader
 /// actually looks at contained whichever enums sorted first alphabetically.
-pub fn run(
-    ctx: &AnalysisCtx,
-    target: Option<&str>,
-    min_score: f64,
-) -> anyhow::Result<usize> {
+pub fn run(ctx: &AnalysisCtx, target: Option<&str>, min_score: f64) -> anyhow::Result<usize> {
     // Sites are collected up front and held for the whole run so pairs can
     // borrow them across enums. The sweep branch takes its names from
     // `enum_names()`, which are already bare — a named target has to be reduced
@@ -581,7 +582,6 @@ fn body_logs(body: &syn::Expr) -> bool {
     crate::ast::mentions_logging(body)
 }
 
-
 /// How much attention the failure got, on one axis: *did this code notice?*
 ///
 ///   3  aborts — `.expect` / `.unwrap`: the failure stops the program.
@@ -616,10 +616,39 @@ fn treatment_of(method: &str, inspects: bool) -> Option<(&'static str, u8)> {
 /// a real tree — pairing a gradient-drag default against an unrelated
 /// `.expect` three modules away.
 const NON_FALLIBLE: &[&str] = &[
-    "map", "and_then", "filter", "first", "last", "get", "get_mut", "next", "pop", "front",
-    "back", "peek", "iter", "into_iter", "checked_add", "checked_sub", "checked_mul", "as_ref",
-    "as_mut", "as_deref", "cloned", "copied", "take", "or", "or_else", "find", "position", "min",
-    "max", "chars", "bytes", "keys", "values",
+    "map",
+    "and_then",
+    "filter",
+    "first",
+    "last",
+    "get",
+    "get_mut",
+    "next",
+    "pop",
+    "front",
+    "back",
+    "peek",
+    "iter",
+    "into_iter",
+    "checked_add",
+    "checked_sub",
+    "checked_mul",
+    "as_ref",
+    "as_mut",
+    "as_deref",
+    "cloned",
+    "copied",
+    "take",
+    "or",
+    "or_else",
+    "find",
+    "position",
+    "min",
+    "max",
+    "chars",
+    "bytes",
+    "keys",
+    "values",
 ];
 
 /// Is this expression the tail of a closure — i.e. its value is being returned
@@ -631,13 +660,20 @@ fn in_combinator_position(stack: &[bool]) -> bool {
 }
 
 impl<'ast> Visit<'ast> for HandlingVisitor<'_> {
-    scope_visits!(item_mod, item_impl, item_trait, item_fn, impl_item_fn, expr_closure_tail);
+    scope_visits!(
+        item_mod,
+        item_impl,
+        item_trait,
+        item_fn,
+        impl_item_fn,
+        expr_closure_tail
+    );
     fn visit_trait_item_fn(&mut self, i: &'ast syn::TraitItemFn) {
-        self.scope.enter_fn(i.sig.ident.to_string(), trait_fn_span(i));
+        self.scope
+            .enter_fn(i.sig.ident.to_string(), trait_fn_span(i));
         visit::visit_trait_item_fn(self, i);
         self.scope.leave_fn();
     }
-
 
     fn visit_expr_method_call(&mut self, e: &'ast syn::ExprMethodCall) {
         let method = e.method.to_string();
@@ -671,11 +707,7 @@ impl<'ast> Visit<'ast> for HandlingVisitor<'_> {
                             // *argument* is what is being converted. Without
                             // it, every `u32::try_from` in the tree shares one
                             // bucket and pairs across unrelated modules.
-                            let subject = inner
-                                .args
-                                .first()
-                                .map(receiver_root)
-                                .unwrap_or_default();
+                            let subject = inner.args.first().map(receiver_root).unwrap_or_default();
                             self.push(full, subject, treatment, care, line_of(&e.method));
                         }
                     }
@@ -913,7 +945,12 @@ mod tests {
         // never pair them — yet "same file" is exactly how the real
         // poisoned-lock divergence presented.
         assert_eq!(
-            kinship("open_the_file", "src/lib.rs", "close_something", "src/lib.rs"),
+            kinship(
+                "open_the_file",
+                "src/lib.rs",
+                "close_something",
+                "src/lib.rs"
+            ),
             Some(Kinship::Scope)
         );
         assert_eq!(
@@ -934,6 +971,7 @@ mod tests {
             is_if_chain: false,
             trait_routed: false,
             predicate: false,
+            rejecting: false,
         };
         let rich = mk(&["A", "B", "C", "D"]);
         let near = mk(&["A", "B", "C"]);

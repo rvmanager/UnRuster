@@ -6,8 +6,8 @@ use clap::{Args, Parser, Subcommand};
 mod arith_drift;
 mod ast;
 mod audit;
-mod builder_drift;
 mod baseline;
+mod builder_drift;
 mod cache;
 mod callers;
 mod casts;
@@ -15,8 +15,8 @@ mod catch_all;
 mod cfg_eval;
 mod clones;
 mod concepts;
-mod context;
 mod config_drift;
+mod context;
 mod contract_drift;
 mod conversion_pairs;
 mod conversions;
@@ -29,8 +29,8 @@ mod error_swallows;
 mod explain;
 mod facts;
 mod field_uses;
-mod fingerprint;
 mod fields;
+mod fingerprint;
 mod gate;
 mod hook;
 mod impls;
@@ -41,12 +41,12 @@ mod markup;
 mod metrics;
 mod module_uses;
 mod near_clones;
-mod orphans;
 mod oracle;
+mod orphans;
 mod outline;
+mod panics;
 mod parallel_matches;
 mod parse;
-mod panics;
 mod pass_through;
 mod pure_fns;
 mod self_check;
@@ -58,8 +58,8 @@ mod suppress;
 mod takes_mut;
 mod tests_cmd;
 mod type_refs;
-mod validation;
 mod uuid_not_v7;
+mod validation;
 mod variants;
 mod vocabulary;
 mod waivers_cmd;
@@ -1045,7 +1045,6 @@ struct BuilderDriftArgs {
     /// Drop rows scoring below this.
     #[arg(long, default_value_t = 0.05)]
     min_score: f64,
-
 }
 
 #[derive(Args)]
@@ -1056,7 +1055,6 @@ struct ConfigDriftArgs {
     /// Drop rows scoring below this. Raise to see only the loudest.
     #[arg(long, default_value_t = 0.05)]
     min_score: f64,
-
 }
 
 #[derive(Args)]
@@ -1888,7 +1886,9 @@ fn full_tree_if_needed(
     } else {
         // A call source only: its orphans are out of this run's scope, and
         // the scoped scan already recorded the ones that are in it.
-        Ok(Some(orphans::without_recording(|| parse::parse_dir(root, Scope::All, cfg, excludes))?))
+        Ok(Some(orphans::without_recording(|| {
+            parse::parse_dir(root, Scope::All, cfg, excludes)
+        })?))
     }
 }
 
@@ -2034,9 +2034,7 @@ fn traits_of(cmd: &Cmd) -> CmdTraits {
         // A reader who believes the note goes off and invents a parallel
         // `// NOTE (unruster … false positive)` convention this tool cannot
         // read, which is exactly what happened on a real codebase.
-        Cmd::Panics(_) | Cmd::ArithDrift(_) | Cmd::PassThrough(_) | Cmd::Shutdown(_) => {
-            t.waivers()
-        }
+        Cmd::Panics(_) | Cmd::ArithDrift(_) | Cmd::PassThrough(_) | Cmd::Shutdown(_) => t.waivers(),
 
         Cmd::Inventory(_)
         | Cmd::Impls(_)
@@ -2083,7 +2081,6 @@ const WAIVER_AWARE_NAMES: &[&str] = &[
     "waivers",
 ];
 
-
 /// Say that the default scope walked past the tests, on the commands where
 /// that changes the answer.
 ///
@@ -2121,7 +2118,11 @@ fn report_scope_gap(out: &emit::Out, scope: Scope, traits: CmdTraits) {
             // it. Say so, because that rule is a convention and can be wrong.
             format!(", {} in crates named as test support", in_test_crates)
         } else {
-            format!(", {} in test-support crates: {}", in_test_crates, named.join(", "))
+            format!(
+                ", {} in test-support crates: {}",
+                in_test_crates,
+                named.join(", ")
+            )
         }
     ));
 }
@@ -2367,7 +2368,13 @@ fn blind_spots_line(sites: &[(String, usize, String)]) -> String {
     let named: Vec<String> = by_macro
         .iter()
         .take(BLIND_SPOT_NAMES)
-        .map(|(n, c)| if *c > 1 { format!("{} ×{}", n, c) } else { n.clone() })
+        .map(|(n, c)| {
+            if *c > 1 {
+                format!("{} ×{}", n, c)
+            } else {
+                n.clone()
+            }
+        })
         .collect();
     format!(
         "(blind spots: {} macro body(ies) not analyzed — {}{}; in {}{}. \
@@ -2508,7 +2515,8 @@ fn dispatch(
                 d.new.retain(|f| {
                     // New only if the current run has more of this fingerprint
                     // than the whole baseline did.
-                    seen.get(f.fp.as_str()).copied().unwrap_or(0) > full.get(&f.fp).copied().unwrap_or(0)
+                    seen.get(f.fp.as_str()).copied().unwrap_or(0)
+                        > full.get(&f.fp).copied().unwrap_or(0)
                 });
                 d.unchanged += before - d.new.len();
             }
@@ -2662,7 +2670,9 @@ fn dispatch(
                 )
             }
         }),
-        Cmd::Callees(a) => callers::run_each(ctx, &a.name, |name| callers::run_callees(ctx, name, a.all)),
+        Cmd::Callees(a) => {
+            callers::run_each(ctx, &a.name, |name| callers::run_callees(ctx, name, a.all))
+        }
         Cmd::CoCall(a) => callers::run_co_call(ctx, &a.a, &a.b),
         Cmd::FieldUses(a) => field_uses::run(
             ctx,
@@ -2785,9 +2795,7 @@ fn dispatch(
         Cmd::Conversions(a) => conversions::run(ctx, &a.class, a.by),
         Cmd::ConversionPairs => conversion_pairs::run(ctx),
         Cmd::UuidNotV7 => uuid_not_v7::run(ctx),
-        Cmd::Stringly(a) => {
-            stringly::run(ctx, a.include_substring, a.include_map_keys, a.by)
-        }
+        Cmd::Stringly(a) => stringly::run(ctx, a.include_substring, a.include_map_keys, a.by),
         Cmd::Tests(a) => {
             // Always scan the full tree — under --scope production the tests we
             // want to enumerate would be stripped.
@@ -2807,9 +2815,8 @@ fn dispatch(
         }
         Cmd::Waivers(a) => {
             let today = match a.today.as_deref() {
-                Some(s) => suppress::Date::parse(s).ok_or_else(|| {
-                    anyhow::anyhow!("--today must be YYYY-MM-DD, got `{}`", s)
-                })?,
+                Some(s) => suppress::Date::parse(s)
+                    .ok_or_else(|| anyhow::anyhow!("--today must be YYYY-MM-DD, got `{}`", s))?,
                 None => suppress::Date::today(),
             };
             let all_files = full_tree_if_needed(root, scope, cfg, exclude)?;
@@ -2867,7 +2874,11 @@ fn metrics_at_ref(
 /// (`'a||b'`, a trailing `|`): an empty glob would select nothing and then be
 /// reported as a pattern that matched nothing, which the reader never wrote.
 fn names_of(raw: &[String]) -> Vec<String> {
-    raw.iter().map(|p| p.trim()).filter(|p| !p.is_empty()).map(str::to_string).collect()
+    raw.iter()
+        .map(|p| p.trim())
+        .filter(|p| !p.is_empty())
+        .map(str::to_string)
+        .collect()
 }
 
 /// Both of `audit`'s metrics baselines from one snapshot of the ref. Neither
@@ -3083,7 +3094,11 @@ fn run_cache(out: &emit::Out, root: &std::path::Path, a: &CacheArgs) -> Result<(
     if a.clear {
         let (n, _) = c.size();
         c.clear()?;
-        out.answer(&format!("cleared {} entr(ies) from {}", n, c.dir().display()));
+        out.answer(&format!(
+            "cleared {} entr(ies) from {}",
+            n,
+            c.dir().display()
+        ));
         out.finish("cache");
         return Ok(());
     }
@@ -3231,9 +3246,9 @@ fn run_gate_hook(
     // is allowed to stop an edit. Everything softer is said and stepped past,
     // because a pre-hoc check has no waiver to offer and a gate that argues
     // with judgment calls is one an agent learns to route around.
-    let colliding = lines.iter().any(|l| {
-        l.contains("[name]") || l.contains("this exact body already exists")
-    });
+    let colliding = lines
+        .iter()
+        .any(|l| l.contains("[name]") || l.contains("this exact body already exists"));
     let body = format!(
         "unruster gate: {} existing declaration(s) may already be what you are about to write \
          in {}:\n{}\n(`unruster show <name>` to read one. If this really is a new concept, \
@@ -3327,7 +3342,14 @@ fn main() -> Result<()> {
     }
     if let Cmd::Gate(a) = &cli.cmd {
         let cache = open_cache(cli.no_cache, &cli.root);
-        return run_gate(&out, &cli.root, &cli.exclude, cache.as_ref(), a, cli.summary);
+        return run_gate(
+            &out,
+            &cli.root,
+            &cli.exclude,
+            cache.as_ref(),
+            a,
+            cli.summary,
+        );
     }
     // Same placement, same reason: the battery's shape is a compile-time fact,
     // so answering "what does audit run, and how do I re-run one section of it"

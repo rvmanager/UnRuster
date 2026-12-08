@@ -163,7 +163,10 @@ impl Collector<'_> {
     /// The impl/module the current fn belongs to: everything up to the last
     /// `::` of its qualified path.
     fn scope_of(qpath: &str) -> String {
-        qpath.rsplit_once("::").map(|(s, _)| s.to_string()).unwrap_or_default()
+        qpath
+            .rsplit_once("::")
+            .map(|(s, _)| s.to_string())
+            .unwrap_or_default()
     }
 
     fn enter_fn(&mut self, sig: &syn::Signature, block: &syn::Block, public: bool) {
@@ -244,7 +247,13 @@ impl Collector<'_> {
         }
     }
 
-    fn hit(&mut self, kind: &'static str, line: usize, cond: Option<&syn::Expr>, tokens: Option<&proc_macro2::TokenStream>) {
+    fn hit(
+        &mut self,
+        kind: &'static str,
+        line: usize,
+        cond: Option<&syn::Expr>,
+        tokens: Option<&proc_macro2::TokenStream>,
+    ) {
         // Only the innermost fn: a guard inside a closure belongs to the fn
         // that wrote the closure.
         let Some(c) = self.current.last() else {
@@ -280,16 +289,36 @@ impl Collector<'_> {
 /// A parameter type as compared across siblings: spelled, without spaces,
 /// references or `mut`.
 fn type_key(t: &syn::Type) -> String {
-    let s = quote::ToTokens::to_token_stream(t).to_string().replace(' ', "");
-    s.trim_start_matches('&').trim_start_matches("mut").to_string()
+    let s = quote::ToTokens::to_token_stream(t)
+        .to_string()
+        .replace(' ', "");
+    s.trim_start_matches('&')
+        .trim_start_matches("mut")
+        .to_string()
 }
 
 /// Types too common for a shared one to say two parameters are the same input.
 fn generic_type(t: &str) -> bool {
     matches!(
         t,
-        "str" | "String" | "bool" | "char" | "usize" | "isize" | "u8" | "u16" | "u32" | "u64"
-            | "u128" | "i8" | "i16" | "i32" | "i64" | "i128" | "f32" | "f64"
+        "str"
+            | "String"
+            | "bool"
+            | "char"
+            | "usize"
+            | "isize"
+            | "u8"
+            | "u16"
+            | "u32"
+            | "u64"
+            | "u128"
+            | "i8"
+            | "i16"
+            | "i32"
+            | "i64"
+            | "i128"
+            | "f32"
+            | "f64"
     )
 }
 
@@ -371,9 +400,16 @@ fn pat_names(p: &syn::Pat, out: &mut Vec<String>) {
 /// against `INSERT`/`UPDATE`/`DELETE`/`UPSERT`/`MERGE`/`TRUNCATE`.
 fn sql_kind(s: &str) -> (bool, bool) {
     let upper = s.to_ascii_uppercase();
-    let words: Vec<&str> = upper.split(|c: char| !c.is_ascii_alphabetic()).filter(|w| !w.is_empty()).collect();
+    let words: Vec<&str> = upper
+        .split(|c: char| !c.is_ascii_alphabetic())
+        .filter(|w| !w.is_empty())
+        .collect();
     let has = |w: &str| words.contains(&w);
-    let write = has("INSERT") || (has("UPDATE") && has("SET")) || (has("DELETE") && has("FROM")) || has("UPSERT") || has("TRUNCATE");
+    let write = has("INSERT")
+        || (has("UPDATE") && has("SET"))
+        || (has("DELETE") && has("FROM"))
+        || has("UPSERT")
+        || has("TRUNCATE");
     let read = has("SELECT") && has("FROM");
     (read, write)
 }
@@ -470,7 +506,12 @@ fn error_exit(b: &syn::Block) -> Option<&'static str> {
                 }
             }
             syn::Expr::Macro(m) => {
-                if m.mac.path.segments.last().is_some_and(|s| s.ident == "bail") {
+                if m.mac
+                    .path
+                    .segments
+                    .last()
+                    .is_some_and(|s| s.ident == "bail")
+                {
                     return Some("guard-bail");
                 }
             }
@@ -491,13 +532,21 @@ impl<'ast> Visit<'ast> for Collector<'_> {
     scope_visits!(item_mod, item_impl, item_trait);
 
     fn visit_item_fn(&mut self, i: &'ast syn::ItemFn) {
-        self.enter_fn(&i.sig, &i.block, !matches!(i.vis, syn::Visibility::Inherited));
+        self.enter_fn(
+            &i.sig,
+            &i.block,
+            !matches!(i.vis, syn::Visibility::Inherited),
+        );
         visit::visit_item_fn(self, i);
         self.leave_fn();
     }
 
     fn visit_impl_item_fn(&mut self, i: &'ast syn::ImplItemFn) {
-        self.enter_fn(&i.sig, &i.block, !matches!(i.vis, syn::Visibility::Inherited));
+        self.enter_fn(
+            &i.sig,
+            &i.block,
+            !matches!(i.vis, syn::Visibility::Inherited),
+        );
         visit::visit_impl_item_fn(self, i);
         self.leave_fn();
     }
@@ -527,8 +576,12 @@ impl<'ast> Visit<'ast> for Collector<'_> {
             if !performs_write(&init.expr) {
                 let mut names = std::collections::BTreeSet::new();
                 idents_of_expr(&init.expr, &mut names);
-                let origins: std::collections::BTreeSet<(String, String)> =
-                    names.iter().filter_map(|n| c.tainted.get(n)).flatten().cloned().collect();
+                let origins: std::collections::BTreeSet<(String, String)> = names
+                    .iter()
+                    .filter_map(|n| c.tainted.get(n))
+                    .flatten()
+                    .cloned()
+                    .collect();
                 if !origins.is_empty() {
                     let mut bound = Vec::new();
                     pat_names(&l.pat, &mut bound);
@@ -580,7 +633,10 @@ impl<'ast> Visit<'ast> for Collector<'_> {
     }
 
     fn visit_expr_if(&mut self, e: &'ast syn::ExprIf) {
-        let tail = self.current.last().is_some_and(|c| c.tail_ifs.contains(&if_key(e)));
+        let tail = self
+            .current
+            .last()
+            .is_some_and(|c| c.tail_ifs.contains(&if_key(e)));
         let guard = |k: &'static str| match k {
             "tail-none" if tail => Some("guard-return-none"),
             "tail-none" => None,
@@ -747,7 +803,6 @@ impl Drift {
     fn score(&self) -> f64 {
         crate::emit::round2(self.score_unrounded())
     }
-
 }
 
 /// Verbs that read or enumerate: a fn named for one has no target to refuse
@@ -759,15 +814,50 @@ const READ_VERBS: &[&str] = &[
 
 /// Verbs that change a record: a fn that calls one is not a read.
 const WRITE_VERBS: &[&str] = &[
-    "create", "insert", "update", "upsert", "delete", "remove", "archive", "restore", "activate",
-    "deactivate", "set", "add", "save", "store", "write", "record", "put", "post", "import",
-    "approve", "reject", "cancel", "claim", "void", "post", "issue", "grant", "revoke", "make",
-    "execute", "commit", "send", "publish", "close", "reopen", "merge", "move", "rename",
+    "create",
+    "insert",
+    "update",
+    "upsert",
+    "delete",
+    "remove",
+    "archive",
+    "restore",
+    "activate",
+    "deactivate",
+    "set",
+    "add",
+    "save",
+    "store",
+    "write",
+    "record",
+    "put",
+    "post",
+    "import",
+    "approve",
+    "reject",
+    "cancel",
+    "claim",
+    "void",
+    "post",
+    "issue",
+    "grant",
+    "revoke",
+    "make",
+    "execute",
+    "commit",
+    "send",
+    "publish",
+    "close",
+    "reopen",
+    "merge",
+    "move",
+    "rename",
 ];
 
 /// The verb a fn name leads with, past `handle_` and `try_`.
 fn lead_verb(name: &str) -> Option<&str> {
-    name.split('_').find(|w| !w.is_empty() && *w != "handle" && *w != "try")
+    name.split('_')
+        .find(|w| !w.is_empty() && *w != "handle" && *w != "try")
 }
 
 fn writes(name: &str) -> bool {
@@ -786,7 +876,10 @@ fn reads(name: &str) -> bool {
 /// every fn of which in the tree validates — so a call to a shared `get`
 /// credits nothing unless every `get` checks. Iterated, so a two-hop
 /// delegation is credited too. BEST-EFFORT: callees are matched by name.
-fn delegated<'a>(fns: &'a [FnSeen], direct: &std::collections::BTreeSet<&'a str>) -> std::collections::BTreeSet<&'a str> {
+fn delegated<'a>(
+    fns: &'a [FnSeen],
+    direct: &std::collections::BTreeSet<&'a str>,
+) -> std::collections::BTreeSet<&'a str> {
     let mut validating = direct.clone();
     for _ in 0..3 {
         let mut by_name: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
@@ -844,14 +937,19 @@ pub fn run_drift(ctx: &AnalysisCtx, min_score: f64) -> anyhow::Result<usize> {
 pub fn run_drift_counted(ctx: &AnalysisCtx, min_score: f64) -> anyhow::Result<Counts> {
     let (sites, fns) = scan(ctx);
     // A post-condition on the fn's own write makes nobody "checked" (#20).
-    let direct: std::collections::BTreeSet<&str> =
-        sites.iter().filter(|s| !s.post_condition).map(|s| s.owner.as_str()).collect();
+    let direct: std::collections::BTreeSet<&str> = sites
+        .iter()
+        .filter(|s| !s.post_condition)
+        .map(|s| s.owner.as_str())
+        .collect();
     // Per fn, what its checks test: `None` when some check's input could not
     // be traced to a parameter (it then counts for every sibling, as before),
     // otherwise the parameters tested.
     let mut tested_by: BTreeMap<&str, Option<Vec<&(String, String)>>> = BTreeMap::new();
     for s in sites.iter().filter(|s| !s.post_condition) {
-        let e = tested_by.entry(s.owner.as_str()).or_insert_with(|| Some(Vec::new()));
+        let e = tested_by
+            .entry(s.owner.as_str())
+            .or_insert_with(|| Some(Vec::new()));
         match (e.as_mut(), s.tested.is_empty()) {
             (Some(_), true) => *e = None,
             (Some(v), false) => v.extend(s.tested.iter()),
@@ -867,7 +965,8 @@ pub fn run_drift_counted(ctx: &AnalysisCtx, min_score: f64) -> anyhow::Result<Co
     let mut cohorts: BTreeMap<(String, String), Vec<&FnSeen>> = BTreeMap::new();
     for f in &fns {
         // Each word once: a name that spells one twice is still one member.
-        let words: std::collections::BTreeSet<String> = crate::concepts::words_of(&f.name).into_iter().collect();
+        let words: std::collections::BTreeSet<String> =
+            crate::concepts::words_of(&f.name).into_iter().collect();
         for w in words {
             // Rust API vocabulary is not a shared concept. Without this the
             // top of the list on this codebase was `run`/`run_handling`,
@@ -910,8 +1009,14 @@ pub fn run_drift_counted(ctx: &AnalysisCtx, min_score: f64) -> anyhow::Result<Co
         // from the unchecked side, but it is not evidence that the scope
         // checks: counted as checked, every sibling that calls the one
         // checking fn made the siblings that do not into new rows.
-        let checked: Vec<&&FnSeen> = members.iter().filter(|m| direct.contains(m.qpath.as_str())).collect();
-        let unchecked: Vec<&&FnSeen> = members.iter().filter(|m| !validating.contains(m.qpath.as_str())).collect();
+        let checked: Vec<&&FnSeen> = members
+            .iter()
+            .filter(|m| direct.contains(m.qpath.as_str()))
+            .collect();
+        let unchecked: Vec<&&FnSeen> = members
+            .iter()
+            .filter(|m| !validating.contains(m.qpath.as_str()))
+            .collect();
         if checked.is_empty() || unchecked.is_empty() {
             continue;
         }
@@ -926,7 +1031,9 @@ pub fn run_drift_counted(ctx: &AnalysisCtx, min_score: f64) -> anyhow::Result<Co
                 .filter(|c| match tested_by.get(c.qpath.as_str()) {
                     Some(None) => true,
                     Some(Some(ts)) => ts.iter().any(|(tn, tt)| {
-                        u.params.iter().any(|(un, ut)| un == tn || (ut == tt && !generic_type(ut)))
+                        u.params
+                            .iter()
+                            .any(|(un, ut)| un == tn || (ut == tt && !generic_type(ut)))
                     }),
                     None => false,
                 })
@@ -943,7 +1050,10 @@ pub fn run_drift_counted(ctx: &AnalysisCtx, min_score: f64) -> anyhow::Result<Co
                 unchecked: unchecked.len(),
                 word: word.clone(),
                 scope: scope.clone(),
-                family: families.get(&(scope.clone(), word.clone())).copied().unwrap_or(0),
+                family: families
+                    .get(&(scope.clone(), word.clone()))
+                    .copied()
+                    .unwrap_or(0),
             });
         }
     }
@@ -1003,7 +1113,10 @@ pub fn run_drift_counted(ctx: &AnalysisCtx, min_score: f64) -> anyhow::Result<Co
     // Same disclosure `concepts` makes about taxonomies: a demoted row still
     // prints, and a reader who cannot see *why* it scores what it does will
     // re-derive the arithmetic by hand.
-    let conventions = drifts.iter().filter(|d| d.cohort() >= CONVENTION_SIZE).count();
+    let conventions = drifts
+        .iter()
+        .filter(|d| d.cohort() >= CONVENTION_SIZE)
+        .count();
     ctx.out.summary(&format!(
         "({} unchecked sibling(s){}{}{}; {} validation site(s) across {} fn(s) scanned; \
          explain: validation-drift)",
@@ -1087,7 +1200,10 @@ mod tests {
     #[test]
     fn a_return_none_guard_counts_as_validation() {
         let s = sites_of("fn f(v: &[u8], i: usize) -> Option<u8> { if i >= v.len() { return None; } Some(v[i]) }");
-        assert_eq!(s.iter().map(|x| x.kind).collect::<Vec<_>>(), ["guard-return-none"]);
+        assert_eq!(
+            s.iter().map(|x| x.kind).collect::<Vec<_>>(),
+            ["guard-return-none"]
+        );
         let t = sites_of("fn f(v: &[u8], i: usize) -> Option<u8> { if i >= v.len() { None } else { Some(v[i]) } }");
         assert_eq!(t.len(), 1, "the expression form counts too");
     }

@@ -1,13 +1,13 @@
 use syn::visit::{self, Visit};
 
 use crate::ast::{
-    fn_span, fn_visits, print_grouped_counts, scope_visits, ScopeTracker, top_module_of,
-    type_to_string,
+    fn_span, fn_visits, print_grouped_counts, scope_visits, top_module_of, type_to_string,
+    ScopeTracker,
 };
 use crate::context::{AnalysisCtx, GroupBy};
+use crate::emit::{row, site};
 use crate::parse::display_path;
 use crate::semantic::{FnSigIndex, FnTypes};
-use crate::emit::{row, site};
 
 #[derive(Debug)]
 struct Hit {
@@ -45,7 +45,8 @@ impl<'a> CastVisitor<'a> {
     fn enter_fn(&mut self, sig: &syn::Signature, block: Option<&syn::Block>) {
         self.unsafe_depth += usize::from(sig.unsafety.is_some());
         let Some(block) = block else { return };
-        self.scope.enter_fn(sig.ident.to_string(), fn_span(sig, block));
+        self.scope
+            .enter_fn(sig.ident.to_string(), fn_span(sig, block));
         self.fn_types_stack.push(FnTypes::build(
             sig,
             block,
@@ -386,7 +387,10 @@ pub fn run(
     for h in &all {
         *by_class.entry(h.class).or_insert(0) += 1;
     }
-    let break_str: Vec<String> = by_class.iter().map(|(k, n)| format!("{}={}", k, n)).collect();
+    let break_str: Vec<String> = by_class
+        .iter()
+        .map(|(k, n)| format!("{}={}", k, n))
+        .collect();
     ctx.out.summary(&format!(
         "({} cast(s){}; hide_widen={}{}{}{}{}; explain: casts)",
         all.len(),

@@ -3,8 +3,8 @@ use syn::visit::{self, Visit};
 
 use crate::ast::{line_of, scope_visits, ScopeTracker};
 use crate::context::AnalysisCtx;
-use crate::parse::display_path;
 use crate::emit::row;
+use crate::parse::display_path;
 
 #[derive(Debug)]
 struct FnMetric {
@@ -78,7 +78,6 @@ impl<'a> MetricsVisitor<'a> {
 
 impl<'ast, 'a> Visit<'ast> for MetricsVisitor<'a> {
     scope_visits!(item_mod, item_impl, item_trait);
-
 
     fn visit_item_fn(&mut self, i: &'ast syn::ItemFn) {
         self.record_fn(&i.sig, &i.block);
@@ -179,8 +178,7 @@ impl ComplexityVisitor {
     }
 
     fn is_wildcard_pat(p: &syn::Pat) -> bool {
-        matches!(p, syn::Pat::Wild(_))
-            || matches!(p, syn::Pat::Ident(i) if i.subpat.is_none())
+        matches!(p, syn::Pat::Wild(_)) || matches!(p, syn::Pat::Ident(i) if i.subpat.is_none())
     }
 }
 
@@ -329,11 +327,7 @@ pub struct Baseline {
 /// Takes the parse rather than a root: the caller has already materialised the
 /// snapshot and parsed it, and re-walking from a path here would be a second
 /// parse of the same files.
-pub fn baseline_of(
-    files: &[crate::parse::ParsedFile],
-    sort: SortKey,
-    git_ref: &str,
-) -> Baseline {
+pub fn baseline_of(files: &[crate::parse::ParsedFile], sort: SortKey, git_ref: &str) -> Baseline {
     let mut fns: Vec<FnMetric> = Vec::new();
     let mut structs: Vec<StructMetric> = Vec::new();
     let mut enums: Vec<EnumMetric> = Vec::new();
@@ -368,7 +362,12 @@ pub fn baseline_of(
 /// Unless the baseline says not to ([`Baseline::keep_fallen`]); then those fns
 /// are dropped like any other, and the count of them is returned so the
 /// summary can still say the edit brought them under the bar.
-fn apply_threshold(fns: &mut Vec<FnMetric>, sort: SortKey, t: usize, base: Option<&Baseline>) -> usize {
+fn apply_threshold(
+    fns: &mut Vec<FnMetric>,
+    sort: SortKey,
+    t: usize,
+    base: Option<&Baseline>,
+) -> usize {
     let mut fallen = 0;
     fns.retain(|m| {
         if m.key(sort) >= t {
@@ -493,11 +492,7 @@ fn bulk(ctx: &AnalysisCtx, by_module: bool, threshold: Option<usize>) -> Vec<Bul
 /// meaning for `--threshold` — and folding them together took `run` to cyclo
 /// 17, past this tool's own god-function threshold. Failing your own check on
 /// the commit that adds a check is a poor advertisement for it.
-fn run_bulk(
-    ctx: &AnalysisCtx,
-    by_module: bool,
-    threshold: Option<usize>,
-) -> anyhow::Result<usize> {
+fn run_bulk(ctx: &AnalysisCtx, by_module: bool, threshold: Option<usize>) -> anyhow::Result<usize> {
     let mut rows = bulk(ctx, by_module, threshold);
     ctx.retain_changed(&mut rows, |m| &m.file);
     let unit = if by_module { "module" } else { "file" };
@@ -573,8 +568,7 @@ pub fn run(
     // Every fn in frame, before the threshold and the waivers thin the rows —
     // what `gone` is measured against. Measured against the rows instead, a fn
     // still in the tree but under the bar, or waived, read as deleted.
-    let present: std::collections::HashSet<String> =
-        fns.iter().map(|m| m.qpath.clone()).collect();
+    let present: std::collections::HashSet<String> = fns.iter().map(|m| m.qpath.clone()).collect();
     let fallen = match threshold {
         Some(t) => apply_threshold(&mut fns, sort, t, base),
         None => 0,
@@ -601,9 +595,18 @@ pub fn run(
             let mut cells = vec![
                 ("kind", crate::emit::Val::from("fn")),
                 ("loc", crate::emit::Val::from(format!("loc:{}", m.loc))),
-                ("params", crate::emit::Val::from(format!("params:{}", m.params))),
-                ("cyclo", crate::emit::Val::from(format!("cyclo:{}", m.cyclo))),
-                ("nesting", crate::emit::Val::from(format!("nesting:{}", m.nesting))),
+                (
+                    "params",
+                    crate::emit::Val::from(format!("params:{}", m.params)),
+                ),
+                (
+                    "cyclo",
+                    crate::emit::Val::from(format!("cyclo:{}", m.cyclo)),
+                ),
+                (
+                    "nesting",
+                    crate::emit::Val::from(format!("nesting:{}", m.nesting)),
+                ),
                 ("qpath", crate::emit::Val::from(m.qpath.clone())),
                 ("at", ctx.at(&m.file, m.line, m.end)),
             ];

@@ -149,7 +149,8 @@ impl UuidVisitor<'_> {
     /// A fn body: the fn's own name and return type describe its value when no
     /// binding inside does (`fn new_session_token() -> String`).
     fn walk_fn(&mut self, sig: &syn::Signature, block: &syn::Block) {
-        self.scope.enter_fn(sig.ident.to_string(), fn_span(sig, block));
+        self.scope
+            .enter_fn(sig.ident.to_string(), fn_span(sig, block));
         let mut name = sig.ident.to_string();
         if let syn::ReturnType::Type(_, t) = &sig.output {
             if let Some(r) = type_last_segment(t) {
@@ -170,7 +171,9 @@ impl UuidVisitor<'_> {
                 let mut reached: Vec<&str> = vec![b.as_str()];
                 for _ in 0..2 {
                     for (target, mentions) in &flows {
-                        if !reached.contains(&target.as_str()) && reached.iter().any(|r| mentions.contains(*r)) {
+                        if !reached.contains(&target.as_str())
+                            && reached.iter().any(|r| mentions.contains(*r))
+                        {
                             reached.push(target.as_str());
                         }
                     }
@@ -220,7 +223,8 @@ impl UuidVisitor<'_> {
             // Groups are flattened away, so `Uuid::new_v4().as_u128()` reads
             // `Uuid : : new_v4 . as_u128` here: the same entropy use the
             // parsed path leaves alone.
-            if let [(Tok::Punct('.'), _), (Tok::Name(m), _), ..] = toks.get(i + 4..).unwrap_or(&[]) {
+            if let [(Tok::Punct('.'), _), (Tok::Name(m), _), ..] = toks.get(i + 4..).unwrap_or(&[])
+            {
                 if RAW_BITS.contains(&m.as_str()) {
                     continue;
                 }
@@ -246,7 +250,9 @@ impl UuidVisitor<'_> {
             prefix.extend([ty.as_str(), f.as_str()]);
             let call = prefix.join("::");
             let line = *line;
-            self.inside(mac.clone(), false, |v| v.note_site(call, version, line, key));
+            self.inside(mac.clone(), false, |v| {
+                v.note_site(call, version, line, key)
+            });
         }
     }
 }
@@ -286,7 +292,9 @@ impl<'ast> Visit<'ast> for UuidVisitor<'_> {
     }
 
     fn visit_expr_struct(&mut self, s: &'ast syn::ExprStruct) {
-        self.inside(path_last(&s.path), false, |v| visit::visit_expr_struct(v, s));
+        self.inside(path_last(&s.path), false, |v| {
+            visit::visit_expr_struct(v, s)
+        });
     }
 
     fn visit_expr_assign(&mut self, a: &'ast syn::ExprAssign) {
@@ -400,7 +408,8 @@ const RAW_BITS: &[&str] = &[
 /// Names a value is never stored under: the JWT ID claim is written into a
 /// signed token and nowhere else (RFC 7519 §4.1.7), the "never stored" case.
 fn never_stored(name: &str) -> bool {
-    name.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).any(|i| i == "jti")
+    name.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .any(|i| i == "jti")
 }
 
 /// `[..n]` / `[0..n]` with `n` under 13 hex digits — inside a v7's timestamp.
@@ -410,7 +419,10 @@ fn short_prefix(index: &syn::Expr) -> bool {
     };
     let start_ok = match r.start.as_deref() {
         None => true,
-        Some(syn::Expr::Lit(syn::ExprLit { lit: syn::Lit::Int(i), .. })) => i.base10_digits() == "0",
+        Some(syn::Expr::Lit(syn::ExprLit {
+            lit: syn::Lit::Int(i),
+            ..
+        })) => i.base10_digits() == "0",
         _ => false,
     };
     let end_small = matches!(r.end.as_deref(), Some(syn::Expr::Lit(syn::ExprLit { lit: syn::Lit::Int(i), .. }))
@@ -423,7 +435,9 @@ fn short_prefix(index: &syn::Expr) -> bool {
 fn from_generator(e: &syn::Expr) -> bool {
     match peel_expr(e) {
         syn::Expr::MethodCall(m) => from_generator(&m.receiver),
-        syn::Expr::Call(c) => matches!(&*c.func, syn::Expr::Path(p) if generator_of(&path_segments(&p.path)).is_some()),
+        syn::Expr::Call(c) => {
+            matches!(&*c.func, syn::Expr::Path(p) if generator_of(&path_segments(&p.path)).is_some())
+        }
         _ => false,
     }
 }
@@ -452,7 +466,10 @@ fn later_flows(block: &syn::Block) -> Vec<(String, std::collections::BTreeSet<St
                         // Inline captures: `{id}`, `{id:?}`.
                         let s = l.to_string();
                         for part in s.split('{').skip(1) {
-                            let name: String = part.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
+                            let name: String = part
+                                .chars()
+                                .take_while(|c| c.is_alphanumeric() || *c == '_')
+                                .collect();
                             if !name.is_empty() {
                                 out.insert(name);
                             }
@@ -656,7 +673,15 @@ mod tests {
         ] {
             assert!(names_a_secret(n), "{n} should read as a secret");
         }
-        for n in ["id", "user_id", "api_key_id", "TokenId", "order", "Uuid::new_v4", "monkey"] {
+        for n in [
+            "id",
+            "user_id",
+            "api_key_id",
+            "TokenId",
+            "order",
+            "Uuid::new_v4",
+            "monkey",
+        ] {
             assert!(!names_a_secret(n), "{n} should not read as a secret");
         }
     }

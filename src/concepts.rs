@@ -159,11 +159,9 @@ pub fn is_generic_api_word(w: &str) -> bool {
 /// Words shared by every name in `names`, best-first by length — the longest
 /// shared word is the most specific thing the group has in common.
 fn shared_words(names: &[&str]) -> Vec<String> {
-    let mut it = names.iter().map(|n| {
-        words_of(n)
-            .into_iter()
-            .collect::<BTreeSet<String>>()
-    });
+    let mut it = names
+        .iter()
+        .map(|n| words_of(n).into_iter().collect::<BTreeSet<String>>());
     let Some(mut acc) = it.next() else {
         return Vec::new();
     };
@@ -406,7 +404,11 @@ impl Cluster<'_> {
         let public = self.members.iter().filter(|m| m.is_pub()).count() as f64 / n;
         let spread = ((self.modules() as f64 - 1.0) / 2.0).clamp(0.0, 1.0);
         let deliberate = if self.positional { 1.0 } else { 0.0 };
-        let raw = 0.28 + 0.22 * count + 0.14 * public + 0.16 * spread + 0.10 * deliberate
+        let raw = 0.28
+            + 0.22 * count
+            + 0.14 * public
+            + 0.16 * spread
+            + 0.10 * deliberate
             + 0.15 * self.agreement;
         // Demoted, not dropped. A taxonomy is still worth one line of a
         // reader's attention — it is where a *new* member would be added, and
@@ -419,7 +421,11 @@ impl Cluster<'_> {
         // `…Rules` family scored 0.70 after the demotion and held the exit
         // code open, while the explanation says a demoted cluster needs no
         // waiver (FIELD_REPORTS 2026-12-07 #52).
-        let ceiling = if self.taxonomy() { TAXONOMY_CEILING } else { 1.0 };
+        let ceiling = if self.taxonomy() {
+            TAXONOMY_CEILING
+        } else {
+            1.0
+        };
         // Two newtypes sharing only the word every identifier carries, in two
         // modules: `NodeId(u64)` of a Raft group and `RequestId(u64)` of a
         // simulated disk are two counters kept apart on purpose (FIELD_REPORTS
@@ -428,11 +434,13 @@ impl Cluster<'_> {
         let generic_pair = self.kind == "newtype"
             && self.members.len() < 3
             && self.modules() > 1
-            && matches!(self.word.as_deref(), Some("id" | "key" | "index" | "idx" | "no" | "num" | "number"));
+            && matches!(
+                self.word.as_deref(),
+                Some("id" | "key" | "index" | "idx" | "no" | "num" | "number")
+            );
         let generic = if generic_pair { 0.20 } else { 0.0 };
         (raw - taxonomy - generic).clamp(0.0, ceiling)
     }
-
 
     /// The score, rounded to the two decimals every row prints. A tiered gate
     /// compares this value and the row budget reads the printed one; rounded
@@ -538,7 +546,11 @@ const CONTAINER_HEADS: &[&str] = &[
 
 /// Is `ty` a container — `Vec<…>`, `Option<…>`, a slice, an array, a tuple?
 fn is_container(ty: &str) -> bool {
-    let head = ty.split(['<', ' ']).next().unwrap_or(ty).trim_start_matches('&');
+    let head = ty
+        .split(['<', ' '])
+        .next()
+        .unwrap_or(ty)
+        .trim_start_matches('&');
     CONTAINER_HEADS.contains(&head)
         || ty.starts_with('[')
         || ty.starts_with('(') && ty.contains(',')
@@ -563,7 +575,11 @@ fn newtype_clusters<'a>(c: &'a Corpus) -> Vec<Cluster<'a>> {
             if is_container(inner) {
                 continue;
             }
-            by_inner.entry(types.qualify(inner, &i.file)).or_insert((inner, Vec::new())).1.push(i);
+            by_inner
+                .entry(types.qualify(inner, &i.file))
+                .or_insert((inner, Vec::new()))
+                .1
+                .push(i);
         }
     }
     let mut out = Vec::new();
@@ -571,18 +587,13 @@ fn newtype_clusters<'a>(c: &'a Corpus) -> Vec<Cluster<'a>> {
         if members.len() < 2 {
             continue;
         }
-        out.extend(cognate_partition(
-            members,
-            "newtype",
-            false,
-            |word, _| {
-                (
-                    format!("newtype:{}:{}", word, sanitize(inner)),
-                    format!("({})", inner),
-                    1.0,
-                )
-            },
-        ));
+        out.extend(cognate_partition(members, "newtype", false, |word, _| {
+            (
+                format!("newtype:{}:{}", word, sanitize(inner)),
+                format!("({})", inner),
+                1.0,
+            )
+        }));
     }
     out
 }
@@ -607,7 +618,10 @@ impl CrateTypes {
         let mut by_name: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         for i in c.declarations() {
             if matches!(i.kind.as_str(), "struct" | "enum" | "type" | "trait") {
-                by_name.entry(i.name.clone()).or_default().insert(crate_of(&i.file));
+                by_name
+                    .entry(i.name.clone())
+                    .or_default()
+                    .insert(crate_of(&i.file));
             }
         }
         by_name.retain(|_, crates| crates.len() > 1);
@@ -625,7 +639,11 @@ impl CrateTypes {
         let mut word = String::new();
         let flush = |word: &mut String, out: &mut String| {
             if let Some(crates) = self.shared.get(word.as_str()) {
-                let at = if crates.contains(&home) { home.as_str() } else { "?" };
+                let at = if crates.contains(&home) {
+                    home.as_str()
+                } else {
+                    "?"
+                };
                 out.push_str(&format!("{word}@{at}"));
             } else {
                 out.push_str(word);
@@ -651,13 +669,21 @@ impl CrateTypes {
 pub(crate) fn crate_of(file: &str) -> String {
     let path = std::path::Path::new(file);
     let comps: Vec<&std::ffi::OsStr> = path.components().map(|c| c.as_os_str()).collect();
-    let cut = comps
-        .iter()
-        .rposition(|c| *c == "src")
-        .or_else(|| comps.iter().rposition(|c| matches!(c.to_str(), Some("tests" | "benches" | "examples"))));
+    let cut = comps.iter().rposition(|c| *c == "src").or_else(|| {
+        comps
+            .iter()
+            .rposition(|c| matches!(c.to_str(), Some("tests" | "benches" | "examples")))
+    });
     match cut {
-        Some(n) => comps[..n].iter().collect::<std::path::PathBuf>().to_string_lossy().into_owned(),
-        None => path.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
+        Some(n) => comps[..n]
+            .iter()
+            .collect::<std::path::PathBuf>()
+            .to_string_lossy()
+            .into_owned(),
+        None => path
+            .parent()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default(),
     }
 }
 
@@ -797,7 +823,10 @@ fn struct_shape_clusters<'a>(c: &'a Corpus) -> Vec<Cluster<'a>> {
 
 /// A scalar, `String`, or an `Option` of one.
 fn is_primitive(t: &str) -> bool {
-    let inner = t.strip_prefix("Option<").and_then(|r| r.strip_suffix('>')).unwrap_or(t);
+    let inner = t
+        .strip_prefix("Option<")
+        .and_then(|r| r.strip_suffix('>'))
+        .unwrap_or(t);
     SCALAR_RETURNS.contains(&inner)
 }
 
@@ -970,18 +999,16 @@ fn is_entry_point(i: &ItemFact) -> bool {
     if file == "main.rs" || file == "build.rs" {
         return true;
     }
-    path.components().any(|c| {
-        matches!(
-            c.as_os_str().to_str(),
-            Some("bin" | "examples" | "benches")
-        )
-    })
+    path.components()
+        .any(|c| matches!(c.as_os_str().to_str(), Some("bin" | "examples" | "benches")))
 }
 
 /// Is this body `self.<field>` with at most a borrow or clone on it —
 /// `self.f.clone()`, `&self.f`, `self.f.as_ref()`?
 fn is_field_getter(b: &crate::facts::BodyFact) -> bool {
-    const ADAPTERS: &[&str] = &["clone", "to_owned", "as_ref", "as_str", "as_slice", "as_deref", "copied", "cloned"];
+    const ADAPTERS: &[&str] = &[
+        "clone", "to_owned", "as_ref", "as_str", "as_slice", "as_deref", "copied", "cloned",
+    ];
     let mut leaves = b.leaves.iter().map(String::as_str);
     if leaves.next() != Some("self") {
         return false;
@@ -1000,7 +1027,8 @@ fn is_field_getter(b: &crate::facts::BodyFact) -> bool {
 fn is_app_entry(i: &ItemFact, params: &[String], ret: &str) -> bool {
     i.kind == "fn"
         && ret == "impl IntoView"
-        && (params.iter().map(String::as_str).eq(["LeptosOptions"]) || (i.name == "App" && params.is_empty()))
+        && (params.iter().map(String::as_str).eq(["LeptosOptions"])
+            || (i.name == "App" && params.is_empty()))
 }
 
 /// The same operation, written twice, over the same types.
@@ -1267,7 +1295,12 @@ fn collect<'a>(corpus: &'a Corpus, kind: Option<Kind>) -> Vec<Cluster<'a>> {
 fn body_leaves(c: &Corpus) -> BTreeMap<(&str, usize), BTreeSet<&str>> {
     c.bodies
         .iter()
-        .map(|b| ((b.file.as_str(), b.line), b.leaves.iter().map(String::as_str).collect()))
+        .map(|b| {
+            (
+                (b.file.as_str(), b.line),
+                b.leaves.iter().map(String::as_str).collect(),
+            )
+        })
         .collect()
 }
 
@@ -1280,7 +1313,11 @@ fn body_leaves(c: &Corpus) -> BTreeMap<(&str, usize), BTreeSet<&str>> {
 ///
 /// A call through one intermediate counts: `get_session` reaches the
 /// repository's `get_learning_session` by way of `get_authorized_session`.
-fn delegation_chain(c: &Cluster, leaves: &BTreeMap<(&str, usize), BTreeSet<&str>>, by_name: &BTreeMap<&str, Vec<&BTreeSet<&str>>>) -> bool {
+fn delegation_chain(
+    c: &Cluster,
+    leaves: &BTreeMap<(&str, usize), BTreeSet<&str>>,
+    by_name: &BTreeMap<&str, Vec<&BTreeSet<&str>>>,
+) -> bool {
     let n = c.members.len();
     let reach = |o: &ItemFact| -> BTreeSet<&str> {
         let mut out: BTreeSet<&str> = BTreeSet::new();
@@ -1304,7 +1341,9 @@ fn delegation_chain(c: &Cluster, leaves: &BTreeMap<(&str, usize), BTreeSet<&str>
         .enumerate()
         .filter(|(i, m)| {
             c.members.iter().enumerate().any(|(j, o)| {
-                j != *i && (o.file.as_str(), o.line) != (m.file.as_str(), m.line) && reaches[j].contains(m.name.as_str())
+                j != *i
+                    && (o.file.as_str(), o.line) != (m.file.as_str(), m.line)
+                    && reaches[j].contains(m.name.as_str())
             })
         })
         .count();
@@ -1317,11 +1356,17 @@ fn delegation_chain(c: &Cluster, leaves: &BTreeMap<(&str, usize), BTreeSet<&str>
 /// signature because they share the command's context (FIELD_REPORTS
 /// 2026-12-06 #28).
 fn pipeline_steps(c: &Cluster, corpus: &Corpus) -> bool {
-    let members: BTreeSet<(&str, usize)> = c.members.iter().map(|m| (m.file.as_str(), m.line)).collect();
+    let members: BTreeSet<(&str, usize)> = c
+        .members
+        .iter()
+        .map(|m| (m.file.as_str(), m.line))
+        .collect();
     c.members.len() >= 2
         && corpus.bodies.iter().any(|b| {
             !members.contains(&(b.file.as_str(), b.line))
-                && c.members.iter().all(|m| b.leaves.iter().any(|l| l == &m.name))
+                && c.members
+                    .iter()
+                    .all(|m| b.leaves.iter().any(|l| l == &m.name))
         })
 }
 
@@ -1339,7 +1384,12 @@ fn one_trait_each(c: &Cluster, corpus: &Corpus) -> bool {
             corpus
                 .items
                 .iter()
-                .filter(|i| i.in_trait_impl && i.qpath.rsplit_once("::").is_some_and(|(owner, _)| owner.ends_with(&format!("::{}", m.name)) || owner == m.name))
+                .filter(|i| {
+                    i.in_trait_impl
+                        && i.qpath.rsplit_once("::").is_some_and(|(owner, _)| {
+                            owner.ends_with(&format!("::{}", m.name)) || owner == m.name
+                        })
+                })
                 .map(|i| i.name.as_str())
                 .collect()
         })
@@ -1347,7 +1397,10 @@ fn one_trait_each(c: &Cluster, corpus: &Corpus) -> bool {
     if methods.iter().any(BTreeSet::is_empty) {
         return false;
     }
-    methods.iter().enumerate().all(|(i, a)| methods.iter().skip(i + 1).all(|b| a.is_disjoint(b)))
+    methods
+        .iter()
+        .enumerate()
+        .all(|(i, a)| methods.iter().skip(i + 1).all(|b| a.is_disjoint(b)))
 }
 
 /// Every cluster at or above [`DEFAULT_MIN_SCORE`], as `(score, members)`.
@@ -1449,7 +1502,10 @@ pub fn run_counted(ctx: &AnalysisCtx, corpus: &Corpus, opts: &Opts) -> anyhow::R
         }
     }
 
-    let gating = clusters.iter().filter(|c| c.score() >= GATING_SCORE).count();
+    let gating = clusters
+        .iter()
+        .filter(|c| c.score() >= GATING_SCORE)
+        .count();
     let decls: usize = clusters.iter().map(|c| c.members.len()).sum();
     // Per-view counts, and per-view *gating* counts. Without these the only way
     // to find out which view produced a run's volume was to list every row, and
@@ -1519,7 +1575,10 @@ mod tests {
             .map(|(path, src)| crate::parse::ParsedFile {
                 path: std::path::PathBuf::from(path),
                 ast: syn::parse_file(src).expect("parse"),
-                module: crate::parse::module_of(std::path::Path::new("."), std::path::Path::new(path)),
+                module: crate::parse::module_of(
+                    std::path::Path::new("."),
+                    std::path::Path::new(path),
+                ),
                 derived: Default::default(),
             })
             .collect();
@@ -1613,7 +1672,10 @@ mod tests {
         ]);
         let cl = struct_shape_clusters(&c);
         assert_eq!(cl.len(), 1);
-        assert!((cl[0].agreement - 1.0).abs() < 1e-9, "field names all agree");
+        assert!(
+            (cl[0].agreement - 1.0).abs() < 1e-9,
+            "field names all agree"
+        );
     }
 
     /// Two two-field structs of the same primitive types are a coincidence
@@ -1685,8 +1747,14 @@ mod tests {
     #[test]
     fn a_library_fn_named_main_still_clusters() {
         let c = corpus_of(&[
-            ("src/a.rs", "pub fn main(s: &str) -> Result<u64, E> { s.parse().map_err(E::from) }"),
-            ("src/b.rs", "pub fn main(s: &str) -> Result<u64, E> { Ok(s.trim().parse()?) }"),
+            (
+                "src/a.rs",
+                "pub fn main(s: &str) -> Result<u64, E> { s.parse().map_err(E::from) }",
+            ),
+            (
+                "src/b.rs",
+                "pub fn main(s: &str) -> Result<u64, E> { Ok(s.trim().parse()?) }",
+            ),
         ]);
         assert_eq!(signature_clusters(&c).len(), 1);
     }
@@ -1697,8 +1765,14 @@ mod tests {
     fn exact_body_clones_are_left_to_the_clones_check() {
         let body = "{ s.parse().map_err(E::from) }";
         let c = corpus_of(&[
-            ("src/a.rs", &format!("pub fn parse_user(s: &str) -> Result<u64, E> {body}")),
-            ("src/b.rs", &format!("pub fn parse_owner(s: &str) -> Result<u64, E> {body}")),
+            (
+                "src/a.rs",
+                &format!("pub fn parse_user(s: &str) -> Result<u64, E> {body}"),
+            ),
+            (
+                "src/b.rs",
+                &format!("pub fn parse_owner(s: &str) -> Result<u64, E> {body}"),
+            ),
         ]);
         assert!(signature_clusters(&c).is_empty());
     }
@@ -1735,10 +1809,17 @@ mod tests {
     /// distinctions the family exists to draw.
     #[test]
     fn a_family_of_six_declarations_is_a_taxonomy_and_does_not_gate() {
-        let src: String = ["Coincident", "Horizontal", "Vertical", "AlignX", "AlignY", "LevelH"]
-            .iter()
-            .map(|k| format!("pub struct {k} {{ pub a: CpRef, pub b: CpRef }}\n"))
-            .collect();
+        let src: String = [
+            "Coincident",
+            "Horizontal",
+            "Vertical",
+            "AlignX",
+            "AlignY",
+            "LevelH",
+        ]
+        .iter()
+        .map(|k| format!("pub struct {k} {{ pub a: CpRef, pub b: CpRef }}\n"))
+        .collect();
         let c = corpus_of(&[("src/kinds.rs", &src), ("src/other.rs", "pub struct X;")]);
         let cl = struct_shape_clusters(&c);
         assert_eq!(cl.len(), 1);
@@ -1857,10 +1938,7 @@ mod tests {
 
     #[test]
     fn a_pair_in_one_module_reports_but_does_not_gate() {
-        let c = corpus_of(&[(
-            "src/ids.rs",
-            "struct UserId(u64); struct OrderId(u64);",
-        )]);
+        let c = corpus_of(&[("src/ids.rs", "struct UserId(u64); struct OrderId(u64);")]);
         let cl = newtype_clusters(&c);
         assert_eq!(cl.len(), 1);
         assert!(cl[0].score() >= DEFAULT_MIN_SCORE, "still worth reading");

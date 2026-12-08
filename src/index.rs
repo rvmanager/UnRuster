@@ -293,7 +293,10 @@ impl NameIndex {
         // Only when there *is* an exact match: a genuine typo (`contour_of`
         // for `contour_points`) has none, and near-spellings are the whole
         // answer there.
-        if scored.iter().any(|(_, name, _)| name.to_lowercase() == want) {
+        if scored
+            .iter()
+            .any(|(_, name, _)| name.to_lowercase() == want)
+        {
             scored.retain(|(_, name, _)| name.to_lowercase() == want);
         }
         // A candidate under the query's own qualifier outranks a closer spelling
@@ -440,7 +443,12 @@ fn similarity(a: &str, b: &str) -> f64 {
         return 0.0;
     }
     let mut sim = 1.0 - edit_distance(a, b) as f64 / max as f64;
-    let prefix = a.chars().zip(b.chars()).take_while(|(x, y)| x == y).count().min(4);
+    let prefix = a
+        .chars()
+        .zip(b.chars())
+        .take_while(|(x, y)| x == y)
+        .count()
+        .min(4);
     sim += 0.1 * prefix as f64 * (1.0 - sim);
     if min >= 3 && (a.contains(b) || b.contains(a)) {
         sim = sim.max(0.5 + 0.5 * min as f64 / max as f64);
@@ -624,9 +632,10 @@ impl<'ast, 'a> Visit<'ast> for IndexVisitor<'a> {
 
     fn visit_item_impl(&mut self, i: &'ast syn::ItemImpl) {
         let self_ty = type_short(&i.self_ty);
-        let trait_name = i.trait_.as_ref().and_then(|(_, p, _)| {
-            p.segments.last().map(|s| s.ident.to_string())
-        });
+        let trait_name = i
+            .trait_
+            .as_ref()
+            .and_then(|(_, p, _)| p.segments.last().map(|s| s.ident.to_string()));
         // `_with_args`, not `path_to_string`: without the generic arguments a
         // file with eight `impl From<T> for Val` blocks renders eight rows all
         // reading `impl From for Val`, and the only thing telling them apart is

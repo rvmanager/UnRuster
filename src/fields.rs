@@ -2,8 +2,8 @@ use syn::visit::Visit;
 
 use crate::ast::{line_of, type_to_string, vis_str};
 use crate::context::AnalysisCtx;
-use crate::parse::display_path;
 use crate::emit::site;
+use crate::parse::display_path;
 
 #[derive(Debug)]
 struct FieldDef {
@@ -24,8 +24,16 @@ struct FieldDef {
 /// Token-aware rather than a string tidy-up over `to_string()`, which would
 /// also re-space the inside of a string literal.
 fn render_attr(a: &syn::Attribute) -> String {
-    let inner = if matches!(a.style, syn::AttrStyle::Inner(_)) { "!" } else { "" };
-    format!("#{}[{}]", inner, render_tokens(quote::ToTokens::to_token_stream(&a.meta)))
+    let inner = if matches!(a.style, syn::AttrStyle::Inner(_)) {
+        "!"
+    } else {
+        ""
+    };
+    format!(
+        "#{}[{}]",
+        inner,
+        render_tokens(quote::ToTokens::to_token_stream(&a.meta))
+    )
 }
 
 fn render_tokens(ts: proc_macro2::TokenStream) -> String {
@@ -165,7 +173,11 @@ pub fn run(ctx: &AnalysisCtx, ty: &str, show_attrs: bool) -> anyhow::Result<usiz
                 ("at", site(&fd.file, fd.line)),
             ];
             if show_attrs || ctx.out.format == crate::emit::Format::Json {
-                let a = if fd.attrs.is_empty() { "—".to_string() } else { fd.attrs.join(" ") };
+                let a = if fd.attrs.is_empty() {
+                    "—".to_string()
+                } else {
+                    fd.attrs.join(" ")
+                };
                 cells.push(("attrs", a.into()));
             }
             ctx.out.row(cells);

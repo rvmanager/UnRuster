@@ -195,7 +195,8 @@ impl ContractVisitor<'_> {
             key,
             caller: self.scope.enclosing_with_toplevel(),
             caller_span: self.scope.fn_span(),
-            module: crate::config_drift::module_of(&self.scope.enclosing_with_toplevel()).to_string(),
+            module: crate::config_drift::module_of(&self.scope.enclosing_with_toplevel())
+                .to_string(),
             target,
             target_resolved: None,
             shadowed,
@@ -225,7 +226,9 @@ impl ContractVisitor<'_> {
         let key = pos(a);
         let shadowed = self.scopes.shadows_path(&path);
         self.record(path, key, Vec::new(), shadowed);
-        self.disp.entry(key).or_insert(Disp::with("fn-ref", consumer));
+        self.disp
+            .entry(key)
+            .or_insert(Disp::with("fn-ref", consumer));
     }
 }
 
@@ -241,7 +244,10 @@ fn call_of(e: &syn::Expr) -> Option<(String, (usize, usize))> {
         syn::Expr::MethodCall(m) => Some((format!(".{}", m.method), pos(&m.method))),
         syn::Expr::Macro(m) => {
             let last = m.mac.path.segments.last()?;
-            Some((format!("{}!", path_to_string(&m.mac.path)), pos(&last.ident)))
+            Some((
+                format!("{}!", path_to_string(&m.mac.path)),
+                pos(&last.ident),
+            ))
         }
         _ => None,
     }
@@ -802,7 +808,9 @@ pub fn run(ctx: &AnalysisCtx, query: &str, opts: &ContractOpts) -> anyhow::Resul
         let before = sites.len();
         sites.retain(|s| {
             crate::callers::matches_target(&s.target, query)
-                || target.map(|d| resolves_locally(d, &s.target, &s.module)).unwrap_or(false)
+                || target
+                    .map(|d| resolves_locally(d, &s.target, &s.module))
+                    .unwrap_or(false)
         });
         unattributed = before - sites.len();
     }
@@ -862,7 +870,8 @@ pub fn run(ctx: &AnalysisCtx, query: &str, opts: &ContractOpts) -> anyhow::Resul
                 query, unattributed, key.bare, key.bare
             ));
         }
-        ctx.out.summary("(0 caller(s); nothing to infer a contract from)");
+        ctx.out
+            .summary("(0 caller(s); nothing to infer a contract from)");
         if target.is_none() {
             return Err(TargetNotFound::err("fn, method, or macro matching", query));
         }
@@ -926,9 +935,7 @@ pub fn run(ctx: &AnalysisCtx, query: &str, opts: &ContractOpts) -> anyhow::Resul
     let modules: BTreeSet<&str> = sites.iter().map(|s| s.module.as_str()).collect();
     let low = shown
         .iter()
-        .filter(|s| {
-            tier(&key, s, query, unique, target) < Confidence::Resolved
-        })
+        .filter(|s| tier(&key, s, query, unique, target) < Confidence::Resolved)
         .count();
     // Named ahead of the generic tier warning, because it is the one reason a
     // reader cannot infer from the rows. A bare name in argument position is
@@ -944,8 +951,7 @@ pub fn run(ctx: &AnalysisCtx, query: &str, opts: &ContractOpts) -> anyhow::Resul
              closure head, `match` arm, `for` pattern or `if let` — and not this item. They are \
              tiered `heuristic`; `--min-confidence resolved` drops them, and `--context 1` shows \
              the call line so you can see which is which)",
-            shadowed,
-            key.bare
+            shadowed, key.bare
         ));
     }
     if low > 0 {
@@ -1181,7 +1187,11 @@ impl<'a> SearchKey<'a> {
     }
 }
 
-pub(crate) fn search_key<'a>(ctx: &AnalysisCtx, query: &'a str, target: Option<&Defn>) -> SearchKey<'a> {
+pub(crate) fn search_key<'a>(
+    ctx: &AnalysisCtx,
+    query: &'a str,
+    target: Option<&Defn>,
+) -> SearchKey<'a> {
     search_key_for(ctx.idx, query, target)
 }
 
@@ -1446,7 +1456,15 @@ fn emit_target_header(
         // Withholding them would only make the reader invent expectations that
         // are ruled out on sight.
         blank(ctx);
-        crate::show::print_range(ctx, &d.file, d.line, d.sig_end.max(d.line), Some(0), false, None);
+        crate::show::print_range(
+            ctx,
+            &d.file,
+            d.line,
+            d.sig_end.max(d.line),
+            Some(0),
+            false,
+            None,
+        );
         blank(ctx);
     }
 }
@@ -1480,11 +1498,7 @@ fn emit_usage(ctx: &AnalysisCtx, sites: &[Site]) {
     for s in sites {
         add(format!("ret:{}", s.ret.label()), s, None);
         for (i, a) in s.args.iter().enumerate() {
-            add(
-                format!("arg{}:{}", i + 1, a.shape),
-                s,
-                Some(a.text.clone()),
-            );
+            add(format!("arg{}:{}", i + 1, a.shape), s, Some(a.text.clone()));
         }
         for e in &s.env {
             add(format!("env:{}", e), s, None);
@@ -1552,7 +1566,10 @@ fn emit_bodies(ctx: &AnalysisCtx, shown: &[&Site], opts: &ContractOpts) {
             .find(|s| s.file == file && s.caller_span == Some((start, end)))
             .map(|s| s.caller.clone())
             .unwrap_or_default();
-        let mut cells = vec![("in", Val::from(caller)), ("at", span_site(file, start, end))];
+        let mut cells = vec![
+            ("in", Val::from(caller)),
+            ("at", span_site(file, start, end)),
+        ];
         // Said rather than implied: with more than one site the `>` markers are
         // the only thing distinguishing them, and a `--max-lines` cut can drop
         // every one.
@@ -1573,7 +1590,6 @@ fn emit_bodies(ctx: &AnalysisCtx, shown: &[&Site], opts: &ContractOpts) {
         blank(ctx);
     }
 }
-
 
 // ---------------------------------------------------------------------------
 // Phase 2 — the implementation

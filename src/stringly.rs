@@ -3,8 +3,8 @@ use syn::visit::{self, Visit};
 
 use crate::ast::{lit_str, print_grouped_counts, scope_visits, top_module_of, ScopeTracker};
 use crate::context::{AnalysisCtx, GroupBy};
-use crate::parse::display_path;
 use crate::emit::{row, site};
+use crate::parse::display_path;
 
 #[derive(Debug)]
 struct Hit {
@@ -58,7 +58,6 @@ impl<'a> StringlyVisitor<'a> {
         });
     }
 }
-
 
 impl StringlyVisitor<'_> {
     /// The length of the literal list a `for` loop is walking, when this match
@@ -169,7 +168,14 @@ fn truncate_lit(s: &str, max: usize) -> String {
 }
 
 impl<'ast, 'a> Visit<'ast> for StringlyVisitor<'a> {
-    scope_visits!(item_mod, item_impl, item_trait, item_fn, impl_item_fn, trait_item_fn);
+    scope_visits!(
+        item_mod,
+        item_impl,
+        item_trait,
+        item_fn,
+        impl_item_fn,
+        trait_item_fn
+    );
 
     fn visit_expr_binary(&mut self, e: &'ast syn::ExprBinary) {
         if matches!(e.op, syn::BinOp::Eq(_) | syn::BinOp::Ne(_)) {
@@ -187,7 +193,9 @@ impl<'ast, 'a> Visit<'ast> for StringlyVisitor<'a> {
         let class: Option<&'static str> = match m.as_str() {
             "eq" | "ne" | "eq_ignore_ascii_case" | "eq_ignore_case" => Some("cmp-method"),
             "starts_with" | "ends_with" | "contains" if self.include_substring => Some("substr"),
-            "get" | "contains_key" | "remove" | "entry" if self.include_map_keys => Some("map-lit-key"),
+            "get" | "contains_key" | "remove" | "entry" if self.include_map_keys => {
+                Some("map-lit-key")
+            }
             _ => None,
         };
         if let Some(c) = class {
@@ -299,11 +307,7 @@ impl<'ast, 'a> Visit<'ast> for StringlyVisitor<'a> {
             // First two args are the operands; either being a str literal is a hit.
             for arg in exprs.iter().take(2) {
                 if let Some(s) = lit_str(arg) {
-                    self.record(
-                        "cmp-eq",
-                        truncate_lit(&s, 32),
-                        arg.span().start().line,
-                    );
+                    self.record("cmp-eq", truncate_lit(&s, 32), arg.span().start().line);
                 }
             }
         }

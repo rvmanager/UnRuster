@@ -111,7 +111,13 @@ pub fn slug_for(root: &Path) -> String {
     // listing stays one line per project.
     let safe: String = name
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
         .take(40)
         .collect();
     format!("{}-{:016x}", safe, fnv1a(dir.to_string_lossy().as_bytes()))

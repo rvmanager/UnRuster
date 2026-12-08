@@ -35,11 +35,18 @@ pub(crate) struct Site {
     /// it would otherwise flag them. Always `false` for `matches!()` (no arm
     /// body to inspect).
     pub(crate) trait_routed: bool,
-    /// A `matches!` on one variant with an `if` guard: a yes-or-no question
-    /// about that variant (`matches!(m, Req(r) if r.term < now)`), not a
-    /// dispatch over the enum. `divergence` does not pair it with a sibling's
-    /// variant set (FIELD_REPORTS 2026-12-07 #45).
+    /// A `matches!` on one variant with an `if` guard, or that is the whole body
+    /// of a `-> bool` fn named `is_<variant>`: a yes-or-no question about that
+    /// variant (`matches!(m, Req(r) if r.term < now)`, `fn is_string`), not
+    /// a dispatch over the enum. `divergence` does not pair it with a sibling's
+    /// variant set (FIELD_REPORTS 2026-12-07 #45, #53).
     pub(crate) predicate: bool,
+    /// The catch-all arm fails, with an error that names the value it caught:
+    /// `t => return Err(format!("IsA of {}", t.rust()))`, `_ =>
+    /// unreachable!("{kind:?}")`. The variants it catches are handled — turned
+    /// away, loudly — not forgotten, so `divergence` does not take the site as
+    /// the side that is missing them (FIELD_REPORTS 2026-12-07 #54).
+    pub(crate) rejecting: bool,
 }
 
 struct ParaVisitor<'a> {
@@ -56,6 +63,9 @@ struct ParaVisitor<'a> {
     /// from its head while still letting chains nested inside an arm's body be
     /// discovered as their own heads.
     consumed_if_spans: HashSet<(usize, usize)>,
+    /// `(line, column)` of the path of every `matches!` that is the whole body
+    /// of a `-> bool` fn, with that fn's name. See [`whole_body_matches`].
+    whole_body: std::collections::HashMap<(usize, usize), String>,
     sites: Vec<Site>,
 }
 
@@ -239,6 +249,7 @@ impl<'a> ParaVisitor<'a> {
             is_if_chain: true,
             trait_routed,
             predicate: false,
+            rejecting: false,
         })
     }
 
@@ -261,6 +272,141 @@ fn span_key<T: syn::spanned::Spanned>(t: &T) -> (usize, usize) {
     (s.line, s.column)
 }
 
+/// The `matches!` invocations that are the entire body of a fn returning
+/// `bool`, keyed by [`span_key`] of the macro path, with the fn's name.
+///
+/// Read with [`names_its_variant`]: `fn is_string(n) -> bool { matches!(n,
+/// Some(Node::String(_))) }`, one of a family `is_list`, `is_integer`, …, is
+/// a predicate named for the one variant it tests, with no arm for another
+/// variant to be missing from (FIELD_REPORTS 2026-12-07 #53; #45 is the
+/// guarded form). The name is what tells it from `handle_anchor_delete_anim`,
+/// a whole-body one-variant `matches!` that forgot its twin's other variant —
+/// the case this check was built for.
+fn whole_body_matches(file: &syn::File) -> std::collections::HashMap<(usize, usize), String> {
+    struct V(std::collections::HashMap<(usize, usize), String>);
+    impl V {
+        fn consider(&mut self, sig: &syn::Signature, block: &syn::Block) {
+            let syn::ReturnType::Type(_, ty) = &sig.output else {
+                return;
+            };
+            let syn::Type::Path(tp) = ty.as_ref() else {
+                return;
+            };
+            if !tp.path.is_ident("bool") {
+                return;
+            }
+            let [stmt] = block.stmts.as_slice() else {
+                return;
+            };
+            let mac = match stmt {
+                syn::Stmt::Expr(syn::Expr::Macro(em), None) => &em.mac,
+                syn::Stmt::Macro(sm) if sm.semi_token.is_none() => &sm.mac,
+                _ => return,
+            };
+            if mac.path.is_ident("matches") {
+                self.0.insert(span_key(&mac.path), sig.ident.to_string());
+            }
+        }
+    }
+    impl<'ast> Visit<'ast> for V {
+        fn visit_item_fn(&mut self, f: &'ast syn::ItemFn) {
+            self.consider(&f.sig, &f.block);
+            visit::visit_item_fn(self, f);
+        }
+        fn visit_impl_item_fn(&mut self, f: &'ast syn::ImplItemFn) {
+            self.consider(&f.sig, &f.block);
+            visit::visit_impl_item_fn(self, f);
+        }
+        fn visit_trait_item_fn(&mut self, f: &'ast syn::TraitItemFn) {
+            if let Some(b) = &f.default {
+                self.consider(&f.sig, b);
+            }
+            visit::visit_trait_item_fn(self, f);
+        }
+    }
+    let mut v = V(std::collections::HashMap::new());
+    v.visit_file(file);
+    v.0
+}
+
+/// Is `fn_name` `is_<variant>`, case and underscores aside (`is_string` for
+/// `String`, `is_a_star` for `A_Star`)?
+fn names_its_variant(fn_name: &str, variant: &str) -> bool {
+    let squash = |s: &str| {
+        s.chars()
+            .filter(|c| *c != '_')
+            .collect::<String>()
+            .to_lowercase()
+    };
+    squash(fn_name) == format!("is{}", squash(variant))
+}
+
+/// Is `body`, a catch-all arm, a failure that names the value it caught (see
+/// [`Site::rejecting`])? `names` are the arm's own binding and the identifiers
+/// of the scrutinee, `self` left out: an error built from none of them says
+/// nothing about which value was turned away, and stays an omission.
+fn arm_rejects(body: &syn::Expr, names: &HashSet<String>) -> bool {
+    let failure: proc_macro2::TokenStream = match peel_failure(body) {
+        Some(ts) => ts,
+        None => return false,
+    };
+    let mut used = HashSet::new();
+    token_idents(failure, &mut used);
+    used.iter().any(|u| names.contains(u))
+}
+
+/// The tokens of the error a failing arm body builds: `Err(…)`, possibly
+/// returned and inside a one-statement block, or the arguments of `panic!`,
+/// `unreachable!` or `unimplemented!`. `None` when the body does anything else.
+fn peel_failure(body: &syn::Expr) -> Option<proc_macro2::TokenStream> {
+    match body {
+        syn::Expr::Block(b) => match b.block.stmts.as_slice() {
+            [syn::Stmt::Expr(e, _)] => peel_failure(e),
+            [syn::Stmt::Macro(m)] => failing_macro(&m.mac),
+            _ => None,
+        },
+        syn::Expr::Return(r) => r.expr.as_deref().and_then(peel_failure),
+        syn::Expr::Paren(p) => peel_failure(&p.expr),
+        syn::Expr::Call(c) => match peel_expr(&c.func) {
+            syn::Expr::Path(p) if p.path.segments.last().is_some_and(|s| s.ident == "Err") => {
+                Some(quote::ToTokens::to_token_stream(&c.args))
+            }
+            _ => None,
+        },
+        syn::Expr::Macro(m) => failing_macro(&m.mac),
+        _ => None,
+    }
+}
+
+fn failing_macro(m: &syn::Macro) -> Option<proc_macro2::TokenStream> {
+    let name = m.path.segments.last()?.ident.to_string();
+    matches!(name.as_str(), "panic" | "unreachable" | "unimplemented").then(|| m.tokens.clone())
+}
+
+/// The identifiers a catch-all arm may name to say which value it turned away:
+/// its own binding (`t => …`) and those of the scrutinee (`match (p, &ty)`).
+fn rejection_names(pat: &syn::Pat, scrutinee: &syn::Expr) -> HashSet<String> {
+    let mut names = HashSet::new();
+    token_idents(quote::ToTokens::to_token_stream(scrutinee), &mut names);
+    names.remove("self");
+    if let syn::Pat::Ident(i) = pat {
+        names.insert(i.ident.to_string());
+    }
+    names
+}
+
+/// Every identifier in `ts`, groups included.
+fn token_idents(ts: proc_macro2::TokenStream, out: &mut HashSet<String>) {
+    for tt in ts {
+        match tt {
+            proc_macro2::TokenTree::Ident(i) => {
+                out.insert(i.to_string());
+            }
+            proc_macro2::TokenTree::Group(g) => token_idents(g.stream(), out),
+            _ => {}
+        }
+    }
+}
 
 /// Does `body` contain a method call whose receiver is the match scrutinee
 /// (e.g. the catch-all arm `_ => node.paintable_kind() == Path` where the
@@ -288,12 +434,20 @@ fn arm_routes_through_scrutinee(body: &syn::Expr, scrutinee: &syn::Expr) -> bool
 }
 
 impl<'ast, 'a> Visit<'ast> for ParaVisitor<'a> {
-    scope_visits!(item_mod, item_impl, item_trait, item_fn, impl_item_fn, trait_item_fn);
+    scope_visits!(
+        item_mod,
+        item_impl,
+        item_trait,
+        item_fn,
+        impl_item_fn,
+        trait_item_fn
+    );
 
     fn visit_expr_match(&mut self, e: &'ast syn::ExprMatch) {
         let mut variants: Vec<String> = Vec::new();
         let mut wildcard = false;
         let mut trait_routed = false;
+        let mut rejecting = false;
         for arm in &e.arms {
             for v in self.variant_in_pattern(&arm.pat) {
                 if !variants.contains(&v) {
@@ -304,6 +458,11 @@ impl<'ast, 'a> Visit<'ast> for ParaVisitor<'a> {
                 wildcard = true;
                 if arm_routes_through_scrutinee(&arm.body, &e.expr) {
                     trait_routed = true;
+                }
+                if arm.guard.is_none()
+                    && arm_rejects(&arm.body, &rejection_names(&arm.pat, &e.expr))
+                {
+                    rejecting = true;
                 }
             }
         }
@@ -319,6 +478,7 @@ impl<'ast, 'a> Visit<'ast> for ParaVisitor<'a> {
                 is_if_chain: false,
                 trait_routed,
                 predicate: false,
+                rejecting,
             });
         }
         visit::visit_expr_match(self, e);
@@ -347,7 +507,12 @@ impl<'ast, 'a> Visit<'ast> for ParaVisitor<'a> {
                 if !variants.is_empty() {
                     variants.sort();
                     variants.dedup();
-                    let variants_len = variants.len();
+                    let predicate = variants.len() == 1
+                        && (guarded
+                            || self
+                                .whole_body
+                                .get(&span_key(&m.path))
+                                .is_some_and(|f| names_its_variant(f, &variants[0])));
                     self.sites.push(Site {
                         file: self.file.to_string(),
                         line: line_of(&m.path),
@@ -357,7 +522,8 @@ impl<'ast, 'a> Visit<'ast> for ParaVisitor<'a> {
                         is_macro: true,
                         is_if_chain: false,
                         trait_routed: false,
-                        predicate: guarded && variants_len == 1,
+                        predicate,
+                        rejecting: false,
                     });
                 }
             }
@@ -413,7 +579,10 @@ pub(crate) fn variant_sets_of(files: &[ParsedFile], enum_name: &str) -> Vec<Vec<
 /// the caller's list) when nothing fits — a site mixing variants from two
 /// same-named enums is not valid Rust, so this only happens if the scan itself
 /// mis-attributed a path.
-pub(crate) fn definition_for<'a>(sets: &'a [Vec<String>], covered: &[String]) -> Option<&'a Vec<String>> {
+pub(crate) fn definition_for<'a>(
+    sets: &'a [Vec<String>],
+    covered: &[String],
+) -> Option<&'a Vec<String>> {
     sets.iter()
         .filter(|set| covered.iter().all(|v| set.contains(v)))
         .min_by_key(|set| set.len())
@@ -445,6 +614,7 @@ pub(crate) fn collect_sites(
             include_matches_macro,
             include_if_chains,
             consumed_if_spans: HashSet::new(),
+            whole_body: whole_body_matches(&f.ast),
             sites: Vec::new(),
         };
         v.visit_file(&f.ast);
@@ -478,11 +648,7 @@ pub struct ScanOpts {
     pub include_if_chains: bool,
 }
 
-pub fn run(
-    ctx: &AnalysisCtx,
-    target: Option<&str>,
-    opts: ScanOpts,
-) -> anyhow::Result<usize> {
+pub fn run(ctx: &AnalysisCtx, target: Option<&str>, opts: ScanOpts) -> anyhow::Result<usize> {
     // Reduce `scene::Kind` to `Kind` before anything reads it: `variant_sets_of`
     // matches an `ItemEnum`'s bare ident, and the name is threaded on into the
     // `Enum::Variant` strings the scan compares against. See the note on
@@ -492,7 +658,7 @@ pub fn run(
         Some(enum_name) => {
             let variant_names = variant_names_of(ctx.files, enum_name);
             if variant_names.is_empty() {
-                    return Err(ctx.unknown_target("enum", enum_name));
+                return Err(ctx.unknown_target("enum", enum_name));
             }
             let (sites, groups) = scan_groups(ctx, enum_name, &variant_names, opts, false);
             ctx.out.summary(&format!(
@@ -754,7 +920,11 @@ fn group_label(
     total: usize,
     variant_names: &[String],
 ) -> String {
-    let mut key = format!("{}{}", variants.join(","), if wildcard { " | _" } else { "" });
+    let mut key = format!(
+        "{}{}",
+        variants.join(","),
+        if wildcard { " | _" } else { "" }
+    );
     if opts.rank_by_gap && total > 0 {
         key = format!("[{}/{}] {}", variants.len(), total, key);
     }

@@ -2,8 +2,8 @@ use syn::visit::{self, Visit};
 
 use crate::ast::{line_of, path_to_string_with_args, scope_visits, ScopeTracker};
 use crate::context::{AnalysisCtx, Confidence, TargetNotFound};
-use crate::parse::display_path;
 use crate::emit::{row, site};
+use crate::parse::display_path;
 
 /// `--role`: which positions to keep. Same words as the `role` column.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
@@ -42,7 +42,7 @@ struct Ref {
     /// a type is written — a `let`, a generic bound, an `impl` header), or
     /// `ctor` (built: `Type { .. }`, `Type(..)`, `Type::new(..)`).
     role: &'static str,
-    written: String,    // path as written, e.g. `crate::doc::Document`
+    written: String,           // path as written, e.g. `crate::doc::Document`
     matched_via: &'static str, // "name" | "alias"
 }
 
@@ -127,7 +127,14 @@ impl<'a> RefVisitor<'a> {
 }
 
 impl<'ast, 'a> Visit<'ast> for RefVisitor<'a> {
-    scope_visits!(item_mod, item_impl, item_trait, item_fn, impl_item_fn, trait_item_fn);
+    scope_visits!(
+        item_mod,
+        item_impl,
+        item_trait,
+        item_fn,
+        impl_item_fn,
+        trait_item_fn
+    );
 
     fn visit_type_path(&mut self, t: &'ast syn::TypePath) {
         if let Some(via) = self.matches_path_last(&t.path) {
@@ -304,7 +311,12 @@ pub fn run(
         let module_of = r
             .context
             .split("::")
-            .take_while(|s| s.chars().next().map(|c| !c.is_ascii_uppercase()).unwrap_or(true))
+            .take_while(|s| {
+                s.chars()
+                    .next()
+                    .map(|c| !c.is_ascii_uppercase())
+                    .unwrap_or(true)
+            })
             .collect::<Vec<_>>()
             .join("::");
         *by_module.entry(module_of).or_default() += 1;

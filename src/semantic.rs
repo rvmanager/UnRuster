@@ -177,7 +177,9 @@ impl AliasGraph {
     pub fn build(files: &[ParsedFile]) -> Self {
         let mut g = AliasGraph::default();
         for f in files {
-            let mut v = AliasVisitor { out: &mut g.aliases };
+            let mut v = AliasVisitor {
+                out: &mut g.aliases,
+            };
             v.visit_file(&f.ast);
         }
         g
@@ -265,9 +267,13 @@ impl FnSigIndex {
     pub fn build(files: &[ParsedFile]) -> Self {
         let mut idx = FnSigIndex::default();
         for f in files {
-            let mut v = SigVisitor { out: &mut idx.by_last };
+            let mut v = SigVisitor {
+                out: &mut idx.by_last,
+            };
             v.visit_file(&f.ast);
-            let mut fv = FieldTypeVisitor { out: &mut idx.field_types };
+            let mut fv = FieldTypeVisitor {
+                out: &mut idx.field_types,
+            };
             fv.visit_file(&f.ast);
         }
         // Drop ambiguous entries (Some(None) means conflict).
@@ -296,8 +302,7 @@ impl<'ast, 'a> Visit<'ast> for FieldTypeVisitor<'a> {
         if let syn::Fields::Named(fs) = &i.fields {
             for f in &fs.named {
                 if let (Some(id), Some(ty)) = (&f.ident, type_last_segment(&f.ty)) {
-                    self.out
-                        .insert((i.ident.to_string(), id.to_string()), ty);
+                    self.out.insert((i.ident.to_string(), id.to_string()), ty);
                 }
             }
         }
@@ -576,7 +581,15 @@ fn is_arith(op: &syn::BinOp) -> bool {
     use syn::BinOp::*;
     matches!(
         op,
-        Add(_) | Sub(_) | Mul(_) | Div(_) | Rem(_) | BitAnd(_) | BitOr(_) | BitXor(_) | Shl(_)
+        Add(_)
+            | Sub(_)
+            | Mul(_)
+            | Div(_)
+            | Rem(_)
+            | BitAnd(_)
+            | BitOr(_)
+            | BitXor(_)
+            | Shl(_)
             | Shr(_)
     )
 }
@@ -617,8 +630,7 @@ fn is_grounded(
         syn::Expr::Try(t) => is_grounded(&t.expr, sigs, guessed),
         syn::Expr::Unary(u) => is_grounded(&u.expr, sigs, guessed),
         syn::Expr::Binary(b) => {
-            is_grounded(&b.left, sigs, guessed)
-                && is_grounded(&b.right, sigs, guessed)
+            is_grounded(&b.left, sigs, guessed) && is_grounded(&b.right, sigs, guessed)
         }
         // A field access is grounded when its base is: field types come from
         // the struct definition, not from a name guess.
@@ -669,7 +681,10 @@ fn infer_call_type(
 }
 
 fn first_is_uppercase(s: &str) -> bool {
-    s.chars().next().map(|c| c.is_ascii_uppercase()).unwrap_or(false)
+    s.chars()
+        .next()
+        .map(|c| c.is_ascii_uppercase())
+        .unwrap_or(false)
 }
 
 // ──────────────────────────────────────────────────────────────────────────
@@ -698,7 +713,6 @@ impl Semantic {
         self.uses.get(path)
     }
 }
-
 
 /// A `let` binding that shares a name with something the caller looked for.
 pub struct Binding {
@@ -739,7 +753,11 @@ pub fn find_binding(files: &[ParsedFile], name: &str) -> Option<Binding> {
                             Some(syn::Expr::Closure(_))
                         );
                         self.hit = Some(Binding {
-                            kind: if closure { "a closure" } else { "a local binding" },
+                            kind: if closure {
+                                "a closure"
+                            } else {
+                                "a local binding"
+                            },
                             file: self.file.to_string(),
                             line: crate::ast::line_of(&i.ident),
                         });
@@ -789,8 +807,14 @@ mod tests {
         // `geom::Shape` exists in the index.
         assert_eq!(um.resolve("Shape", &idx).as_deref(), Some("geom::Shape"));
         // Group + rename arms of `collect_uses`.
-        assert_eq!(um.resolve("Display", &idx).as_deref(), Some("std::fmt::Display"));
-        assert_eq!(um.resolve("FmtWrite", &idx).as_deref(), Some("std::fmt::Write"));
+        assert_eq!(
+            um.resolve("Display", &idx).as_deref(),
+            Some("std::fmt::Display")
+        );
+        assert_eq!(
+            um.resolve("FmtWrite", &idx).as_deref(),
+            Some("std::fmt::Write")
+        );
         assert_eq!(um.resolve("Nope", &idx), None);
     }
 
@@ -808,7 +832,10 @@ mod tests {
         assert_eq!(um.resolve("dist", &idx).as_deref(), Some("geom::dist"));
 
         // `crate` is the root, which this tool spells as no prefix at all.
-        let um = UseMap::build_in(&syn::parse_str("use crate::geom::*;").unwrap(), "deep::down");
+        let um = UseMap::build_in(
+            &syn::parse_str("use crate::geom::*;").unwrap(),
+            "deep::down",
+        );
         assert_eq!(um.globs, vec!["geom".to_string()]);
 
         // `self` is the module itself.
@@ -839,14 +866,13 @@ mod tests {
 
     #[test]
     fn synonyms_walks_both_directions_of_the_alias_chain() {
-        let g = AliasGraph::build(&[pf(
-            "src/lib.rs",
-            "",
-            "type Old = Real;\ntype Older = Old;",
-        )]);
+        let g = AliasGraph::build(&[pf("src/lib.rs", "", "type Old = Real;\ntype Older = Old;")]);
         let mut s = g.synonyms("Old");
         s.sort();
-        assert_eq!(s, vec!["Old".to_string(), "Older".to_string(), "Real".to_string()]);
+        assert_eq!(
+            s,
+            vec!["Old".to_string(), "Older".to_string(), "Real".to_string()]
+        );
     }
 
     #[test]
@@ -860,7 +886,11 @@ mod tests {
              fn b() -> Px { loop {} }",
         )];
         let sigs = FnSigIndex::build(&files);
-        assert_eq!(sigs.return_type("a"), None, "ambiguous return must be dropped");
+        assert_eq!(
+            sigs.return_type("a"),
+            None,
+            "ambiguous return must be dropped"
+        );
         assert_eq!(sigs.return_type("b"), Some("Px"));
         assert_eq!(sigs.field_type("Px", "w"), Some("u32"));
         assert_eq!(sigs.field_type("Px", "h"), None);

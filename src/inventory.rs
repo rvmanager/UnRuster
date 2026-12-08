@@ -9,8 +9,8 @@
 //! as an off-by-a-few source range rather than as a failing test.
 
 use crate::context::AnalysisCtx;
-use crate::index::Defn;
 use crate::emit::row;
+use crate::index::Defn;
 
 /// `--kind` filter values. Kebab-cased by clap (TraitFn → `trait-fn`).
 #[derive(Clone, Copy, clap::ValueEnum)]
@@ -217,7 +217,10 @@ pub fn run(
                 let mut cells: Vec<(&'static str, crate::emit::Val)> = vec![
                     ("kind", crate::emit::Val::from(d.kind)),
                     ("vis", crate::emit::Val::from(d.vis)),
-                    ("loc", crate::emit::Val::from(d.end.saturating_sub(d.line) + 1)),
+                    (
+                        "loc",
+                        crate::emit::Val::from(d.end.saturating_sub(d.line) + 1),
+                    ),
                     ("name", crate::emit::Val::from(d.qpath.clone())),
                     ("at", ctx.at(&d.file, d.line, d.end)),
                 ];
@@ -293,7 +296,11 @@ pub(crate) fn note_name_filter(
              whole name; `*{}*` matches names containing it.",
             unmatched.len(),
             pats.len(),
-            unmatched.iter().map(|p| format!("`{p}`")).collect::<Vec<_>>().join(", "),
+            unmatched
+                .iter()
+                .map(|p| format!("`{p}`"))
+                .collect::<Vec<_>>()
+                .join(", "),
             unmatched[0].trim_matches('*'),
         ));
         return;
@@ -308,7 +315,10 @@ pub(crate) fn note_name_filter(
              it is a typo.",
             pat,
             // `show` takes several names, so every pattern is offered at once.
-            pats.iter().map(|p| p.trim_matches('*')).collect::<Vec<_>>().join(" ")
+            pats.iter()
+                .map(|p| p.trim_matches('*'))
+                .collect::<Vec<_>>()
+                .join(" ")
         ));
     }
 }
@@ -355,7 +365,8 @@ fn module_path_of(it: &Defn) -> String {
 /// `--fingerprints` — the same defect the grouped-count helper had.
 fn print_module(ctx: &AnalysisCtx, module: &str, items: &[&Defn]) {
     use std::collections::BTreeMap;
-    ctx.out.line(&format!("{}\t({} items)", module, items.len()));
+    ctx.out
+        .line(&format!("{}\t({} items)", module, items.len()));
     let mut by_kind: BTreeMap<&str, usize> = BTreeMap::new();
     for it in items {
         *by_kind.entry(it.kind).or_insert(0) += 1;

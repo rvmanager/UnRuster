@@ -1,9 +1,9 @@
 use syn::visit::{self, Visit};
 
-use crate::ast::{line_of, print_grouped_counts, scope_visits, ScopeTracker, top_module_of};
+use crate::ast::{line_of, print_grouped_counts, scope_visits, top_module_of, ScopeTracker};
 use crate::context::{AnalysisCtx, GroupBy};
-use crate::parse::display_path;
 use crate::emit::{row, site};
+use crate::parse::display_path;
 
 #[derive(Debug)]
 struct Hit {
@@ -64,7 +64,10 @@ const METHOD_LABELS: &[(&str, &str)] = &[
 ];
 
 fn first_is_uppercase(s: &str) -> bool {
-    s.chars().next().map(|c| c.is_ascii_uppercase()).unwrap_or(false)
+    s.chars()
+        .next()
+        .map(|c| c.is_ascii_uppercase())
+        .unwrap_or(false)
 }
 
 /// `--kind` filter values. Value names keep the sigil the row labels use
@@ -126,7 +129,14 @@ impl ConvKind {
 }
 
 impl<'ast, 'a> Visit<'ast> for ConvVisitor<'a> {
-    scope_visits!(item_mod, item_impl, item_trait, item_fn, impl_item_fn, trait_item_fn);
+    scope_visits!(
+        item_mod,
+        item_impl,
+        item_trait,
+        item_fn,
+        impl_item_fn,
+        trait_item_fn
+    );
 
     fn visit_expr_method_call(&mut self, e: &'ast syn::ExprMethodCall) {
         let m = e.method.to_string();
@@ -240,7 +250,10 @@ pub fn run(
     for h in &all {
         *by_kind.entry(h.kind).or_insert(0) += 1;
     }
-    let break_str: Vec<String> = by_kind.iter().map(|(k, n)| format!("{}={}", k, n)).collect();
+    let break_str: Vec<String> = by_kind
+        .iter()
+        .map(|(k, n)| format!("{}={}", k, n))
+        .collect();
     ctx.out.summary(&format!(
         "({} conversion call(s); {})",
         all.len(),

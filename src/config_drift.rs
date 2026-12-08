@@ -37,7 +37,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use syn::visit::{self, Visit};
 
-use crate::ast::{line_of, path_to_string, peel_grouping, scope_visits, trait_fn_span, ScopeTracker};
+use crate::ast::{
+    line_of, path_to_string, peel_grouping, scope_visits, trait_fn_span, ScopeTracker,
+};
 use crate::context::{AnalysisCtx, TargetNotFound};
 use crate::emit::{row, site};
 use crate::parse::display_path;
@@ -132,11 +134,7 @@ impl<'ast, 'a> Visit<'ast> for DriftVisitor<'a> {
         // constructors. Variation between `Out::new` and `Out::silent` is the
         // API, not drift — and every type with two constructors would otherwise
         // top this ranking forever.
-        let own_constructor = self
-            .scope
-            .impl_stack
-            .last()
-            .is_some_and(|imp| *imp == ty);
+        let own_constructor = self.scope.impl_stack.last().is_some_and(|imp| *imp == ty);
         // A literal with no readable constant says nothing about configuration.
         if !fields.is_empty() && !own_constructor {
             self.out.push(Literal {
@@ -158,7 +156,6 @@ impl<'ast, 'a> Visit<'ast> for DriftVisitor<'a> {
 pub(crate) fn module_of(context: &str) -> &str {
     context.rsplit_once("::").map(|(m, _)| m).unwrap_or("")
 }
-
 
 /// A path that names a constant rather than a local: qualified
 /// (`CastClass::Ptr`), SCREAMING_SNAKE (`MAX_DEPTH`), or a bare CamelCase
@@ -224,15 +221,27 @@ pub(crate) fn render_const(e: &syn::Expr) -> Option<String> {
         syn::Expr::Reference(r) => format!("&{}", render_const(&r.expr)?),
         syn::Expr::Call(c) => {
             let f = render_const(&c.func)?;
-            let args = c.args.iter().map(render_const).collect::<Option<Vec<_>>>()?;
+            let args = c
+                .args
+                .iter()
+                .map(render_const)
+                .collect::<Option<Vec<_>>>()?;
             format!("{}({})", f, args.join(","))
         }
         syn::Expr::Tuple(t) => {
-            let items = t.elems.iter().map(render_const).collect::<Option<Vec<_>>>()?;
+            let items = t
+                .elems
+                .iter()
+                .map(render_const)
+                .collect::<Option<Vec<_>>>()?;
             format!("({})", items.join(","))
         }
         syn::Expr::Array(a) => {
-            let items = a.elems.iter().map(render_const).collect::<Option<Vec<_>>>()?;
+            let items = a
+                .elems
+                .iter()
+                .map(render_const)
+                .collect::<Option<Vec<_>>>()?;
             format!("[{}]", items.join(","))
         }
         _ => return None,
@@ -269,7 +278,13 @@ struct Drift<'l> {
 ///   module are a local pair a reader sees at once; the same struct assembled
 ///   in two modules is where configurations quietly diverge, because nobody
 ///   ever has both on screen.
-fn score_unrounded(agreed: usize, differing: usize, configs: usize, modules: usize, sites: usize) -> f64 {
+fn score_unrounded(
+    agreed: usize,
+    differing: usize,
+    configs: usize,
+    modules: usize,
+    sites: usize,
+) -> f64 {
     let total = (agreed + differing) as f64;
     if total == 0.0 || differing == 0 {
         return 0.0;
@@ -290,11 +305,7 @@ fn score(agreed: usize, differing: usize, configs: usize, modules: usize, sites:
 }
 
 /// Collect literals, group by type, and report the types whose sites disagree.
-pub fn run(
-    ctx: &AnalysisCtx,
-    ty_filter: Option<&str>,
-    min_score: f64,
-) -> anyhow::Result<usize> {
+pub fn run(ctx: &AnalysisCtx, ty_filter: Option<&str>, min_score: f64) -> anyhow::Result<usize> {
     let mut all: Vec<Literal> = Vec::new();
     for f in ctx.files {
         let mut v = DriftVisitor {
@@ -501,7 +512,10 @@ mod tests {
             render_const(&expr("CastClass::Ptr")).as_deref(),
             Some("CastClass::Ptr")
         );
-        assert_eq!(render_const(&expr("MAX_DEPTH")).as_deref(), Some("MAX_DEPTH"));
+        assert_eq!(
+            render_const(&expr("MAX_DEPTH")).as_deref(),
+            Some("MAX_DEPTH")
+        );
         // A local is computed, not configured — the site abstains rather than
         // blocking every other site's comparison.
         assert_eq!(render_const(&expr("a.min_variants")), None);

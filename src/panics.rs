@@ -224,7 +224,12 @@ fn conversion_inputs<'a>(e: &'a syn::Expr, out: &mut Vec<(&'a syn::Expr, bool)>)
                 }
                 return;
             };
-            let segs: Vec<String> = p.path.segments.iter().map(|s| s.ident.to_string()).collect();
+            let segs: Vec<String> = p
+                .path
+                .segments
+                .iter()
+                .map(|s| s.ident.to_string())
+                .collect();
             let converts = segs
                 .last()
                 .is_some_and(|s| crate::error_swallows::names_a_decode_verb(s));
@@ -418,7 +423,11 @@ impl PanicVisitor<'_> {
         }
         let mut inputs: Vec<(&syn::Expr, bool)> = Vec::new();
         conversion_inputs(recv, &mut inputs);
-        if !inputs.is_empty() && inputs.iter().all(|(a, to_usize)| self.in_process_as(a, *to_usize)) {
+        if !inputs.is_empty()
+            && inputs
+                .iter()
+                .all(|(a, to_usize)| self.in_process_as(a, *to_usize))
+        {
             Provenance::InProcess
         } else {
             Provenance::Unknown
@@ -629,7 +638,10 @@ pub fn run_counted(ctx: &AnalysisCtx, opts: PanicOpts) -> anyhow::Result<Counts>
     for h in &all {
         *by_kind.entry(h.kind).or_insert(0) += 1;
     }
-    let breakdown: Vec<String> = by_kind.iter().map(|(k, n)| format!("{}={}", k, n)).collect();
+    let breakdown: Vec<String> = by_kind
+        .iter()
+        .map(|(k, n)| format!("{}={}", k, n))
+        .collect();
     // Said out loud, because it is the difference between "this codebase is
     // careful" and "the tool stopped looking". 95 gating findings on one tree
     // were all this shape.
@@ -907,7 +919,10 @@ mod tests {
         assert_eq!(provenance_of(outside), Provenance::Unknown);
         let hits = scan("pub fn f(s: &str) -> u32 { s.parse::<u32>().unwrap() }\n");
         assert_eq!(hits[0].provenance, Provenance::Unknown);
-        assert!(hits[0].score() >= GATING_SCORE, "the true positive must gate");
+        assert!(
+            hits[0].score() >= GATING_SCORE,
+            "the true positive must gate"
+        );
     }
 
     /// Demoted, not dropped. The row still prints and says which rows moved.
@@ -929,7 +944,11 @@ mod tests {
         );
         assert_eq!(hits.len(), 2);
         assert_eq!(hits[0].provenance, Provenance::InProcess);
-        assert_eq!(hits[1].provenance, Provenance::Unknown, "`n` is a parameter here");
+        assert_eq!(
+            hits[1].provenance,
+            Provenance::Unknown,
+            "`n` is a parameter here"
+        );
     }
 
     #[test]

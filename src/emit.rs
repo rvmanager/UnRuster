@@ -75,7 +75,10 @@ pub enum Val {
     Float(f64),
     Bool(bool),
     List(Vec<String>),
-    Site { file: String, line: usize },
+    Site {
+        file: String,
+        line: usize,
+    },
     /// A site that knows where its item *ends*: `file:start-end`. The `--spans`
     /// upgrade of [`Val::Site`], and the reason it is a separate variant rather
     /// than an `Option<usize>` on `Site` is that the two render differently and
@@ -222,8 +225,15 @@ struct Section {
 pub fn kind_of_check(check: &str) -> &'static str {
     match check {
         // Two locations, and the finding is the disagreement between them.
-        "divergence" | "divergence-handling" | "conversion-pairs" | "config-drift"
-        | "builder-drift" | "clones" | "near-clones" | "arith-drift" | "co-call" => "pair",
+        "divergence"
+        | "divergence-handling"
+        | "conversion-pairs"
+        | "config-drift"
+        | "builder-drift"
+        | "clones"
+        | "near-clones"
+        | "arith-drift"
+        | "co-call" => "pair",
         // A whole item: the row's line is where it starts, not where a defect is.
         // `concepts` and `gate` name declarations, so their line is where an
         // item begins rather than where anything is wrong on it.
@@ -432,7 +442,12 @@ pub struct Finding {
 }
 
 impl Out {
-    pub fn new(format: Format, summary_only: bool, all_stdout: bool, context_lines: Option<usize>) -> Self {
+    pub fn new(
+        format: Format,
+        summary_only: bool,
+        all_stdout: bool,
+        context_lines: Option<usize>,
+    ) -> Self {
         Out {
             format,
             summary_only,
@@ -551,9 +566,7 @@ impl Out {
         let site = cells
             .iter()
             .find_map(|(_, v)| v.as_site().map(|(f, l)| (f.to_string(), l)));
-        let text = site
-            .as_ref()
-            .and_then(|(f, l)| self.source_line(f, *l));
+        let text = site.as_ref().and_then(|(f, l)| self.source_line(f, *l));
         let fp = crate::fingerprint::of(&check, cells, text.as_deref());
         let label = cells
             .iter()
@@ -827,7 +840,11 @@ impl Out {
             let site = cells.iter().find_map(|(_, v)| v.as_site());
             self.gating_rows.borrow_mut().push(GatingRow {
                 check: self.current_check.borrow().clone(),
-                tsv: cells.iter().map(|(_, v)| v.tsv()).collect::<Vec<_>>().join("\t"),
+                tsv: cells
+                    .iter()
+                    .map(|(_, v)| v.tsv())
+                    .collect::<Vec<_>>()
+                    .join("\t"),
                 file: site.map(|(f, _)| f.to_string()),
                 line: site.map_or(0, |(_, l)| l),
                 hints: Vec::new(),
@@ -1436,8 +1453,8 @@ mod tests {
         let mut s = String::new();
         push_str(&mut s, "a\"b\\c\td\ne\u{1}");
         let mut expect = String::from("\"a");
-        expect.push_str("\\\"b");   // escaped quote
-        expect.push_str("\\\\c");  // escaped backslash
+        expect.push_str("\\\"b"); // escaped quote
+        expect.push_str("\\\\c"); // escaped backslash
         expect.push_str("\\t");
         expect.push_str("d\\ne");
         expect.push_str("\\u0001\"");

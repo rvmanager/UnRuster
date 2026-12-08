@@ -66,7 +66,13 @@ fn key_of(m: &syn::Macro, file: &str) -> BlindSpot {
         .last()
         .map(|s| format!("{}!", s.ident))
         .unwrap_or_else(|| "?!".to_string());
-    (file.to_string(), start.line, start.column, name, m.tokens.to_string())
+    (
+        file.to_string(),
+        start.line,
+        start.column,
+        name,
+        m.tokens.to_string(),
+    )
 }
 
 /// Walk every macro in the scanned tree and record the ones that resist
@@ -86,14 +92,22 @@ pub fn survey(files: &[crate::parse::ParsedFile]) {
     }
     for f in files {
         let display = crate::parse::display_path(&f.path);
-        let mut v = SurveyVisitor { file: &display, dark: HashSet::new(), markup: HashSet::new() };
+        let mut v = SurveyVisitor {
+            file: &display,
+            dark: HashSet::new(),
+            markup: HashSet::new(),
+        };
         syn::visit::Visit::visit_file(&mut v, &f.ast);
         UNPARSED_MACRO_BODIES
             .lock()
             .unwrap()
             .get_or_insert_with(HashSet::new)
             .extend(v.dark);
-        MARKUP_BODIES.lock().unwrap().get_or_insert_with(HashSet::new).extend(v.markup);
+        MARKUP_BODIES
+            .lock()
+            .unwrap()
+            .get_or_insert_with(HashSet::new)
+            .extend(v.markup);
     }
     *SURVEYED.lock().unwrap() = true;
 }
@@ -165,7 +179,9 @@ pub fn blind_spots_naming(
         .map(|set| {
             set.iter()
                 .filter(|(f, l, _, _, body)| {
-                    spans.iter().any(|(sf, lo, hi)| sf == f && (lo..=hi).contains(&l))
+                    spans
+                        .iter()
+                        .any(|(sf, lo, hi)| sf == f && (lo..=hi).contains(&l))
                         || body
                             .split(|c: char| !(c.is_alphanumeric() || c == '_'))
                             .any(|tok| names.contains(&tok))
@@ -195,13 +211,16 @@ pub fn count_in(files: &[crate::parse::ParsedFile], keep: impl Fn(&str) -> bool)
         if !keep(&display) {
             continue;
         }
-        let mut v = SurveyVisitor { file: &display, dark: HashSet::new(), markup: HashSet::new() };
+        let mut v = SurveyVisitor {
+            file: &display,
+            dark: HashSet::new(),
+            markup: HashSet::new(),
+        };
         syn::visit::Visit::visit_file(&mut v, &f.ast);
         n += v.dark.len();
     }
     n
 }
-
 
 /// Structured parse of a macro body, when we can recognize the shape.
 // `Body` is a transient per-macro return value, consumed immediately and never
@@ -233,7 +252,10 @@ pub fn macro_body(m: &syn::Macro) -> Body {
     }
     if is_matches_macro(m) {
         if let Some((e, p)) = parse_matches(m) {
-            return Body::Matches { scrutinee: e, pat: p };
+            return Body::Matches {
+                scrutinee: e,
+                pat: p,
+            };
         }
     }
     let r = read_body(m);
@@ -293,7 +315,11 @@ pub fn is_markup_macro(m: &syn::Macro) -> bool {
 
 /// How many `view!`/`json!` bodies the survey read with a markup reader.
 pub fn markup_body_count() -> usize {
-    MARKUP_BODIES.lock().unwrap().as_ref().map_or(0, HashSet::len)
+    MARKUP_BODIES
+        .lock()
+        .unwrap()
+        .as_ref()
+        .map_or(0, HashSet::len)
 }
 
 /// True if the token stream contains any identifier or literal — pure

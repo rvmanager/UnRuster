@@ -216,9 +216,9 @@ pub fn advisory_json(text: &str) -> String {
 // reason the failures are not propagated — a hook that errors blocks an edit.
 pub fn seen_before(root: &std::path::Path, key_text: &str) -> bool {
     const TTL: std::time::Duration = std::time::Duration::from_secs(60 * 60);
-    let Some(dir) = crate::cache::cache_root().map(|d| {
-        d.join(crate::cache::slug_for(root)).join("ack")
-    }) else {
+    let Some(dir) =
+        crate::cache::cache_root().map(|d| d.join(crate::cache::slug_for(root)).join("ack"))
+    else {
         return false;
     };
     if std::fs::create_dir_all(&dir).is_err() {
@@ -227,7 +227,10 @@ pub fn seen_before(root: &std::path::Path, key_text: &str) -> bool {
     let key = crate::cache::Cache::key(key_text.as_bytes());
     let path = dir.join(key);
     if let Ok(m) = std::fs::metadata(&path) {
-        if let Ok(age) = m.modified().and_then(|t| t.elapsed().map_err(std::io::Error::other)) {
+        if let Ok(age) = m
+            .modified()
+            .and_then(|t| t.elapsed().map_err(std::io::Error::other))
+        {
             if age < TTL {
                 return true;
             }

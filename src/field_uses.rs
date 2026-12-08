@@ -4,9 +4,9 @@ use crate::ast::{
     fn_span, fn_visits, line_of, path_last, path_to_string, scope_visits, ScopeTracker,
 };
 use crate::context::{AnalysisCtx, Confidence, TargetNotFound};
+use crate::emit::{row, site};
 use crate::parse::{display_path, ParsedFile};
 use crate::semantic::{FnSigIndex, FnTypes};
-use crate::emit::{row, site};
 
 #[derive(Debug)]
 struct FieldHit {
@@ -50,7 +50,8 @@ impl<'a> FieldVisitor<'a> {
     /// reads. Shared by every fn-shaped visit method — see [`fn_visits`].
     fn enter_fn(&mut self, sig: &syn::Signature, block: Option<&syn::Block>) {
         let Some(block) = block else { return };
-        self.scope.enter_fn(sig.ident.to_string(), fn_span(sig, block));
+        self.scope
+            .enter_fn(sig.ident.to_string(), fn_span(sig, block));
         self.fn_types_stack.push(FnTypes::build(
             sig,
             block,
@@ -133,11 +134,6 @@ impl<'ast, 'a> Visit<'ast> for FieldVisitor<'a> {
 
     fn_visits!(around enter_fn, leave_fn; item_fn, impl_item_fn);
 
-
-
-
-
-
     fn visit_expr_assign(&mut self, e: &'ast syn::ExprAssign) {
         self.in_write_lhs = true;
         self.visit_expr(&e.left);
@@ -192,7 +188,11 @@ impl<'ast, 'a> Visit<'ast> for FieldVisitor<'a> {
         let is_write = self.in_write_lhs;
         let was_write = self.in_write_lhs;
         self.in_write_lhs = false;
-        let kind = if is_write { FieldKind::Write } else { FieldKind::Read };
+        let kind = if is_write {
+            FieldKind::Write
+        } else {
+            FieldKind::Read
+        };
 
         if let Some((via, recv)) = self.classify_base(&e.base) {
             self.record(kind, via, line_of(id), recv);
@@ -395,12 +395,7 @@ fn note_write_only(
     ));
 }
 
-pub fn run(
-    ctx: &AnalysisCtx,
-    ty: &str,
-    field: &str,
-    opts: FieldUsesOpts,
-) -> anyhow::Result<usize> {
+pub fn run(ctx: &AnalysisCtx, ty: &str, field: &str, opts: FieldUsesOpts) -> anyhow::Result<usize> {
     // See the note in `fields::run`: targets resolve by last `::` segment.
     let ty = crate::ast::last_segment(ty);
     let files = ctx.files;

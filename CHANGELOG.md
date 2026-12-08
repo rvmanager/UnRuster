@@ -3,6 +3,18 @@
 One line per user-visible change, newest release first. A fix for a field
 report names its entry in `FIELD_REPORTS.md`.
 
+## 0.1.107 — 2026-12-07
+
+- clones, near-clones: a file whose leading comments say `@generated` (or Go's
+  `Code generated … DO NOT EDIT.`) is never edited, so bodies alike only inside
+  such files are no finding; a hand-written copy of a generated body still is
+  (FIELD_REPORTS 2026-12-07 #55).
+- divergence: a one-variant `matches!` that is the whole body of a `-> bool` fn
+  named `is_<variant>` is a predicate, like the guarded form (#53); a match
+  whose catch-all fails with an error naming the value it caught (`t =>
+  return Err(format!("… {}", t.name()))`, `_ => unreachable!("{to:?}")`) turned
+  the other variants away on purpose and is never the side missing them (#54).
+
 ## 0.1.106 — 2026-12-07
 
 - scope: a crate only a test crate's dev-dependency reaches through normal

@@ -2,13 +2,15 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use syn::visit::{self, Visit};
 
-use crate::ast::{local_scope_visits, line_of, path_to_string, print_grouped_counts, scope_visits, ScopeTracker};
+use crate::ast::{
+    line_of, local_scope_visits, path_to_string, print_grouped_counts, scope_visits, ScopeTracker,
+};
 use crate::context::{warn_unknown_target, AnalysisCtx, Confidence, GroupBy, TargetNotFound};
 
+use crate::emit::{row, site};
 use crate::index::NameIndex;
 use crate::parse::{display_path, ParsedFile};
 use crate::semantic::{Semantic, UseMap};
-use crate::emit::{row, site};
 
 #[derive(Debug, Clone)]
 pub(crate) struct CallSite {
@@ -220,10 +222,6 @@ pub(crate) fn pat_idents(p: &syn::Pat, out: &mut BTreeSet<String>) {
 impl<'ast, 'a> Visit<'ast> for CallVisitor<'a> {
     scope_visits!(item_mod, item_impl, item_fn, impl_item_fn, trait_item_fn);
 
-
-
-
-
     fn visit_expr_call(&mut self, e: &'ast syn::ExprCall) {
         if let syn::Expr::Path(p) = &*e.func {
             let target = path_to_string(&p.path);
@@ -404,7 +402,9 @@ impl<'a> QueryMatcher<'a> {
         on_self: bool,
     ) -> bool {
         let written = matches_target(target, self.query)
-            || resolved.map(|t| matches_target(t, self.query)).unwrap_or(false);
+            || resolved
+                .map(|t| matches_target(t, self.query))
+                .unwrap_or(false);
         let Some(d) = self.target else { return written };
         if self.key.is_widened() {
             // `Type::name(…)` alongside `.name(…)`: an associated fn is called
@@ -621,7 +621,9 @@ pub fn run_callers(
     if widened.len() > direct.len() {
         direct = widened;
         if let Some(min) = min_confidence {
-            direct.retain(|s| widened_confidence(s, query, unique_name, method_widened, &matcher) >= min);
+            direct.retain(|s| {
+                widened_confidence(s, query, unique_name, method_widened, &matcher) >= min
+            });
         }
         ctx.retain_changed(&mut direct, |s| &s.file);
     }
@@ -669,7 +671,11 @@ pub fn run_callers(
                 format!(
                     "; {} import site(s) in {} file(s)",
                     imports.len(),
-                    imports.iter().map(|i| i.file.as_str()).collect::<BTreeSet<_>>().len()
+                    imports
+                        .iter()
+                        .map(|i| i.file.as_str())
+                        .collect::<BTreeSet<_>>()
+                        .len()
                 )
             } else {
                 String::new()
@@ -770,7 +776,10 @@ fn note_wrong_kind(ctx: &AnalysisCtx, index: &NameIndex, query: &str) {
              none either, so a text search is the right tool for `{}`.",
             kind, last
         ),
-        "mod" => format!("`module-uses {}` lists what imports it and reaches into it.", last),
+        "mod" => format!(
+            "`module-uses {}` lists what imports it and reaches into it.",
+            last
+        ),
         _ => format!("No usage query in this tool covers {} items.", kind),
     };
     ctx.out.answer(&format!(
@@ -844,12 +853,7 @@ fn note_narrower_than_bare(
             "note: `{}` matched {} site(s), but {} site(s) call something named `{}` — a \
              call site records the callee as written, so the qualified form sees only the \
              sites that spell the path out. `callers {}` shows all {}.",
-            query,
-            matched,
-            n,
-            bare,
-            bare,
-            n
+            query, matched, n, bare, bare, n
         ));
     }
 }
@@ -859,11 +863,7 @@ fn note_narrower_than_bare(
 /// depth on first visit, so each name is expanded exactly once — without the
 /// `seen_names` set a cyclic call graph (any recursion) re-enqueued forever
 /// and `--transitive` with unlimited depth never terminated.
-fn transitive_callers(
-    sites: &[CallSite],
-    query: &str,
-    max_depth: usize,
-) -> Vec<(String, usize)> {
+fn transitive_callers(sites: &[CallSite], query: &str, max_depth: usize) -> Vec<(String, usize)> {
     // target_last_name -> set of caller qpaths.
     let mut rev: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for s in sites {
@@ -1022,7 +1022,12 @@ const ROUTE_TO_MODULE_USES_ABOVE: usize = 3;
 /// the `grep -v` excluding the defining file. It is in `--help`; nothing points
 /// at it when the question arises.
 fn note_module_route(ctx: &AnalysisCtx, hits: &[&CallSite], query: &str) {
-    let Some(d) = ctx.idx.lookup(crate::ast::last_segment(query)).first().copied() else {
+    let Some(d) = ctx
+        .idx
+        .lookup(crate::ast::last_segment(query))
+        .first()
+        .copied()
+    else {
         return;
     };
     if d.module.is_empty() || hits.is_empty() {
@@ -1097,9 +1102,7 @@ fn emit_caller_rows(
         return;
     }
     match by {
-        Some(GroupBy::Fn) => {
-            print_grouped_counts(ctx.out, hits, |h| h.caller.clone())
-        }
+        Some(GroupBy::Fn) => print_grouped_counts(ctx.out, hits, |h| h.caller.clone()),
         Some(GroupBy::File) => print_grouped_counts(ctx.out, hits, |h| h.file.clone()),
         Some(GroupBy::Module) => {
             print_grouped_counts(ctx.out, hits, |h| top_module(&h.caller).to_string())
@@ -1200,11 +1203,7 @@ fn cohort_members(index: &NameIndex, pattern: &str) -> Vec<(String, String, Stri
 /// fn in the name-pattern cohort, report whether it calls the helper (✓ + the
 /// call site) or not (✗). The ✗ rows are divergence candidates — but only a
 /// human can say whether a given sibling *should* have called the helper.
-pub fn run_callers_among(
-    ctx: &AnalysisCtx,
-    query: &str,
-    pattern: &str,
-) -> anyhow::Result<usize> {
+pub fn run_callers_among(ctx: &AnalysisCtx, query: &str, pattern: &str) -> anyhow::Result<usize> {
     let files = ctx.files;
     let index = ctx.idx;
     let sem = ctx.sem;
@@ -1374,7 +1373,9 @@ type CoRow<'a> = (&'a str, usize, &'a (String, usize));
 /// descending (high-traffic fns first) — plus the count of canonical
 /// both-callers. (false, false) can't occur: only callers of A or B are in
 /// the map.
-fn partition_co<'a>(by_caller: &'a BTreeMap<&'a str, Co>) -> (Vec<CoRow<'a>>, Vec<CoRow<'a>>, usize) {
+fn partition_co<'a>(
+    by_caller: &'a BTreeMap<&'a str, Co>,
+) -> (Vec<CoRow<'a>>, Vec<CoRow<'a>>, usize) {
     let mut a_only: Vec<CoRow<'a>> = Vec::new();
     let mut b_only: Vec<CoRow<'a>> = Vec::new();
     let mut both = 0usize;
@@ -1426,13 +1427,15 @@ fn is_divergent(present: &[bool]) -> bool {
 
 /// Warn when the cohort is too small for the majority rule to say anything.
 fn no_majority_note(members: usize, divergences: usize) -> Option<String> {
-    (members < 3 && divergences == 0).then(|| format!(
-        "(note: a {}-member cohort has no majority, so no callee can qualify as a \
+    (members < 3 && divergences == 0).then(|| {
+        format!(
+            "(note: a {}-member cohort has no majority, so no callee can qualify as a \
          divergence candidate — widen the pattern, or read the ✓/· matrix directly: \
          a callee in one column and not the other is visible there even when the \
          rule cannot rank it)",
-        members
-    ))
+            members
+        )
+    })
 }
 
 /// `co-call <A> <B>` — paired-action invariant check. A and B are a coupled
@@ -1565,7 +1568,10 @@ pub fn run_each(
         }
     }
     if missed == queries.len() {
-        return Err(TargetNotFound::err("fn, method, or macro matching", &queries.join(", ")));
+        return Err(TargetNotFound::err(
+            "fn, method, or macro matching",
+            &queries.join(", "),
+        ));
     }
     ctx.out.summary(&format!(
         "({} row(s) from {} name(s){})",

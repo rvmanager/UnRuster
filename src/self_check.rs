@@ -64,7 +64,12 @@ pub struct SelfCheckOpts {
     pub leads: bool,
 }
 
-pub fn run(ctx: &AnalysisCtx, root: &std::path::Path, exclude: &[String], opts: &SelfCheckOpts) -> anyhow::Result<usize> {
+pub fn run(
+    ctx: &AnalysisCtx,
+    root: &std::path::Path,
+    exclude: &[String],
+    opts: &SelfCheckOpts,
+) -> anyhow::Result<usize> {
     let mut v: Vec<Violation> = Vec::new();
     // Kept apart from `v` and out of the exit code. A lead is the oracle's
     // over-approximation asking a question; a violation is an invariant that
@@ -116,7 +121,15 @@ pub fn run(ctx: &AnalysisCtx, root: &std::path::Path, exclude: &[String], opts: 
     ran.push(("callers-within-oracle", probes.len()));
     ran.push(("oracle-gap-explained", probes.len()));
     for d in &probes {
-        check_against_oracle(ctx, &sites, &oracle_files, d, opts.leads, &mut v, &mut leads);
+        check_against_oracle(
+            ctx,
+            &sites,
+            &oracle_files,
+            d,
+            opts.leads,
+            &mut v,
+            &mut leads,
+        );
     }
 
     ran.push(("dead-code-agrees-with-callers", probes.len()));
@@ -127,7 +140,6 @@ pub fn run(ctx: &AnalysisCtx, root: &std::path::Path, exclude: &[String], opts: 
 
     let n_tests = check_tests_are_not_dead(ctx, &mut v);
     ran.push(("a-test-fn-is-never-dead", n_tests));
-
 
     ran.push(("query-form-invariance", probes.len()));
     for d in &probes {
@@ -164,9 +176,37 @@ fn probe_set<'a>(ctx: &'a AnalysisCtx, budget: usize) -> Vec<&'a Defn> {
     // method on a foreign type, which is precisely the hole that reported 416
     // callers for `Suppressions::len` and 65 for a private `round`.
     const FOREIGN: &[&str] = &[
-        "len", "iter", "new", "write", "read", "get", "insert", "push", "next", "round", "map",
-        "from", "into", "clone", "hash", "eq", "cmp", "default", "fmt", "drop", "extend", "count",
-        "last", "first", "contains", "is_empty", "as_str", "to_string", "parse", "min", "max",
+        "len",
+        "iter",
+        "new",
+        "write",
+        "read",
+        "get",
+        "insert",
+        "push",
+        "next",
+        "round",
+        "map",
+        "from",
+        "into",
+        "clone",
+        "hash",
+        "eq",
+        "cmp",
+        "default",
+        "fmt",
+        "drop",
+        "extend",
+        "count",
+        "last",
+        "first",
+        "contains",
+        "is_empty",
+        "as_str",
+        "to_string",
+        "parse",
+        "min",
+        "max",
     ];
     let mut scored: Vec<(u32, &Defn)> = ctx
         .idx
@@ -233,10 +273,7 @@ fn check_against_oracle(
         .collect();
 
     let seen = crate::oracle::sightings(files, &d.name);
-    let theirs: BTreeSet<(String, usize)> = seen
-        .iter()
-        .map(|s| (s.file.clone(), s.line))
-        .collect();
+    let theirs: BTreeSet<(String, usize)> = seen.iter().map(|s| (s.file.clone(), s.line)).collect();
 
     for (f, l) in ours.difference(&theirs) {
         // The oracle reads whole files from disk; a site in a file it never
@@ -340,14 +377,16 @@ fn check_dead_code(
         // is written the way a call to *this* item would be — bare, or with a
         // qualifier that agrees — then the two are discussing different things
         // and comparing them is comparing nothing.
-        let plausible = crate::oracle::sightings(files, &d.name).into_iter().any(|s| {
-            // `s.call` required: a bare `name,` is a fn-reference *or* a
-            // variable, and the sink cannot tell either. Both mechanisms
-            // over-approximate the same way there, so their agreement carries
-            // no information — which is the whole test for whether a
-            // comparison belongs in a gating check.
-            s.call && !s.method && (s.qualifier.is_empty() || d.qpath.ends_with(&s.qualifier))
-        });
+        let plausible = crate::oracle::sightings(files, &d.name)
+            .into_iter()
+            .any(|s| {
+                // `s.call` required: a bare `name,` is a fn-reference *or* a
+                // variable, and the sink cannot tell either. Both mechanisms
+                // over-approximate the same way there, so their agreement carries
+                // no information — which is the whole test for whether a
+                // comparison belongs in a gating check.
+                s.call && !s.method && (s.qualifier.is_empty() || d.qpath.ends_with(&s.qualifier))
+            });
         if !plausible {
             continue;
         }
@@ -426,7 +465,10 @@ impl<'ast> syn::visit::Visit<'ast> for BinderScan {
     fn visit_signature(&mut self, s: &'ast syn::Signature) {
         let here = self.scope.enclosing_with_toplevel();
         let names = crate::callers::params_of(s);
-        self.any.entry(here.clone()).or_default().extend(names.clone());
+        self.any
+            .entry(here.clone())
+            .or_default()
+            .extend(names.clone());
         self.params.entry(here).or_default().extend(names);
         syn::visit::visit_signature(self, s);
     }
@@ -701,7 +743,8 @@ const TYPE_QUERIES: &[TypeQuery] = &[
 /// reports as `none` rather than as a green tick over nothing.
 fn check_type_query_forms(ctx: &AnalysisCtx, budget: usize, out: &mut Vec<Violation>) -> usize {
     let quiet = crate::emit::Out::silent();
-    let probe = AnalysisCtx { // unruster: ok(config-drift/AnalysisCtx) 2026-08-15 — the third probe context, and it disagrees on `summary` on purpose: this one compares the counts the runs return, which are produced inside the row loops, so it cannot skip them the way `populate_hits` does
+    let probe = AnalysisCtx {
+        // unruster: ok(config-drift/AnalysisCtx) 2026-08-15 — the third probe context, and it disagrees on `summary` on purpose: this one compares the counts the runs return, which are produced inside the row loops, so it cannot skip them the way `populate_hits` does
         files: ctx.files,
         idx: ctx.idx,
         sem: ctx.sem,
@@ -824,12 +867,7 @@ fn type_probe_set<'a>(ctx: &'a AnalysisCtx, budget: usize) -> Vec<&'a Defn> {
 
 // ---------------------------------------------------------------------------
 
-fn emit(
-    ctx: &AnalysisCtx,
-    ran: &[(&'static str, usize)],
-    v: &[Violation],
-    leads: &[Violation],
-) {
+fn emit(ctx: &AnalysisCtx, ran: &[(&'static str, usize)], v: &[Violation], leads: &[Violation]) {
     if !ctx.summary {
         ctx.out.section("invariants");
         let mut by_inv: BTreeMap<&str, usize> = BTreeMap::new();

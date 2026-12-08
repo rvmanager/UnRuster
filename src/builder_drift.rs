@@ -113,7 +113,6 @@ fn span_key<T: Spanned>(t: &T) -> (usize, usize) {
     (s.line, s.column)
 }
 
-
 /// `Type::ctor(const args…)` at the root of a chain, or `None`.
 ///
 /// Requires a `::`-qualified path: a chain rooted at a local (`self.out.push()`)
@@ -186,11 +185,7 @@ fn score(shared: usize, differing: usize, same_fn: bool, same_file: bool) -> f64
     crate::emit::round2(score_unrounded(shared, differing, same_fn, same_file))
 }
 
-pub fn run(
-    ctx: &AnalysisCtx,
-    root_filter: Option<&str>,
-    min_score: f64,
-) -> anyhow::Result<usize> {
+pub fn run(ctx: &AnalysisCtx, root_filter: Option<&str>, min_score: f64) -> anyhow::Result<usize> {
     let mut all: Vec<Chain> = Vec::new();
     for f in ctx.files {
         let mut v = ChainVisitor {
@@ -214,7 +209,8 @@ pub fn run(
     if let Some(r) = root_filter {
         if groups.is_empty() {
             ctx.warn_unknown("builder chain rooted at", r);
-            ctx.out.summary(&format!("(0 drifting chain(s) on `{}`)", r));
+            ctx.out
+                .summary(&format!("(0 drifting chain(s) on `{}`)", r));
             return Err(TargetNotFound::err("builder chain rooted at", r));
         }
     }
@@ -301,7 +297,12 @@ pub fn run(
                 "in" => d.b.context.clone(),
                 "vs_richest" => site(&d.a.file, d.a.line),
             );
-            ctx.suggest("builder-drift", Some(&d.group), today, (&d.b.file, d.b.line));
+            ctx.suggest(
+                "builder-drift",
+                Some(&d.group),
+                today,
+                (&d.b.file, d.b.line),
+            );
         }
     }
     ctx.out.summary(&format!(
@@ -335,7 +336,10 @@ mod tests {
         // them together and missed one.
         let together = score(3, 1, true, true);
         let scattered = score(3, 1, false, false);
-        assert!(together > scattered, "{together} should outrank {scattered}");
+        assert!(
+            together > scattered,
+            "{together} should outrank {scattered}"
+        );
     }
 
     #[test]

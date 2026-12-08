@@ -158,10 +158,18 @@ fn inventory_kind_enum() {
 
 #[test]
 fn inventory_vis_pub() {
-    ur().args(["--root", FIXTURE, "inventory", "--vis", "pub", "--kind", "impl-fn"])
-        .assert()
-        .success()
-        .stdout(contains("Document::new"));
+    ur().args([
+        "--root",
+        FIXTURE,
+        "inventory",
+        "--vis",
+        "pub",
+        "--kind",
+        "impl-fn",
+    ])
+    .assert()
+    .success()
+    .stdout(contains("Document::new"));
 }
 
 #[test]
@@ -184,16 +192,28 @@ fn inventory_name_filters_on_the_bare_name_not_the_whole_row() {
     }
     // A path segment must not match — that is the grep behaviour being replaced.
     assert!(
-        rows_of(&ur_stdout(&["--root", FIXTURE, "inventory", "--name", "main"]))
-            .iter()
-            .all(|r| !r.contains("\tDocument\t")),
+        rows_of(&ur_stdout(&[
+            "--root",
+            FIXTURE,
+            "inventory",
+            "--name",
+            "main"
+        ]))
+        .iter()
+        .all(|r| !r.contains("\tDocument\t")),
         "`--name main` matched by file path"
     );
 }
 
 #[test]
 fn inventory_name_takes_a_glob_and_says_when_it_matches_nothing() {
-    let globbed = rows_of(&ur_stdout(&["--root", FIXTURE, "inventory", "--name", "Doc*"]));
+    let globbed = rows_of(&ur_stdout(&[
+        "--root",
+        FIXTURE,
+        "inventory",
+        "--name",
+        "Doc*",
+    ]));
     assert!(
         globbed.iter().any(|r| r.contains("Document")),
         "`Doc*` should reach `Document`:\n{:?}",
@@ -208,7 +228,11 @@ fn inventory_name_takes_a_glob_and_says_when_it_matches_nothing() {
     assert!(out.status.success());
     assert!(rows_of(&out.stdout).is_empty());
     let err = all_output(&out);
-    assert!(err.contains("--name Documnet"), "the filter is unnamed:\n{}", err);
+    assert!(
+        err.contains("--name Documnet"),
+        "the filter is unnamed:\n{}",
+        err
+    );
     assert!(err.contains("nothing matches `Documnet`"), "{}", err);
 }
 
@@ -310,7 +334,14 @@ fn context_still_fires_when_the_at_cell_carries_a_span() {
     // The `--spans` upgrade swaps that cell for a different variant, and the
     // snippet would silently stop appearing if it only knew the old one.
     ur().args([
-        "--root", FIXTURE, "--spans", "--context", "1", "inventory", "--kind", "fn",
+        "--root",
+        FIXTURE,
+        "--spans",
+        "--context",
+        "1",
+        "inventory",
+        "--kind",
+        "fn",
     ])
     .assert()
     .success()
@@ -330,14 +361,23 @@ fn waiver_hygiene_notes_stay_off_commands_waivers_cannot_affect() {
         vec!["--root", WV, "inventory"],
     ] {
         let e = String::from_utf8_lossy(&ur().args(&args).output().unwrap().stderr).to_string();
-        assert!(!e.contains("waiver(s)"), "{:?} printed waiver advice:\n{}", args, e);
+        assert!(
+            !e.contains("waiver(s)"),
+            "{:?} printed waiver advice:\n{}",
+            args,
+            e
+        );
     }
 }
 
 #[test]
 fn waiver_hygiene_notes_survive_where_a_waiver_changes_the_answer() {
     let e = ur_all(&["--root", WV, "dead-code"]);
-    assert!(e.contains("waiver(s)"), "expected waiver advice on a waiver-aware check:\n{}", e);
+    assert!(
+        e.contains("waiver(s)"),
+        "expected waiver advice on a waiver-aware check:\n{}",
+        e
+    );
 }
 
 #[test]
@@ -353,7 +393,13 @@ fn builder_drifts_positional_is_not_called_root() {
 fn enum_taking_commands_say_enum_in_their_usage_line() {
     // `<NAME>` meant "enum" in five commands and "fn or item" in three, so the
     // usage line alone could not tell you which.
-    for c in ["variants", "catch-all-arms", "parallel-matches", "enum-coverage", "divergence"] {
+    for c in [
+        "variants",
+        "catch-all-arms",
+        "parallel-matches",
+        "enum-coverage",
+        "divergence",
+    ] {
         let h = String::from_utf8_lossy(&ur_stdout(&[c, "--help"])).to_string();
         let usage = h.lines().find(|l| l.starts_with("Usage:")).unwrap();
         assert!(usage.contains("ENUM"), "{} usage says {:?}", c, usage);
@@ -372,8 +418,17 @@ fn a_right_name_of_the_wrong_kind_gets_one_answer_everywhere() {
     // three different messages and two different exit codes across five
     // commands — and `variants` said "not found in the scanned tree", which is
     // false: it is right there, as a struct.
-    for c in ["variants", "catch-all-arms", "parallel-matches", "enum-coverage", "divergence"] {
-        let out = ur().args(["--root", FIXTURE, c, "Document"]).output().unwrap();
+    for c in [
+        "variants",
+        "catch-all-arms",
+        "parallel-matches",
+        "enum-coverage",
+        "divergence",
+    ] {
+        let out = ur()
+            .args(["--root", FIXTURE, c, "Document"])
+            .output()
+            .unwrap();
         assert_eq!(out.status.code(), Some(2), "{} exit", c);
         // The explanation is on stdout: it is the answer to the query, and a
         // reader who redirected stderr away must still get it.
@@ -422,7 +477,11 @@ fn the_unknown_target_note_survives_json() {
         .unwrap();
     assert_eq!(out.status.code(), Some(2));
     let s = String::from_utf8_lossy(&out.stdout);
-    assert!(s.contains("Did you mean"), "note missing from the JSON document:\n{}", s);
+    assert!(
+        s.contains("Did you mean"),
+        "note missing from the JSON document:\n{}",
+        s
+    );
 }
 
 #[test]
@@ -450,9 +509,17 @@ fn pub_only_still_works_as_the_shorthand() {
 
 #[test]
 fn vis_and_pub_only_together_are_rejected_rather_than_silently_ranked() {
-    ur().args(["--root", FIXTURE, "outline", "src/main.rs", "--vis", "priv", "--pub-only"])
-        .assert()
-        .failure();
+    ur().args([
+        "--root",
+        FIXTURE,
+        "outline",
+        "src/main.rs",
+        "--vis",
+        "priv",
+        "--pub-only",
+    ])
+    .assert()
+    .failure();
 }
 
 #[test]
@@ -461,14 +528,28 @@ fn every_name_taking_command_suggests_near_names() {
     // `show region_spec` (the near-name list it needed) — two calls for one
     // question, because only `show` had been taught to answer it.
     for c in ["callers", "callees", "type-refs", "takes-mut", "show"] {
-        let out = ur().args(["--root", FIXTURE, c, "Documnet"]).output().unwrap();
+        let out = ur()
+            .args(["--root", FIXTURE, c, "Documnet"])
+            .output()
+            .unwrap();
         let e = String::from_utf8_lossy(&out.stdout);
-        assert!(e.contains("Did you mean"), "{} gave no suggestions:\n{}", c, e);
-        assert!(e.contains("Document"), "{} did not find the near name:\n{}", c, e);
+        assert!(
+            e.contains("Did you mean"),
+            "{} gave no suggestions:\n{}",
+            c,
+            e
+        );
+        assert!(
+            e.contains("Document"),
+            "{} did not find the near name:\n{}",
+            c,
+            e
+        );
     }
     // …and the two-name and field forms.
     let e = String::from_utf8_lossy(
-        &ur().args(["--root", FIXTURE, "field-uses", "Documnet", "name"])
+        &ur()
+            .args(["--root", FIXTURE, "field-uses", "Documnet", "name"])
             .output()
             .unwrap()
             .stdout,
@@ -482,7 +563,10 @@ fn a_warn_only_command_still_scans_after_suggesting() {
     // These warn and keep going on purpose — a name the index has never seen
     // can still be reached through a macro. The suggestion must not turn that
     // into an early exit.
-    let out = ur().args(["--root", FIXTURE, "callers", "Documnet"]).output().unwrap();
+    let out = ur()
+        .args(["--root", FIXTURE, "callers", "Documnet"])
+        .output()
+        .unwrap();
     assert_eq!(out.status.code(), Some(2), "unknown name is still exit 2");
     let e = String::from_utf8_lossy(&out.stderr);
     assert!(e.contains("0 call site(s)"), "the scan did not run:\n{}", e);
@@ -493,14 +577,26 @@ fn a_cohort_glob_is_not_run_through_the_name_suggester() {
     // `--among 'wrap_in_*'` is a pattern, not an identifier; ranking near
     // names against it would be nonsense.
     let e = String::from_utf8_lossy(
-        &ur().args(["--root", FIXTURE, "callers", "mark_pending", "--among", "no_such_*"])
+        &ur()
+            .args([
+                "--root",
+                FIXTURE,
+                "callers",
+                "mark_pending",
+                "--among",
+                "no_such_*",
+            ])
             .output()
             .unwrap()
             .stderr,
     )
     .to_string();
     assert!(e.contains("cohort pattern"), "{}", e);
-    assert!(!e.contains("Did you mean"), "suggested names for a glob:\n{}", e);
+    assert!(
+        !e.contains("Did you mean"),
+        "suggested names for a glob:\n{}",
+        e
+    );
 }
 
 #[test]
@@ -624,7 +720,8 @@ fn a_bare_callers_query_does_not_suggest_itself() {
 #[test]
 fn outline_points_at_the_batch_form_where_a_reader_has_a_list() {
     let e = String::from_utf8_lossy(
-        &ur().args(["--root", FIXTURE, "outline", "src/main.rs"])
+        &ur()
+            .args(["--root", FIXTURE, "outline", "src/main.rs"])
             .output()
             .unwrap()
             .stderr,
@@ -651,7 +748,11 @@ fn explain_lists_rather_than_dumping_when_a_command_spans_many_recipes() {
     // `explain` is for.
     let out = ur_stdout(&["explain", "callers"]);
     let s = String::from_utf8_lossy(&out);
-    assert!(!s.contains("◇"), "expected a heading list, got bodies:\n{}", s);
+    assert!(
+        !s.contains("◇"),
+        "expected a heading list, got bodies:\n{}",
+        s
+    );
     assert!(s.lines().count() > 2, "{}", s);
 }
 
@@ -702,13 +803,26 @@ fn show_reports_the_exact_range_it_printed() {
         end.parse::<usize>().unwrap(),
     );
     // Header row plus exactly the source lines the range names.
-    assert_eq!(rows.len() - 1, end - start + 1, "row count vs range:\n{:?}", rows);
+    assert_eq!(
+        rows.len() - 1,
+        end - start + 1,
+        "row count vs range:\n{:?}",
+        rows
+    );
 }
 
 #[test]
 fn show_sig_stops_before_the_body() {
     let out = ur()
-        .args(["--root", FIXTURE, "show", "Document::new", "--part", "sig", "--no-doc"])
+        .args([
+            "--root",
+            FIXTURE,
+            "show",
+            "Document::new",
+            "--part",
+            "sig",
+            "--no-doc",
+        ])
         .output()
         .unwrap();
     let s = String::from_utf8_lossy(&out.stdout);
@@ -760,8 +874,12 @@ fn an_ambiguity_listing_reports_each_items_real_extent() {
     // it was taking the `--part` range, collapsing every non-fn row to its
     // declaration line. On one real tree a 351-line `impl PathData` was
     // catalogued as `51-51`, and the reader needed a second command to find out.
-    let full = ur_stdout(&["--root", FIXTURE, "show", "Document", "--kind", "impl", "--part", "span"]);
-    let sig = ur_stdout(&["--root", FIXTURE, "show", "Document", "--kind", "impl", "--part", "sig"]);
+    let full = ur_stdout(&[
+        "--root", FIXTURE, "show", "Document", "--kind", "impl", "--part", "span",
+    ]);
+    let sig = ur_stdout(&[
+        "--root", FIXTURE, "show", "Document", "--kind", "impl", "--part", "sig",
+    ]);
     let spans = |o: &[u8]| -> Vec<String> {
         rows_of(o)
             .iter()
@@ -782,7 +900,9 @@ fn a_listed_impl_block_is_not_reported_as_one_line() {
     // declaration line, so under `--part sig` it collapsed to `N-N`.
     // `--kind impl`: `Document` alone now resolves to the struct, and its three
     // impl blocks are what still make a listing.
-    let out = ur_stdout(&["--root", FIXTURE, "show", "Document", "--kind", "impl", "--part", "sig"]);
+    let out = ur_stdout(&[
+        "--root", FIXTURE, "show", "Document", "--kind", "impl", "--part", "sig",
+    ]);
     let impl_row = rows_of(&out)
         .into_iter()
         .find(|l| l.starts_with("impl\t"))
@@ -791,7 +911,12 @@ fn a_listed_impl_block_is_not_reported_as_one_line() {
     let (_, range) = at.rsplit_once(':').unwrap();
     let (s, e) = range.split_once('-').unwrap();
     let (s, e) = (s.parse::<usize>().unwrap(), e.parse::<usize>().unwrap());
-    assert!(e > s, "impl block catalogued as {} line(s): {}", e - s + 1, at);
+    assert!(
+        e > s,
+        "impl block catalogued as {} line(s): {}",
+        e - s + 1,
+        at
+    );
 }
 
 #[test]
@@ -802,11 +927,21 @@ fn sig_of_a_struct_is_its_fields_and_not_an_unclosed_brace() {
     // ended four lines short of the item. Wrong in the direction that costs
     // most: it reads as an answer. Three consecutive `--part sig` calls on
     // structs in one real session were each followed by a `sed -n 'A,Bp'`.
-    let out = ur_stdout(&["--root", FIXTURE, "show", "Document", "--kind", "struct", "--part", "sig"]);
+    let out = ur_stdout(&[
+        "--root", FIXTURE, "show", "Document", "--kind", "struct", "--part", "sig",
+    ]);
     let s = String::from_utf8_lossy(&out);
     assert!(s.contains("pub struct Document {"), "{}", s);
-    assert!(s.contains("pub transform: [f32; 4]"), "fields missing:\n{}", s);
-    assert!(s.contains("children: Vec<Document>"), "fields missing:\n{}", s);
+    assert!(
+        s.contains("pub transform: [f32; 4]"),
+        "fields missing:\n{}",
+        s
+    );
+    assert!(
+        s.contains("children: Vec<Document>"),
+        "fields missing:\n{}",
+        s
+    );
     assert!(
         s.lines().any(|l| l.trim_end() == "}"),
         "left the brace open:\n{}",
@@ -821,10 +956,20 @@ fn sig_of_a_data_item_reports_the_same_span_as_the_item() {
     // item running to 710 — and an AST tool saying that is worse than a grep
     // saying nothing.
     for kind in ["struct", "enum"] {
-        let name = if kind == "struct" { "Document" } else { "Token" };
+        let name = if kind == "struct" {
+            "Document"
+        } else {
+            "Token"
+        };
         let at = |part: &str| -> String {
-            let out = ur_stdout(&["--root", FIXTURE, "show", name, "--kind", kind, "--part", part]);
-            rows_of(&out)[0].split('\t').next_back().unwrap().to_string()
+            let out = ur_stdout(&[
+                "--root", FIXTURE, "show", name, "--kind", kind, "--part", part,
+            ]);
+            rows_of(&out)[0]
+                .split('\t')
+                .next_back()
+                .unwrap()
+                .to_string()
         };
         assert_eq!(at("sig"), at("span"), "`{}` sig span != item span", name);
     }
@@ -832,7 +977,9 @@ fn sig_of_a_data_item_reports_the_same_span_as_the_item() {
 
 #[test]
 fn sig_of_an_enum_is_its_variants() {
-    let out = ur_stdout(&["--root", FIXTURE, "show", "Token", "--kind", "enum", "--part", "sig"]);
+    let out = ur_stdout(&[
+        "--root", FIXTURE, "show", "Token", "--kind", "enum", "--part", "sig",
+    ]);
     let s = String::from_utf8_lossy(&out);
     assert!(s.contains("pub enum Token {"), "{}", s);
     assert!(
@@ -849,7 +996,9 @@ fn sig_of_a_container_says_which_command_lists_its_members() {
     // note carries the way out, because the observed escape was
     // `impls | grep -A30 "impl Foo"` — thirty rows that sort after `Foo`.
     let out = ur()
-        .args(["--root", FIXTURE, "show", "Document", "--kind", "impl", "--part", "sig", "--all"])
+        .args([
+            "--root", FIXTURE, "show", "Document", "--kind", "impl", "--part", "sig", "--all",
+        ])
         .output()
         .unwrap();
     assert!(out.status.success());
@@ -859,7 +1008,11 @@ fn sig_of_a_container_says_which_command_lists_its_members() {
         out
     );
     let err = String::from_utf8_lossy(&out.stdout);
-    assert!(err.contains("outline "), "no route to the members:\n{}", err);
+    assert!(
+        err.contains("outline "),
+        "no route to the members:\n{}",
+        err
+    );
     assert!(err.contains("impls --of Document"), "{}", err);
 }
 
@@ -882,8 +1035,14 @@ fn show_bounds_its_own_output_and_names_the_flag_that_lifts_it() {
     // sending the reader back to `sed -n 'A,Bp'` for the rest of a body this
     // command had already located exactly. A bound the tool owns can say so.
     let dir = scratch("show-budget");
-    let body: String = (0..400).map(|i| format!("    let _x{} = {};\n", i, i)).collect();
-    std::fs::write(dir.join("src/lib.rs"), format!("pub fn big() {{\n{}}}\n", body)).unwrap();
+    let body: String = (0..400)
+        .map(|i| format!("    let _x{} = {};\n", i, i))
+        .collect();
+    std::fs::write(
+        dir.join("src/lib.rs"),
+        format!("pub fn big() {{\n{}}}\n", body),
+    )
+    .unwrap();
     let root = dir.to_str().unwrap();
 
     let out = ur_stdout(&["--root", root, "show", "big"]);
@@ -892,15 +1051,25 @@ fn show_bounds_its_own_output_and_names_the_flag_that_lifts_it() {
     assert!(s.contains("--max-lines 0"), "the lift is unnamed:\n{}", s);
     // And it is on stdout, so it survives the redirect that surrounds it.
     assert!(
-        !String::from_utf8_lossy(&ur().args(["--root", root, "show", "big"]).output().unwrap().stderr)
-            .contains("more line(s)"),
+        !String::from_utf8_lossy(
+            &ur()
+                .args(["--root", root, "show", "big"])
+                .output()
+                .unwrap()
+                .stderr
+        )
+        .contains("more line(s)"),
         "the cut belongs with the rows"
     );
 
     // `--max-lines 0` is the explicit "all of it".
     let full = ur_stdout(&["--root", root, "show", "big", "--max-lines", "0"]);
     let f = String::from_utf8_lossy(&full);
-    assert!(f.contains("let _x399"), "the lift did not lift:\n{}", &f[f.len() - 200..]);
+    assert!(
+        f.contains("let _x399"),
+        "the lift did not lift:\n{}",
+        &f[f.len() - 200..]
+    );
     assert!(!f.contains("more line(s) to"), "cut anyway");
 }
 
@@ -928,8 +1097,11 @@ fn a_name_that_exists_only_in_the_excluded_scope_says_so_instead_of_guessing() {
     std::fs::create_dir_all(dir.join("tests")).unwrap();
     // A near-miss in production, so the suggester has something to offer.
     std::fs::write(dir.join("src/lib.rs"), "pub fn row_of() {}\n").unwrap();
-    std::fs::write(dir.join("tests/it.rs"), "fn rows_of() {}\n#[test]\nfn t() { rows_of() }\n")
-        .unwrap();
+    std::fs::write(
+        dir.join("tests/it.rs"),
+        "fn rows_of() {}\n#[test]\nfn t() { rows_of() }\n",
+    )
+    .unwrap();
     let root = dir.to_str().unwrap();
 
     let out = ur_output_allow_2(&["--root", root, "show", "rows_of"]);
@@ -945,7 +1117,11 @@ fn a_name_that_exists_only_in_the_excluded_scope_says_so_instead_of_guessing() {
     );
     // A real typo still gets the near names — the new branch must not eat them.
     let typo = ur_output_allow_2(&["--root", root, "show", "roww_ofx"]);
-    assert!(typo.contains("Did you mean"), "lost the suggester:\n{}", typo);
+    assert!(
+        typo.contains("Did you mean"),
+        "lost the suggester:\n{}",
+        typo
+    );
     // And under the wider scope it just resolves.
     ur().args(["--root", root, "--scope", "all", "show", "rows_of"])
         .assert()
@@ -1024,7 +1200,11 @@ fn a_type_qualified_miss_suggests_that_type_s_own_members() {
     let s = String::from_utf8_lossy(&out.stdout);
     assert_eq!(out.status.code(), Some(2), "{}", s);
     assert!(s.contains("`Document` is a struct"), "{}", s);
-    for member in ["Document::render", "Document::new", "Document::classify_token"] {
+    for member in [
+        "Document::render",
+        "Document::new",
+        "Document::classify_token",
+    ] {
         assert!(s.contains(member), "expected {} in:\n{}", member, s);
     }
 }
@@ -1035,11 +1215,18 @@ fn a_type_qualified_miss_does_not_credit_a_same_named_type_elsewhere() {
     // name credited `parse::Scope` with `suppress::Scope::as_str` — the same
     // class of wrong answer the suggestion list exists to prevent. The spelled
     // qualifier picks its own type, and the bare one says it had to choose.
-    let out = ur().args(["show", "suppress::Scope::nope"]).output().unwrap();
+    let out = ur()
+        .args(["show", "suppress::Scope::nope"])
+        .output()
+        .unwrap();
     let s = String::from_utf8_lossy(&out.stdout);
     assert_eq!(out.status.code(), Some(2), "{}", s);
     assert!(s.contains("src/suppress.rs"), "{}", s);
-    assert!(!s.contains("src/parse.rs"), "picked the wrong Scope:\n{}", s);
+    assert!(
+        !s.contains("src/parse.rs"),
+        "picked the wrong Scope:\n{}",
+        s
+    );
 
     let out = ur().args(["show", "Scope::nope"]).output().unwrap();
     let s = String::from_utf8_lossy(&out.stdout);
@@ -1116,12 +1303,22 @@ fn show_json_carries_the_source_as_a_list_and_an_end_line() {
 fn collide_workspace(dir: &str, enum_name: &str) -> std::path::PathBuf {
     let root = std::env::temp_dir().join(dir);
     std::fs::remove_dir_all(&root).ok();
-    for (krate, variants) in [("core_c", vec!["Buy", "Sell"]), ("ex_c", vec!["Long", "Short", "Flat"])] {
+    for (krate, variants) in [
+        ("core_c", vec!["Buy", "Sell"]),
+        ("ex_c", vec!["Long", "Short", "Flat"]),
+    ] {
         let src = root.join(krate).join("src");
         std::fs::create_dir_all(&src).unwrap();
         let arms: String = variants
             .iter()
-            .map(|v| format!("        {}::{} => \"{}\",\n", enum_name, v, v.to_lowercase()))
+            .map(|v| {
+                format!(
+                    "        {}::{} => \"{}\",\n",
+                    enum_name,
+                    v,
+                    v.to_lowercase()
+                )
+            })
             .collect();
         std::fs::write(
             src.join("lib.rs"),
@@ -1156,8 +1353,17 @@ fn same_named_enums_in_two_crates_are_not_merged_into_one() {
     ]);
     let s = String::from_utf8_lossy(&out);
     assert!(s.contains("Buy,Sell"), "expected both groups:\n{}", s);
-    assert!(s.contains("Flat,Long,Short"), "expected both groups:\n{}", s);
-    for bogus in ["missing: Long", "missing: Buy", "missing: Flat", "missing: Sell"] {
+    assert!(
+        s.contains("Flat,Long,Short"),
+        "expected both groups:\n{}",
+        s
+    );
+    for bogus in [
+        "missing: Long",
+        "missing: Buy",
+        "missing: Flat",
+        "missing: Sell",
+    ] {
         assert!(!s.contains(bogus), "fabricated {:?} in:\n{}", bogus, s);
     }
     std::fs::remove_dir_all(&root).ok();
@@ -1232,7 +1438,13 @@ fn a_workspace_crates_module_path_has_no_src_segment() {
     // `core/src/lib.rs` is `core::label`, not `core::src::label` — Rust has no
     // such segment, and every qualified path in a workspace carried it.
     let root = collide_workspace("unruster_srcseg", "Kindw");
-    let out = ur_stdout(&["--root", root.to_str().unwrap(), "inventory", "--kind", "fn"]);
+    let out = ur_stdout(&[
+        "--root",
+        root.to_str().unwrap(),
+        "inventory",
+        "--kind",
+        "fn",
+    ]);
     let s = String::from_utf8_lossy(&out);
     assert!(s.contains("core_c::label_core_c"), "{}", s);
     assert!(!s.contains("::src::"), "src segment still present:\n{}", s);
@@ -1282,13 +1494,28 @@ pub fn walk() -> u8 {
         let out = ur().args(&full).output().unwrap();
         let so = String::from_utf8_lossy(&out.stdout);
         let se = String::from_utf8_lossy(&out.stderr);
-        assert!(so.contains(expect), "{:?}: note not on stdout:\n{so}\n--- stderr:\n{se}", args);
-        assert!(!se.contains(expect), "{:?}: note duplicated on stderr:\n{se}", args);
+        assert!(
+            so.contains(expect),
+            "{:?}: note not on stdout:\n{so}\n--- stderr:\n{se}",
+            args
+        );
+        assert!(
+            !se.contains(expect),
+            "{:?}: note duplicated on stderr:\n{se}",
+            args
+        );
     }
     // `--summary` has no rows on stdout for a note to sit beside; it rejoins
     // the summary on stderr and stdout stays silent.
-    let out = ur().args(["--root", root, "callers", "grow", "--summary"]).output().unwrap();
-    assert!(out.stdout.is_empty(), "stdout under --summary:\n{}", String::from_utf8_lossy(&out.stdout));
+    let out = ur()
+        .args(["--root", root, "callers", "grow", "--summary"])
+        .output()
+        .unwrap();
+    assert!(
+        out.stdout.is_empty(),
+        "stdout under --summary:\n{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
     assert!(
         String::from_utf8_lossy(&out.stderr).contains("*local* binding"),
         "note lost under --summary:\n{}",
@@ -1311,7 +1538,10 @@ fn show_of_a_qualified_name_says_how_many_siblings_it_passed_over() {
 #[test]
 fn show_of_a_bare_name_does_not_nag_about_siblings() {
     // A bare-name query already listed them; repeating the count is noise.
-    let out = ur().args(["--root", FIXTURE, "show", "render"]).output().unwrap();
+    let out = ur()
+        .args(["--root", FIXTURE, "show", "render"])
+        .output()
+        .unwrap();
     let e = String::from_utf8_lossy(&out.stderr);
     assert!(!e.contains("also named"), "{}", e);
 }
@@ -1332,7 +1562,10 @@ fn navigation_commands_do_not_print_the_macro_blind_spot_note() {
 
 #[test]
 fn an_analysis_command_still_reports_blind_spots() {
-    let out = ur().args(["--root", FIXTURE, "inventory"]).output().unwrap();
+    let out = ur()
+        .args(["--root", FIXTURE, "inventory"])
+        .output()
+        .unwrap();
     assert!(
         String::from_utf8_lossy(&out.stdout).contains("blind spots"),
         "the note must survive where it is load-bearing"
@@ -1342,7 +1575,14 @@ fn an_analysis_command_still_reports_blind_spots() {
 #[test]
 fn show_resolves_several_names_in_one_pass() {
     let out = ur_stdout(&[
-        "--root", FIXTURE, "show", "--part", "span", "Document::new", "Document::touch", "render_row",
+        "--root",
+        FIXTURE,
+        "show",
+        "--part",
+        "span",
+        "Document::new",
+        "Document::touch",
+        "render_row",
     ]);
     let rows = rows_of(&out);
     assert_eq!(rows.len(), 3, "{:?}", rows);
@@ -1353,11 +1593,18 @@ fn show_resolves_several_names_in_one_pass() {
 fn a_batch_survives_one_unresolvable_name() {
     // One bad name must not cost the other 114 lookups the batch existed to
     // save. Exit stays 0 because the run did answer.
-    let out = ur().args([
-        "--root", FIXTURE, "show", "--part", "span", "Document::new", "zzzznosuchname",
-    ])
-    .output()
-    .unwrap();
+    let out = ur()
+        .args([
+            "--root",
+            FIXTURE,
+            "show",
+            "--part",
+            "span",
+            "Document::new",
+            "zzzznosuchname",
+        ])
+        .output()
+        .unwrap();
     assert!(out.status.success());
     // One TSV row for the name that resolved, plus the explanation for the one
     // that did not — which is on stdout on purpose, so `2>/dev/null` cannot
@@ -1381,15 +1628,37 @@ fn a_batch_where_nothing_resolves_is_still_exit_2() {
 fn max_lines_bounds_a_long_body_and_says_it_did() {
     // `show … | head -40` cuts mid-body in silence. A cut the tool makes can
     // name what it dropped.
-    let out = ur_stdout(&["--root", FIXTURE, "show", "Document::new", "--max-lines", "2"]);
+    let out = ur_stdout(&[
+        "--root",
+        FIXTURE,
+        "show",
+        "Document::new",
+        "--max-lines",
+        "2",
+    ]);
     let s = String::from_utf8_lossy(&out);
-    assert!(s.contains("more line(s) to"), "no truncation notice:\n{}", s);
-    assert!(!s.contains("children: vec![]"), "did not actually bound:\n{}", s);
+    assert!(
+        s.contains("more line(s) to"),
+        "no truncation notice:\n{}",
+        s
+    );
+    assert!(
+        !s.contains("children: vec![]"),
+        "did not actually bound:\n{}",
+        s
+    );
 }
 
 #[test]
 fn max_lines_is_a_no_op_when_the_body_is_shorter() {
-    let bounded = ur_stdout(&["--root", FIXTURE, "show", "Document::touch", "--max-lines", "500"]);
+    let bounded = ur_stdout(&[
+        "--root",
+        FIXTURE,
+        "show",
+        "Document::touch",
+        "--max-lines",
+        "500",
+    ]);
     let plain = ur_stdout(&["--root", FIXTURE, "show", "Document::touch"]);
     assert_eq!(bounded, plain);
     assert!(!String::from_utf8_lossy(&bounded).contains("more line(s)"));
@@ -1398,7 +1667,13 @@ fn max_lines_is_a_no_op_when_the_body_is_shorter() {
 #[test]
 fn max_lines_reports_the_drop_count_in_json() {
     let out = ur_stdout(&[
-        "--root", FIXTURE, "--json", "show", "Document::new", "--max-lines", "2",
+        "--root",
+        FIXTURE,
+        "--json",
+        "show",
+        "Document::new",
+        "--max-lines",
+        "2",
     ]);
     let s = String::from_utf8_lossy(&out);
     assert!(s.contains("\"truncated\""), "{}", s);
@@ -1532,13 +1807,26 @@ fn outline_of_a_nonexistent_file_says_that_instead() {
 fn outline_takes_several_files_in_one_call() {
     // The call a session wrote and clap rejected with `unexpected argument`.
     let out = ur()
-        .args(["--root", FIXTURE, "outline", "src/main.rs", "src/homonyms.rs"])
+        .args([
+            "--root",
+            FIXTURE,
+            "outline",
+            "src/main.rs",
+            "src/homonyms.rs",
+        ])
         .output()
         .unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let rows = rows_of(&out.stdout);
     assert!(rows.iter().any(|r| r.contains("src/main.rs:")), "{rows:?}");
-    assert!(rows.iter().any(|r| r.contains("src/homonyms.rs:")), "{rows:?}");
+    assert!(
+        rows.iter().any(|r| r.contains("src/homonyms.rs:")),
+        "{rows:?}"
+    );
 }
 
 #[test]
@@ -1558,21 +1846,38 @@ fn outline_of_a_directory_takes_every_file_under_it() {
 #[test]
 fn outline_lists_an_item_once_when_two_paths_name_its_file() {
     let once = rows_of(&ur_stdout(&["--root", FIXTURE, "outline", "src/main.rs"]));
-    let twice = rows_of(&ur_stdout(&["--root", FIXTURE, "outline", "main.rs", "src/main.rs"]));
+    let twice = rows_of(&ur_stdout(&[
+        "--root",
+        FIXTURE,
+        "outline",
+        "main.rs",
+        "src/main.rs",
+    ]));
     assert_eq!(once, twice);
 }
 
 #[test]
 fn outline_skips_a_path_that_misses_and_still_outlines_the_rest() {
     let out = ur()
-        .args(["--root", FIXTURE, "outline", "src/main.rs", "src/no_such_file.rs"])
+        .args([
+            "--root",
+            FIXTURE,
+            "outline",
+            "src/main.rs",
+            "src/no_such_file.rs",
+        ])
         .output()
         .unwrap();
     // One typo must not cost the other files: exit 0, the miss explained.
     assert!(out.status.success());
     let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(stdout.contains("no file matching `src/no_such_file.rs`"), "{stdout}");
-    assert!(rows_of(&out.stdout).iter().any(|r| r.contains("src/main.rs:")));
+    assert!(
+        stdout.contains("no file matching `src/no_such_file.rs`"),
+        "{stdout}"
+    );
+    assert!(rows_of(&out.stdout)
+        .iter()
+        .any(|r| r.contains("src/main.rs:")));
     assert!(String::from_utf8_lossy(&out.stderr).contains("1 path(s) unresolved"));
 }
 
@@ -1597,32 +1902,72 @@ fn name_filter_takes_several_patterns() {
             .map(|r| r.split('\t').nth(3).unwrap_or("").trim().to_string())
             .collect()
     };
-    let alt = names(&["--root", FIXTURE, "outline", "src/main.rs", "--name", "Document|transitions"]);
+    let alt = names(&[
+        "--root",
+        FIXTURE,
+        "outline",
+        "src/main.rs",
+        "--name",
+        "Document|transitions",
+    ]);
     assert!(alt.iter().any(|n| n == "Document"), "{alt:?}");
     assert!(alt.iter().any(|n| n == "transitions"), "{alt:?}");
     let rep = names(&[
-        "--root", FIXTURE, "outline", "src/main.rs", "--name", "Document", "--name", "transitions",
+        "--root",
+        FIXTURE,
+        "outline",
+        "src/main.rs",
+        "--name",
+        "Document",
+        "--name",
+        "transitions",
     ]);
     assert_eq!(alt, rep, "`a|b` and a repeated flag are one filter");
     // `inventory` shares the flag and the matcher.
-    let inv = ur_stdout(&["--root", FIXTURE, "inventory", "--name", "Document|transitions"]);
+    let inv = ur_stdout(&[
+        "--root",
+        FIXTURE,
+        "inventory",
+        "--name",
+        "Document|transitions",
+    ]);
     let inv = String::from_utf8_lossy(&inv);
-    assert!(inv.contains("\tDocument\t") && inv.contains("\ttransitions\t"), "{inv}");
+    assert!(
+        inv.contains("\tDocument\t") && inv.contains("\ttransitions\t"),
+        "{inv}"
+    );
 }
 
 #[test]
 fn name_filter_names_the_pattern_that_matched_nothing() {
     // One typo among several is invisible in a non-empty listing.
     let out = ur()
-        .args(["--root", FIXTURE, "outline", "src/main.rs", "--name", "Document|nopezz"])
+        .args([
+            "--root",
+            FIXTURE,
+            "outline",
+            "src/main.rs",
+            "--name",
+            "Document|nopezz",
+        ])
         .output()
         .unwrap();
     assert!(out.status.success());
     let s = String::from_utf8_lossy(&out.stdout);
-    assert!(s.contains("1 of 2 `--name` pattern(s) matched nothing: `nopezz`"), "{s}");
+    assert!(
+        s.contains("1 of 2 `--name` pattern(s) matched nothing: `nopezz`"),
+        "{s}"
+    );
     // A stray `|` is not a pattern the reader wrote.
     let out = ur()
-        .args(["--root", FIXTURE, "outline", "src/main.rs", "--name", "Document|"])
+        .args([
+            "--root",
+            FIXTURE,
+            "outline",
+            "src/main.rs",
+            "--name",
+            "Document|",
+        ])
         .output()
         .unwrap();
     assert!(!String::from_utf8_lossy(&out.stdout).contains("matched nothing"));
@@ -1723,9 +2068,16 @@ fn callers_transitive() {
 
 #[test]
 fn callers_by_file_groups() {
-    ur().args(["--root", FIXTURE, "callers", "--by", "file", "Document::new"])
-        .assert()
-        .success();
+    ur().args([
+        "--root",
+        FIXTURE,
+        "callers",
+        "--by",
+        "file",
+        "Document::new",
+    ])
+    .assert()
+    .success();
 }
 
 #[test]
@@ -1742,11 +2094,24 @@ fn callers_among_marks_present_and_absent() {
     // `wrap_in_group` / `wrap_in_composite` call `mark_pending`;
     // `wrap_in_transform` (the defect) does not.
     let out = ur_stdout(&[
-        "--root", FIXTURE, "callers", "mark_pending", "--among", "wrap_in_*",
+        "--root",
+        FIXTURE,
+        "callers",
+        "mark_pending",
+        "--among",
+        "wrap_in_*",
     ]);
     let s = String::from_utf8_lossy(&out);
-    assert!(s.contains("✓\twrap_in_group"), "expected ✓ for wrap_in_group:\n{}", s);
-    assert!(s.contains("✓\twrap_in_composite"), "expected ✓ for wrap_in_composite:\n{}", s);
+    assert!(
+        s.contains("✓\twrap_in_group"),
+        "expected ✓ for wrap_in_group:\n{}",
+        s
+    );
+    assert!(
+        s.contains("✓\twrap_in_composite"),
+        "expected ✓ for wrap_in_composite:\n{}",
+        s
+    );
     assert!(
         s.contains("✗\twrap_in_transform"),
         "expected ✗ for wrap_in_transform (the divergence):\n{}",
@@ -1756,17 +2121,32 @@ fn callers_among_marks_present_and_absent() {
 
 #[test]
 fn callers_among_unknown_cohort_exits_2() {
-    ur().args(["--root", FIXTURE, "callers", "mark_pending", "--among", "no_such_cohort_*"])
-        .assert()
-        .failure()
-        .code(2)
-        .stderr(predicates::str::contains("no fn or method matching cohort pattern"));
+    ur().args([
+        "--root",
+        FIXTURE,
+        "callers",
+        "mark_pending",
+        "--among",
+        "no_such_cohort_*",
+    ])
+    .assert()
+    .failure()
+    .code(2)
+    .stderr(predicates::str::contains(
+        "no fn or method matching cohort pattern",
+    ));
 }
 
 #[test]
 fn callers_among_summary_mode() {
     assert_summary_silent_stdout(&[
-        "--root", FIXTURE, "--summary", "callers", "mark_pending", "--among", "wrap_in_*",
+        "--root",
+        FIXTURE,
+        "--summary",
+        "callers",
+        "mark_pending",
+        "--among",
+        "wrap_in_*",
     ]);
 }
 
@@ -1775,12 +2155,13 @@ fn cohort_callees_matrix_flags_divergence() {
     let out = ur_stdout(&["--root", FIXTURE, "cohort-callees", "wrap_in_*"]);
     let s = String::from_utf8_lossy(&out);
     // Header lists the cohort columns.
-    assert!(s.contains("wrap_in_group"), "header should list cohort fns:\n{}", s);
+    assert!(
+        s.contains("wrap_in_group"),
+        "header should list cohort fns:\n{}",
+        s
+    );
     // `mark_pending` is called by 2/3 → flagged as divergence.
-    let diverge_line = s
-        .lines()
-        .find(|l| l.contains("mark_pending"))
-        .unwrap_or("");
+    let diverge_line = s.lines().find(|l| l.contains("mark_pending")).unwrap_or("");
     assert!(
         diverge_line.contains("divergence"),
         "mark_pending row should be flagged:\n{}",
@@ -1801,12 +2182,20 @@ fn cohort_callees_unknown_cohort_exits_2() {
         .assert()
         .failure()
         .code(2)
-        .stderr(predicates::str::contains("no fn or method matching cohort pattern"));
+        .stderr(predicates::str::contains(
+            "no fn or method matching cohort pattern",
+        ));
 }
 
 #[test]
 fn cohort_callees_summary_mode() {
-    assert_summary_silent_stdout(&["--root", FIXTURE, "--summary", "cohort-callees", "wrap_in_*"]);
+    assert_summary_silent_stdout(&[
+        "--root",
+        FIXTURE,
+        "--summary",
+        "cohort-callees",
+        "wrap_in_*",
+    ]);
 }
 
 // ─── co-call (paired-action invariant) ─────────────────────────────────────
@@ -1818,7 +2207,8 @@ fn co_call_flags_asymmetric_caller() {
     let out = ur_stdout(&["--root", FIXTURE, "co-call", "arena_insert", "mark_pending"]);
     let s = String::from_utf8_lossy(&out);
     assert!(
-        s.lines().any(|l| l.starts_with("A-only") && l.contains("wrap_in_transform")),
+        s.lines()
+            .any(|l| l.starts_with("A-only") && l.contains("wrap_in_transform")),
         "expected wrap_in_transform flagged as A-only (calls A, not B):\n{}",
         s
     );
@@ -1839,7 +2229,8 @@ fn co_call_flags_b_only_direction() {
     let out = ur_stdout(&["--root", FIXTURE, "co-call", "mark_pending", "arena_insert"]);
     let s = String::from_utf8_lossy(&out);
     assert!(
-        s.lines().any(|l| l.starts_with("B-only") && l.contains("wrap_in_transform")),
+        s.lines()
+            .any(|l| l.starts_with("B-only") && l.contains("wrap_in_transform")),
         "expected wrap_in_transform flagged as B-only (calls B, not A):\n{}",
         s
     );
@@ -1848,20 +2239,33 @@ fn co_call_flags_b_only_direction() {
 #[test]
 fn co_call_summary_counts_both_callers() {
     // Summary goes to stderr; with --summary stdout is silent.
-    ur().args(["--root", FIXTURE, "--summary", "co-call", "arena_insert", "mark_pending"])
-        .assert()
-        .success()
-        .stdout("")
-        .stderr(predicates::str::contains("call both"));
+    ur().args([
+        "--root",
+        FIXTURE,
+        "--summary",
+        "co-call",
+        "arena_insert",
+        "mark_pending",
+    ])
+    .assert()
+    .success()
+    .stdout("")
+    .stderr(predicates::str::contains("call both"));
 }
 
 #[test]
 fn co_call_unknown_symbol_warns_and_exits_2() {
-    ur().args(["--root", FIXTURE, "co-call", "no_such_fn_xyz", "mark_pending"])
-        .assert()
-        .failure()
-        .code(2)
-        .stdout(predicates::str::contains("no fn, method, or macro `"));
+    ur().args([
+        "--root",
+        FIXTURE,
+        "co-call",
+        "no_such_fn_xyz",
+        "mark_pending",
+    ])
+    .assert()
+    .failure()
+    .code(2)
+    .stdout(predicates::str::contains("no fn, method, or macro `"));
 }
 
 // ─── field / fields ────────────────────────────────────────────────────────
@@ -1896,7 +2300,8 @@ fn field_uses_writes_only_filter() {
         "field-uses",
         "Document",
         "transform",
-        "--kind", "write",
+        "--kind",
+        "write",
     ])
     .assert()
     .success();
@@ -1920,12 +2325,17 @@ fn field_uses_hint_when_strict_empty_but_candidates_match() {
         stdout
     );
     assert!(
-        rows_of(&out.stdout).iter().any(|l| l.contains("transform") || l.contains(".rs:")),
+        rows_of(&out.stdout)
+            .iter()
+            .any(|l| l.contains("transform") || l.contains(".rs:")),
         "expected candidate rows:\n{}",
         stdout
     );
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(stderr.contains("unverified candidate(s) listed"), "{stderr}");
+    assert!(
+        stderr.contains("unverified candidate(s) listed"),
+        "{stderr}"
+    );
 }
 
 #[test]
@@ -2090,7 +2500,11 @@ fn an_unfiltered_impls_listing_names_the_commands_that_narrow_it() {
     // `outline src/mask.rs`, which is what actually answered.
     let big = ur().args(["--root", FIXTURE, "impls"]).output().unwrap();
     let err = String::from_utf8_lossy(&big.stdout);
-    assert!(err.contains("impls --of <Type>"), "no route offered:\n{}", err);
+    assert!(
+        err.contains("impls --of <Type>"),
+        "no route offered:\n{}",
+        err
+    );
     assert!(err.contains("outline <file>"), "{}", err);
     // A caller who already narrowed does not need telling.
     let narrowed = ur()
@@ -2136,7 +2550,12 @@ fn every_impl_header_in_the_fixture_is_distinct() {
     headers.sort();
     let before = headers.len();
     headers.dedup();
-    assert_eq!(before, headers.len(), "duplicate impl headers: {:?}", headers);
+    assert_eq!(
+        before,
+        headers.len(),
+        "duplicate impl headers: {:?}",
+        headers
+    );
 }
 
 #[test]
@@ -2231,10 +2650,24 @@ fn type_refs_labels_positions_and_filters_by_role() {
     // A field row names the struct that holds it.
     assert_eq!(role_of("Holder", &rows), ["field"], "{rows:?}");
 
-    let ret = rows_of(&ur_stdout(&["--root", root, "type-refs", "ParentEdge", "--role", "ret"]));
+    let ret = rows_of(&ur_stdout(&[
+        "--root",
+        root,
+        "type-refs",
+        "ParentEdge",
+        "--role",
+        "ret",
+    ]));
     assert_eq!(ret.len(), 2, "{ret:?}");
     assert!(ret.iter().all(|r| r.starts_with("ret\t")), "{ret:?}");
-    let two = rows_of(&ur_stdout(&["--root", root, "type-refs", "ParentEdge", "--role", "field,param"]));
+    let two = rows_of(&ur_stdout(&[
+        "--root",
+        root,
+        "type-refs",
+        "ParentEdge",
+        "--role",
+        "field,param",
+    ]));
     assert_eq!(two.len(), 2, "{two:?}");
 }
 
@@ -2297,17 +2730,28 @@ fn callees_lists_homonyms_instead_of_pooling_them() {
     assert!(s.contains("names 2 functions"), "{s}");
     let rows = rows_of(&out);
     assert_eq!(rows.len(), 2, "{rows:?}");
-    assert!(rows.iter().any(|r| r.contains("a::step")) && rows.iter().any(|r| r.contains("b::step")));
-    assert!(!s.contains("left") && !s.contains("right"), "callees must not be pooled:\n{s}");
+    assert!(
+        rows.iter().any(|r| r.contains("a::step")) && rows.iter().any(|r| r.contains("b::step"))
+    );
+    assert!(
+        !s.contains("left") && !s.contains("right"),
+        "callees must not be pooled:\n{s}"
+    );
 
     // A qualified name picks one, and the summary says which.
-    let out = ur().args(["--root", r, "callees", "a::step"]).output().unwrap();
+    let out = ur()
+        .args(["--root", r, "callees", "a::step"])
+        .output()
+        .unwrap();
     let s = String::from_utf8_lossy(&out.stdout);
     assert!(s.contains("left") && !s.contains("right"), "{s}");
     assert!(String::from_utf8_lossy(&out.stderr).contains("of `a::step`"));
 
     // `--all` is the pool, asked for on purpose.
-    let out = ur().args(["--root", r, "callees", "step", "--all"]).output().unwrap();
+    let out = ur()
+        .args(["--root", r, "callees", "step", "--all"])
+        .output()
+        .unwrap();
     let s = String::from_utf8_lossy(&out.stdout);
     assert!(s.contains("left") && s.contains("right"), "{s}");
     assert!(String::from_utf8_lossy(&out.stderr).contains("pooled over 2 functions"));
@@ -2341,14 +2785,23 @@ fn a_kind_specific_miss_suggests_only_that_kind() {
     .unwrap();
     let root = dir.to_str().unwrap();
 
-    let out = ur().args(["--root", root, "fields", "RoutingReport"]).output().unwrap();
+    let out = ur()
+        .args(["--root", root, "fields", "RoutingReport"])
+        .output()
+        .unwrap();
     assert_eq!(out.status.code(), Some(2));
     let all = all_output(&out);
     assert!(all.contains("struct RouteReport"), "{all}");
     assert!(!all.contains("fn report"), "a fn has no fields:\n{all}");
-    assert!(!all.contains("0 field(s)"), "no count for a type that does not resolve:\n{all}");
+    assert!(
+        !all.contains("0 field(s)"),
+        "no count for a type that does not resolve:\n{all}"
+    );
 
-    let out = ur().args(["--root", root, "variants", "SortKy"]).output().unwrap();
+    let out = ur()
+        .args(["--root", root, "variants", "SortKy"])
+        .output()
+        .unwrap();
     assert_eq!(out.status.code(), Some(2));
     let all = all_output(&out);
     assert!(all.contains("enum SortKey"), "{all}");
@@ -2357,7 +2810,10 @@ fn a_kind_specific_miss_suggests_only_that_kind() {
 
     // No fn is close to `Documnet`, but a struct is: offered, and labelled as
     // another kind rather than passed off as a fn.
-    let out = ur().args(["--root", FIXTURE, "callers", "Documnet"]).output().unwrap();
+    let out = ur()
+        .args(["--root", FIXTURE, "callers", "Documnet"])
+        .output()
+        .unwrap();
     let s = String::from_utf8_lossy(&out.stdout);
     assert!(s.contains("but these other items are"), "{s}");
     assert!(s.contains("struct Document"), "{s}");
@@ -2541,8 +2997,14 @@ pub fn uses_live() -> f64 {
     .unwrap();
     let root = dir.to_str().unwrap();
     let s = String::from_utf8_lossy(&ur_stdout(&["--root", root, "dead-code"])).to_string();
-    assert!(s.contains("\tdir\t"), "`dir` has only locals of its name, so it is dead:\n{s}");
-    assert!(!s.contains("\tlive\t"), "`live` is called before its shadow and by path:\n{s}");
+    assert!(
+        s.contains("\tdir\t"),
+        "`dir` has only locals of its name, so it is dead:\n{s}"
+    );
+    assert!(
+        !s.contains("\tlive\t"),
+        "`live` is called before its shadow and by path:\n{s}"
+    );
 }
 
 #[test]
@@ -2576,9 +3038,18 @@ fn parallel_matches_partial_hides_exhaustive_group() {
     // includes that group; --partial must drop it.
     let full = ur_stdout(&["--root", FIXTURE, "parallel-matches", "Token"]);
     let full = String::from_utf8_lossy(&full);
-    assert!(full.contains("Eof,Number,Resize,Word"), "exhaustive group expected by default");
+    assert!(
+        full.contains("Eof,Number,Resize,Word"),
+        "exhaustive group expected by default"
+    );
 
-    let part = ur_stdout(&["--root", FIXTURE, "parallel-matches", "Token", "--hide-exhaustive"]);
+    let part = ur_stdout(&[
+        "--root",
+        FIXTURE,
+        "parallel-matches",
+        "Token",
+        "--hide-exhaustive",
+    ]);
     let part = String::from_utf8_lossy(&part);
     assert!(
         !part.contains("Eof,Number,Resize,Word"),
@@ -2586,14 +3057,23 @@ fn parallel_matches_partial_hides_exhaustive_group() {
         part
     );
     // Partial groups (with `_`) survive.
-    assert!(part.contains(" | _"), "partial groups should remain:\n{}", part);
+    assert!(
+        part.contains(" | _"),
+        "partial groups should remain:\n{}",
+        part
+    );
 }
 
 #[test]
 fn parallel_matches_rank_by_gap_and_show_missing() {
     let out = ur_stdout(&[
-        "--root", FIXTURE, "parallel-matches", "Token",
-        "--rank-by-gap", "--show-missing", "--hide-exhaustive",
+        "--root",
+        FIXTURE,
+        "parallel-matches",
+        "Token",
+        "--rank-by-gap",
+        "--show-missing",
+        "--hide-exhaustive",
     ]);
     let s = String::from_utf8_lossy(&out);
     // rank-by-gap prefixes the [covered/total] ratio.
@@ -2603,7 +3083,11 @@ fn parallel_matches_rank_by_gap_and_show_missing() {
     let i2 = s.find("[2/4]").unwrap();
     assert!(i3 < i2, "3/4 group should rank above 2/4:\n{}", s);
     // show-missing names uncovered variants.
-    assert!(s.contains("missing: Resize"), "expected missing list:\n{}", s);
+    assert!(
+        s.contains("missing: Resize"),
+        "expected missing list:\n{}",
+        s
+    );
 }
 
 #[test]
@@ -2614,7 +3098,11 @@ fn parallel_matches_include_matches_macro() {
     assert!(!String::from_utf8_lossy(&without).contains("matches!"));
 
     let with = ur_stdout(&[
-        "--root", FIXTURE, "parallel-matches", "Token", "--include-matches-macro",
+        "--root",
+        FIXTURE,
+        "parallel-matches",
+        "Token",
+        "--include-matches-macro",
     ]);
     assert!(
         String::from_utf8_lossy(&with).contains("matches!"),
@@ -2625,8 +3113,15 @@ fn parallel_matches_include_matches_macro() {
 #[test]
 fn parallel_matches_summary_mode_with_flags() {
     assert_summary_silent_stdout(&[
-        "--root", FIXTURE, "--summary", "parallel-matches", "Token",
-        "--hide-exhaustive", "--rank-by-gap", "--show-missing", "--include-matches-macro",
+        "--root",
+        FIXTURE,
+        "--summary",
+        "parallel-matches",
+        "Token",
+        "--hide-exhaustive",
+        "--rank-by-gap",
+        "--show-missing",
+        "--include-matches-macro",
     ]);
 }
 
@@ -2818,7 +3313,11 @@ fn coverage_row_for(out: &[u8], needle: &str) -> String {
 fn if_chain_two_arm_with_else_emitted() {
     let out = ur_stdout(&["--root", FIXTURE, "enum-coverage", "Mode"]);
     let row = coverage_row_for(&out, "two_arm_with_else");
-    assert!(row.contains("(if-chain)"), "expected if-chain tag:\n{}", row);
+    assert!(
+        row.contains("(if-chain)"),
+        "expected if-chain tag:\n{}",
+        row
+    );
     assert!(row.contains("2/4"), "expected 2 covered variants:\n{}", row);
     assert!(row.contains("A,B"), "expected A,B covered:\n{}", row);
 }
@@ -2829,7 +3328,11 @@ fn if_chain_no_trailing_else_still_emitted() {
     let out = ur_stdout(&["--root", FIXTURE, "enum-coverage", "Mode"]);
     let row = coverage_row_for(&out, "two_arm_no_else");
     assert!(row.contains("2/4"), "expected 2/4 site:\n{}", row);
-    assert!(row.contains("(if-chain)"), "expected if-chain tag:\n{}", row);
+    assert!(
+        row.contains("(if-chain)"),
+        "expected if-chain tag:\n{}",
+        row
+    );
 }
 
 #[test]
@@ -2852,9 +3355,17 @@ fn if_chain_reversed_operand_order_emitted() {
 fn if_chain_mixed_scrutinee_negated_and_single_not_emitted() {
     let out = ur_stdout(&["--root", FIXTURE, "enum-coverage", "Mode"]);
     let s = String::from_utf8_lossy(&out);
-    assert!(!s.contains("mixed_scrutinee"), "mixed scrutinee must be skipped:\n{}", s);
+    assert!(
+        !s.contains("mixed_scrutinee"),
+        "mixed scrutinee must be skipped:\n{}",
+        s
+    );
     assert!(!s.contains("negated"), "`!=` chain must be skipped:\n{}", s);
-    assert!(!s.contains("single_guard"), "single `if` must be skipped:\n{}", s);
+    assert!(
+        !s.contains("single_guard"),
+        "single `if` must be skipped:\n{}",
+        s
+    );
 }
 
 #[test]
@@ -2864,8 +3375,16 @@ fn if_chain_nested_emits_outer_and_inner() {
     // Outer chain covers A,B; inner chain (in the first arm's body) covers C,D.
     let nested: Vec<&str> = s.lines().filter(|l| l.contains("::nested ")).collect();
     assert_eq!(nested.len(), 2, "expected outer + inner site:\n{}", s);
-    assert!(nested.iter().any(|l| l.contains("A,B\t")), "outer A,B:\n{}", s);
-    assert!(nested.iter().any(|l| l.contains("C,D\t")), "inner C,D:\n{}", s);
+    assert!(
+        nested.iter().any(|l| l.contains("A,B\t")),
+        "outer A,B:\n{}",
+        s
+    );
+    assert!(
+        nested.iter().any(|l| l.contains("C,D\t")),
+        "inner C,D:\n{}",
+        s
+    );
 }
 
 #[test]
@@ -2880,7 +3399,11 @@ fn if_chain_trait_routed_else_tagged_and_hidden() {
     );
 
     let hidden = ur_stdout(&[
-        "--root", FIXTURE, "enum-coverage", "Mode", "--hide-trait-routed-catchalls",
+        "--root",
+        FIXTURE,
+        "enum-coverage",
+        "Mode",
+        "--hide-trait-routed-catchalls",
     ]);
     assert!(
         !String::from_utf8_lossy(&hidden).contains("trait_routed_else"),
@@ -2895,9 +3418,21 @@ fn if_chain_wide_dispatcher_two_of_seventeen() {
     let out = ur_stdout(&["--root", FIXTURE, "enum-coverage", "DragHandle"]);
     let row = coverage_row_for(&out, "apply_static_handle_drag");
     assert!(row.contains("2/17"), "expected 2/17 coverage:\n{}", row);
-    assert!(row.contains("Center,Rotation"), "expected Center,Rotation:\n{}", row);
-    assert!(row.contains("Start") && row.contains("End"), "Start/End missing:\n{}", row);
-    assert!(row.contains("(if-chain)"), "expected if-chain tag:\n{}", row);
+    assert!(
+        row.contains("Center,Rotation"),
+        "expected Center,Rotation:\n{}",
+        row
+    );
+    assert!(
+        row.contains("Start") && row.contains("End"),
+        "Start/End missing:\n{}",
+        row
+    );
+    assert!(
+        row.contains("(if-chain)"),
+        "expected if-chain tag:\n{}",
+        row
+    );
 }
 
 #[test]
@@ -2908,7 +3443,11 @@ fn parallel_matches_include_if_chains_toggle() {
         "if-chains must be off by default in parallel-matches"
     );
     let with = ur_stdout(&[
-        "--root", FIXTURE, "parallel-matches", "Mode", "--include-if-chains",
+        "--root",
+        FIXTURE,
+        "parallel-matches",
+        "Mode",
+        "--include-if-chains",
     ]);
     assert!(
         String::from_utf8_lossy(&with).contains("(if-chain)"),
@@ -2919,7 +3458,12 @@ fn parallel_matches_include_if_chains_toggle() {
 #[test]
 fn parallel_matches_include_if_chains_summary_silent() {
     assert_summary_silent_stdout(&[
-        "--root", FIXTURE, "--summary", "parallel-matches", "Mode", "--include-if-chains",
+        "--root",
+        FIXTURE,
+        "--summary",
+        "parallel-matches",
+        "Mode",
+        "--include-if-chains",
     ]);
 }
 
@@ -2932,7 +3476,8 @@ fn parallel_matches_include_if_chains_summary_silent() {
 #[test]
 fn site_paths_do_not_depend_on_how_root_was_spelled() {
     let plain = ur_stdout_allow_findings(&["--root", FIXTURE, "inventory", "--top", "3"]);
-    let dotted = ur_stdout_allow_findings(&["--root", &format!("./{FIXTURE}"), "inventory", "--top", "3"]);
+    let dotted =
+        ur_stdout_allow_findings(&["--root", &format!("./{FIXTURE}"), "inventory", "--top", "3"]);
     assert_eq!(
         String::from_utf8_lossy(&plain),
         String::from_utf8_lossy(&dotted),
@@ -2978,7 +3523,6 @@ fn top_caps_every_command_and_announces_it() {
     }
 }
 
-
 /// `-r`/`--root` is documented under GLOBAL FLAGS and has to behave like one.
 /// It was the only flag on `Cli` without `global = true`, so every
 /// `unruster <cmd> -r <path>` — the order the help implies — was a hard clap
@@ -3007,15 +3551,25 @@ fn root_is_accepted_after_the_subcommand() {
 /// fine and died on use.
 #[test]
 fn builder_drift_positional_does_not_collide_with_global_root() {
-    ur().args(["--root", "tests/fixtures/drift/src", "builder-drift", "Cmd::new"])
-        .assert()
-        .success()
-        .stdout(contains("Cmd::new"));
+    ur().args([
+        "--root",
+        "tests/fixtures/drift/src",
+        "builder-drift",
+        "Cmd::new",
+    ])
+    .assert()
+    .success()
+    .stdout(contains("Cmd::new"));
     // And the same filter with the root supplied *after* the subcommand.
-    ur().args(["builder-drift", "Cmd::new", "-r", "tests/fixtures/drift/src"])
-        .assert()
-        .success()
-        .stdout(contains("Cmd::new"));
+    ur().args([
+        "builder-drift",
+        "Cmd::new",
+        "-r",
+        "tests/fixtures/drift/src",
+    ])
+    .assert()
+    .success()
+    .stdout(contains("Cmd::new"));
 }
 
 /// The three enum views share one scan, so a consumer should not have to learn
@@ -3067,12 +3621,22 @@ fn blind_spots_can_be_located_not_just_counted() {
     for line in &rows {
         let cols: Vec<&str> = line.split('\t').collect();
         assert_eq!(cols.len(), 2, "macro, at: {line:?}");
-        assert!(cols[0].ends_with('!'), "first column names the macro: {line:?}");
-        assert!(cols[1].contains(".rs:"), "second column is a site: {line:?}");
+        assert!(
+            cols[0].ends_with('!'),
+            "first column names the macro: {line:?}"
+        );
+        assert!(
+            cols[1].contains(".rs:"),
+            "second column is a site: {line:?}"
+        );
     }
     // And the count matches what every other command reports in its note.
     let note = String::from_utf8_lossy(
-        &ur().args(["--root", FIXTURE, "inventory"]).output().unwrap().stdout,
+        &ur()
+            .args(["--root", FIXTURE, "inventory"])
+            .output()
+            .unwrap()
+            .stdout,
     )
     .to_string();
     let n = note
@@ -3134,10 +3698,7 @@ pub fn unrelated(v: &[u8]) -> usize {
         .unwrap();
     let text = String::from_utf8_lossy(&out.stdout).to_string();
     assert!(text.contains("parse_id"), "expected the group: {text}");
-    assert!(
-        text.contains('\t'),
-        "expected a TSV row, got: {text}"
-    );
+    assert!(text.contains('\t'), "expected a TSV row, got: {text}");
     // Three copies, and the lone `unrelated` fn is not dragged in.
     let row = text.lines().find(|l| l.contains("parse_id")).unwrap();
     let cols: Vec<&str> = row.split('\t').collect();
@@ -3374,9 +3935,16 @@ fn type_refs_via_glob_import() {
 
 #[test]
 fn callers_by_module_groups() {
-    ur().args(["--root", FIXTURE, "callers", "--by", "module", "Document::new"])
-        .assert()
-        .success();
+    ur().args([
+        "--root",
+        FIXTURE,
+        "callers",
+        "--by",
+        "module",
+        "Document::new",
+    ])
+    .assert()
+    .success();
 }
 
 #[test]
@@ -3565,9 +4133,17 @@ fn conversions_by_fn_top() {
 
 #[test]
 fn conversions_by_file_top() {
-    ur().args(["--root", FIXTURE, "conversions", "--by", "file", "--top", "3"])
-        .assert()
-        .success();
+    ur().args([
+        "--root",
+        FIXTURE,
+        "conversions",
+        "--by",
+        "file",
+        "--top",
+        "3",
+    ])
+    .assert()
+    .success();
 }
 
 #[test]
@@ -3579,9 +4155,15 @@ fn conversions_by_module_top() {
 
 #[test]
 fn conversions_kind_filter() {
-    ur().args(["--root", FIXTURE, "conversions", "--kind", ".to_string,.into"])
-        .assert()
-        .success();
+    ur().args([
+        "--root",
+        FIXTURE,
+        "conversions",
+        "--kind",
+        ".to_string,.into",
+    ])
+    .assert()
+    .success();
 }
 
 #[test]
@@ -3647,10 +4229,18 @@ fn stringly_by_module_groups() {
 
 #[test]
 fn scope_all_includes_tests_module() {
-    ur().args(["--root", FIXTURE, "--scope", "all", "inventory", "--kind", "fn"])
-        .assert()
-        .success()
-        .stdout(contains("it_runs"));
+    ur().args([
+        "--root",
+        FIXTURE,
+        "--scope",
+        "all",
+        "inventory",
+        "--kind",
+        "fn",
+    ])
+    .assert()
+    .success()
+    .stdout(contains("it_runs"));
 }
 
 #[test]
@@ -3688,15 +4278,9 @@ fn scope_tests_includes_test_module() {
 
 #[test]
 fn cfg_flag_accepted() {
-    ur().args([
-        "--root",
-        FIXTURE,
-        "--cfg",
-        "feature=test",
-        "inventory",
-    ])
-    .assert()
-    .success();
+    ur().args(["--root", FIXTURE, "--cfg", "feature=test", "inventory"])
+        .assert()
+        .success();
 }
 
 #[test]
@@ -3730,7 +4314,11 @@ fn cfg_feature_gpu_strips_cpu_only() {
         .output()
         .unwrap();
     let s = String::from_utf8_lossy(&out.stdout);
-    assert!(!s.contains("cpu_only"), "cpu_only should be stripped, got:\n{}", s);
+    assert!(
+        !s.contains("cpu_only"),
+        "cpu_only should be stripped, got:\n{}",
+        s
+    );
 }
 
 #[test]
@@ -3807,7 +4395,10 @@ fn cfg_not_inverts() {
         .output()
         .unwrap();
     let s = String::from_utf8_lossy(&out.stdout);
-    assert!(!s.contains("with_color"), "with_color should be stripped under --cfg feature=no_color");
+    assert!(
+        !s.contains("with_color"),
+        "with_color should be stripped under --cfg feature=no_color"
+    );
 }
 
 #[test]
@@ -3862,7 +4453,11 @@ fn summary_suppresses_rows() {
         .unwrap();
     let stdout = String::from_utf8_lossy(&out.stdout);
     // Summary mode suppresses per-row stdout; nothing on stdout, summary on stderr.
-    assert!(stdout.trim().is_empty(), "summary should suppress stdout, got:\n{}", stdout);
+    assert!(
+        stdout.trim().is_empty(),
+        "summary should suppress stdout, got:\n{}",
+        stdout
+    );
 }
 
 // ════════════════════════════════════════════════════════════════════════════
@@ -3882,7 +4477,12 @@ fn callers_summary_mode() {
 #[test]
 fn field_uses_summary_mode() {
     assert_summary_silent_stdout(&[
-        "--root", FIXTURE, "--summary", "field-uses", "Document", "transform",
+        "--root",
+        FIXTURE,
+        "--summary",
+        "field-uses",
+        "Document",
+        "transform",
     ]);
 }
 
@@ -4043,7 +4643,13 @@ fn inventory_tree_with_vis() {
 fn field_uses_reads_only_filter() {
     // Only the read rows should appear; writes/inits filtered out.
     let out = ur_stdout(&[
-        "--root", FIXTURE, "field-uses", "Document", "transform", "--kind", "read",
+        "--root",
+        FIXTURE,
+        "field-uses",
+        "Document",
+        "transform",
+        "--kind",
+        "read",
     ]);
     for line in rows_of(&out) {
         let first_col = line.split('\t').next().unwrap_or("");
@@ -4054,7 +4660,13 @@ fn field_uses_reads_only_filter() {
 #[test]
 fn field_uses_inits_only_filter() {
     let out = ur_stdout(&[
-        "--root", FIXTURE, "field-uses", "Document", "transform", "--kind", "init",
+        "--root",
+        FIXTURE,
+        "field-uses",
+        "Document",
+        "transform",
+        "--kind",
+        "init",
     ]);
     for line in rows_of(&out) {
         let first_col = line.split('\t').next().unwrap_or("");
@@ -4095,9 +4707,18 @@ fn metrics_sort_params() {
 fn metrics_top_truncates() {
     // --top 1 should yield at most 1 fn row + at most 1 struct row + at most 1 enum row.
     let out = ur_stdout(&["--root", FIXTURE, "metrics", "--top", "1"]);
-    let fn_rows = rows_of(&out).into_iter().filter(|l| l.starts_with("fn\t")).count();
-    let struct_rows = rows_of(&out).into_iter().filter(|l| l.starts_with("struct\t")).count();
-    let enum_rows = rows_of(&out).into_iter().filter(|l| l.starts_with("enum\t")).count();
+    let fn_rows = rows_of(&out)
+        .into_iter()
+        .filter(|l| l.starts_with("fn\t"))
+        .count();
+    let struct_rows = rows_of(&out)
+        .into_iter()
+        .filter(|l| l.starts_with("struct\t"))
+        .count();
+    let enum_rows = rows_of(&out)
+        .into_iter()
+        .filter(|l| l.starts_with("enum\t"))
+        .count();
     assert!(fn_rows <= 1, "fn rows {} > 1", fn_rows);
     assert!(struct_rows <= 1, "struct rows {} > 1", struct_rows);
     assert!(enum_rows <= 1, "enum rows {} > 1", enum_rows);
@@ -4143,7 +4764,10 @@ fn inventory_kind_struct_row_shape() {
     // Five tab-separated columns: kind, vis, loc, name, file:line — the same
     // five `outline` emits, so one parser reads both listings.
     let out = ur_stdout(&["--root", FIXTURE, "inventory", "--kind", "struct"]);
-    assert!(!rows_of(&out).is_empty(), "expected at least one struct row");
+    assert!(
+        !rows_of(&out).is_empty(),
+        "expected at least one struct row"
+    );
     assert_tsv_cols(&out, 5);
 }
 
@@ -4167,18 +4791,28 @@ fn fields_attrs_prints_attributes_and_is_offered_when_there_are_some() {
     )
     .unwrap();
     let root = dir.to_str().unwrap();
-    let plain = ur().args(["--root", root, "fields", "RouteReport"]).output().unwrap();
+    let plain = ur()
+        .args(["--root", root, "fields", "RouteReport"])
+        .output()
+        .unwrap();
     assert_tsv_cols(&plain.stdout, 7);
     assert!(String::from_utf8_lossy(&plain.stderr).contains("2 of these field(s) carry attributes"));
 
     let out = ur_stdout(&["--root", root, "fields", "RouteReport", "--attrs"]);
     assert_tsv_cols(&out, 8);
     let s = String::from_utf8_lossy(&out);
-    assert!(s.contains("\t#[serde(skip_serializing_if = \"Vec::is_empty\", default)]"), "{s}");
+    assert!(
+        s.contains("\t#[serde(skip_serializing_if = \"Vec::is_empty\", default)]"),
+        "{s}"
+    );
     // A string literal is printed as written, not re-spaced.
     assert!(s.contains("#[serde(rename = \"a, b\")]"), "{s}");
     assert!(!s.contains("#[doc"), "{s}");
-    assert!(s.lines().any(|l| l.starts_with("pub\trouted\t") && l.ends_with("\t—")), "{s}");
+    assert!(
+        s.lines()
+            .any(|l| l.starts_with("pub\trouted\t") && l.ends_with("\t—")),
+        "{s}"
+    );
 
     // The column is an annotation: it does not change which finding a row is.
     let fp = |args: &[&str]| -> Vec<String> {
@@ -4189,7 +4823,14 @@ fn fields_attrs_prints_attributes_and_is_offered_when_there_are_some() {
     };
     assert_eq!(
         fp(&["--root", root, "--fingerprints", "fields", "RouteReport"]),
-        fp(&["--root", root, "--fingerprints", "fields", "RouteReport", "--attrs"]),
+        fp(&[
+            "--root",
+            root,
+            "--fingerprints",
+            "fields",
+            "RouteReport",
+            "--attrs"
+        ]),
     );
 }
 
@@ -4205,10 +4846,18 @@ fn fields_row_shape() {
 fn variants_def_row_shape() {
     // def rows: "def", "Enum::Variant", shape, file:line → 4 cols.
     let out = ur_stdout(&["--root", FIXTURE, "variants", "Token"]);
-    let def_rows: Vec<_> = rows_of(&out).into_iter().filter(|l| l.starts_with("def\t")).collect();
+    let def_rows: Vec<_> = rows_of(&out)
+        .into_iter()
+        .filter(|l| l.starts_with("def\t"))
+        .collect();
     assert!(!def_rows.is_empty());
     for line in def_rows {
-        assert_eq!(line.split('\t').count(), 4, "def row col-count drift: {:?}", line);
+        assert_eq!(
+            line.split('\t').count(),
+            4,
+            "def row col-count drift: {:?}",
+            line
+        );
     }
 }
 
@@ -4251,7 +4900,11 @@ fn casts_no_widen_excludes_widen_classes() {
     let out = ur_stdout(&["--root", FIXTURE, "casts", "--hide-widen"]);
     for line in rows_of(&out) {
         let c = line.split('\t').next().unwrap_or("");
-        assert!(c != "widen-int" && c != "widen-float", "widening leaked: {:?}", line);
+        assert!(
+            c != "widen-int" && c != "widen-float",
+            "widening leaked: {:?}",
+            line
+        );
     }
 }
 
@@ -4269,9 +4922,7 @@ fn playbook_extract_trait_audit() {
     let refs = ur_stdout(&["--root", FIXTURE, "type-refs", "Document"]);
     assert!(!rows_of(&refs).is_empty(), "no Document type refs");
 
-    let methods = ur_stdout(&[
-        "--root", FIXTURE, "inventory", "--kind", "impl-fn",
-    ]);
+    let methods = ur_stdout(&["--root", FIXTURE, "inventory", "--kind", "impl-fn"]);
     let doc_methods: Vec<_> = rows_of(&methods)
         .into_iter()
         .filter(|l| l.contains("Document::"))
@@ -4295,13 +4946,28 @@ fn playbook_match_to_polymorphism() {
 #[test]
 fn playbook_pub_surface_audit() {
     // From --help: "SHRINK A PUB SURFACE" — inventory --vis pub + dead-code --pub-only.
-    let inv = ur_stdout(&["--root", FIXTURE, "inventory", "--vis", "pub", "--kind", "fn"]);
+    let inv = ur_stdout(&[
+        "--root",
+        FIXTURE,
+        "inventory",
+        "--vis",
+        "pub",
+        "--kind",
+        "fn",
+    ]);
     assert!(!rows_of(&inv).is_empty(), "no pub fns in inventory");
 
     // dead-code may legitimately find 0 (clean tree) — just assert it ran.
-    ur().args(["--root", FIXTURE, "--scope", "all", "dead-code", "--pub-only"])
-        .assert()
-        .success();
+    ur().args([
+        "--root",
+        FIXTURE,
+        "--scope",
+        "all",
+        "dead-code",
+        "--pub-only",
+    ])
+    .assert()
+    .success();
 }
 
 // ════════════════════════════════════════════════════════════════════════════
@@ -4366,7 +5032,14 @@ fn tests_subcommand_count_agrees_with_the_histogram() {
         .and_then(|l| l.split('\t').next())
         .and_then(|n| n.parse().ok())
         .expect("expected an `impls` row in the histogram");
-    let listed = rows_of(&ur_stdout(&["--root", ".", "tests", "--subcommand", "impls"])).len();
+    let listed = rows_of(&ur_stdout(&[
+        "--root",
+        ".",
+        "tests",
+        "--subcommand",
+        "impls",
+    ]))
+    .len();
     assert_eq!(counted, listed);
 }
 
@@ -4380,7 +5053,14 @@ fn tests_subcommand_none_lists_the_undetected_bucket() {
 
 #[test]
 fn tests_subcommand_composes_with_with_hint() {
-    let out = ur_stdout(&["--root", ".", "tests", "--subcommand", "outline", "--with-hint"]);
+    let out = ur_stdout(&[
+        "--root",
+        ".",
+        "tests",
+        "--subcommand",
+        "outline",
+        "--with-hint",
+    ]);
     assert!(!rows_of(&out).is_empty());
     assert_tsv_cols(&out, 4);
 }
@@ -4408,19 +5088,34 @@ fn tests_subcommand_with_no_coverage_lists_what_is_covered() {
 
 #[test]
 fn tests_subcommand_conflicts_with_by() {
-    ur().args(["--root", ".", "tests", "--by-subcommand", "--subcommand", "impls"])
-        .assert()
-        .failure();
+    ur().args([
+        "--root",
+        ".",
+        "tests",
+        "--by-subcommand",
+        "--subcommand",
+        "impls",
+    ])
+    .assert()
+    .failure();
 }
 
 #[test]
 fn tests_range_is_a_real_site_so_context_can_find_it() {
     // The range column was a hand-built `format!("{}:{}-{}")` string, which
     // meant `--context` could not locate the row and silently printed nothing.
-    ur().args(["--root", ".", "--context", "1", "tests", "--subcommand", "impls"])
-        .assert()
-        .success()
-        .stdout(contains(">"));
+    ur().args([
+        "--root",
+        ".",
+        "--context",
+        "1",
+        "tests",
+        "--subcommand",
+        "impls",
+    ])
+    .assert()
+    .success()
+    .stdout(contains(">"));
 }
 
 #[test]
@@ -4486,7 +5181,12 @@ fn playbook_field_bleed_audit() {
     assert!(!rows_of(&f).is_empty(), "no Document fields");
 
     let cand = ur_stdout(&[
-        "--root", FIXTURE, "field-uses", "Document", "transform", "--candidates",
+        "--root",
+        FIXTURE,
+        "field-uses",
+        "Document",
+        "transform",
+        "--candidates",
     ]);
     // At least one strict-confirmed and one inferred or candidate hit.
     assert!(!rows_of(&cand).is_empty(), "no candidate field uses");
@@ -4509,9 +5209,15 @@ fn fail_on_findings_exits_1_when_findings() {
 fn fail_on_findings_exits_0_when_clean() {
     // SealedGear has no `match` wildcard arms (only a matches! site, which
     // catch-all-arms doesn't scan) → zero findings → exit 0.
-    ur().args(["--root", FIXTURE, "--fail-on-findings", "catch-all-arms", "SealedGear"])
-        .assert()
-        .success();
+    ur().args([
+        "--root",
+        FIXTURE,
+        "--fail-on-findings",
+        "catch-all-arms",
+        "SealedGear",
+    ])
+    .assert()
+    .success();
 }
 
 #[test]
@@ -4521,7 +5227,10 @@ fn exclude_glob_drops_files() {
         .args(["--root", FIXTURE, "--exclude", "src/**", "inventory"])
         .output()
         .unwrap();
-    assert!(rows_of(&out.stdout).is_empty(), "expected no rows with src/** excluded");
+    assert!(
+        rows_of(&out.stdout).is_empty(),
+        "expected no rows with src/** excluded"
+    );
 }
 
 #[test]
@@ -4605,16 +5314,25 @@ fn explain_unknown_topic_exits_2() {
 
 #[test]
 fn audit_runs_all_sections_and_exits_1_on_findings() {
-    let out = ur()
-        .args(["--root", FIXTURE, "audit"])
-        .output()
-        .unwrap();
-    assert_eq!(out.status.code(), Some(1), "fixtures have findings → exit 1");
+    let out = ur().args(["--root", FIXTURE, "audit"]).output().unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "fixtures have findings → exit 1"
+    );
     let s = String::from_utf8_lossy(&out.stdout);
-    assert!(s.contains("## [high]"), "expected severity section headers:\n{}", s);
+    assert!(
+        s.contains("## [high]"),
+        "expected severity section headers:\n{}",
+        s
+    );
     // The digest rides *stdout*: it is the verdict a pipe has to be able to
     // reach, not a count a reader can lose. See `Out::summary_stdout`.
-    assert!(s.contains("(audit:"), "expected audit summary on stdout:\n{}", s);
+    assert!(
+        s.contains("(audit:"),
+        "expected audit summary on stdout:\n{}",
+        s
+    );
 }
 
 /// `--summary` drops the rows and keeps the verdict — on stdout, where a pipe
@@ -4640,7 +5358,11 @@ fn audit_summary_mode_keeps_the_verdict_and_drops_the_rows() {
         "--summary is the verdict and nothing else:\n{}",
         s
     );
-    assert!(lines[0].starts_with("(audit:"), "and the verdict is the audit line:\n{}", s);
+    assert!(
+        lines[0].starts_with("(audit:"),
+        "and the verdict is the audit line:\n{}",
+        s
+    );
 }
 
 /// …but only `audit`'s. Every other command's summary is a *count*, and a
@@ -4653,9 +5375,17 @@ fn summary_mode_still_silences_stdout_for_other_commands() {
         .output()
         .unwrap();
     let s = String::from_utf8_lossy(&out.stdout);
-    assert!(s.trim().is_empty(), "expected --summary to silence stdout:\n{}", s);
+    assert!(
+        s.trim().is_empty(),
+        "expected --summary to silence stdout:\n{}",
+        s
+    );
     let e = String::from_utf8_lossy(&out.stderr);
-    assert!(e.contains("candidate dead fn(s)"), "the count belongs on stderr:\n{}", e);
+    assert!(
+        e.contains("candidate dead fn(s)"),
+        "the count belongs on stderr:\n{}",
+        e
+    );
 }
 
 #[test]
@@ -4664,7 +5394,8 @@ fn callers_rows_carry_confidence_column() {
     let rows = rows_of(&out);
     assert!(!rows.is_empty());
     assert!(
-        rows.iter().all(|l| l.contains("\tresolved\t") || l.contains("\theuristic\t")),
+        rows.iter()
+            .all(|l| l.contains("\tresolved\t") || l.contains("\theuristic\t")),
         "every callers row should carry a confidence column:\n{:?}",
         rows
     );
@@ -4675,8 +5406,13 @@ fn field_uses_min_confidence_exact_drops_inferred() {
     // Document.transform has 1 ti (inferred) hit; exact-only must drop it.
     let all = ur_stdout(&["--root", FIXTURE, "field-uses", "Document", "transform"]);
     let exact = ur_stdout(&[
-        "--root", FIXTURE, "field-uses", "Document", "transform",
-        "--min-confidence", "exact",
+        "--root",
+        FIXTURE,
+        "field-uses",
+        "Document",
+        "transform",
+        "--min-confidence",
+        "exact",
     ]);
     assert!(
         rows_of(&exact).len() < rows_of(&all).len(),
@@ -4686,11 +5422,17 @@ fn field_uses_min_confidence_exact_drops_inferred() {
 
 #[test]
 fn changed_since_invalid_ref_exits_2() {
-    ur().args(["--root", FIXTURE, "--changed-since", "no-such-ref-zzz", "dead-code"])
-        .assert()
-        .failure()
-        .code(2)
-        .stderr(contains("git"));
+    ur().args([
+        "--root",
+        FIXTURE,
+        "--changed-since",
+        "no-such-ref-zzz",
+        "dead-code",
+    ])
+    .assert()
+    .failure()
+    .code(2)
+    .stderr(contains("git"));
 }
 
 #[test]
@@ -4729,7 +5471,9 @@ fn scoped_waiver_repo(name: &str) -> std::path::PathBuf {
         "user.email=t@t",
         "-c",
         "user.name=t",
-        "commit", "-qm", "init",
+        "commit",
+        "-qm",
+        "init",
     ]);
     // Dirty exactly one file, without disturbing its waiver.
     std::fs::write(
@@ -4849,12 +5593,33 @@ fn conversion_pairs_honours_changed_since_like_every_other_gating_check() {
     };
     git(&["init", "-q"]);
     git(&["add", "-A"]);
-    git(&["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "init"]);
-    std::fs::write(dir.join("src/touched.rs"), "pub fn touched() {}\npub fn more() {}\n").unwrap();
+    git(&[
+        "-c",
+        "user.email=t@t",
+        "-c",
+        "user.name=t",
+        "commit",
+        "-qm",
+        "init",
+    ]);
+    std::fs::write(
+        dir.join("src/touched.rs"),
+        "pub fn touched() {}\npub fn more() {}\n",
+    )
+    .unwrap();
 
     let root = dir.to_str().unwrap();
-    let unscoped = rows_of(&ur_stdout_allow_findings(&["--root", root, "conversion-pairs"]));
-    assert_eq!(unscoped.len(), 1, "fixture should hold one pair:\n{:?}", unscoped);
+    let unscoped = rows_of(&ur_stdout_allow_findings(&[
+        "--root",
+        root,
+        "conversion-pairs",
+    ]));
+    assert_eq!(
+        unscoped.len(),
+        1,
+        "fixture should hold one pair:\n{:?}",
+        unscoped
+    );
     let scoped = rows_of(&ur_stdout_allow_findings(&[
         "--root",
         root,
@@ -4879,7 +5644,13 @@ fn a_scoped_audit_does_not_report_out_of_scope_waivers_as_dead() {
     // that reads as a demand to delete two dozen live waivers.
     let dir = scoped_waiver_repo("scoped-waivers-audit");
     let out = ur()
-        .args(["--root", dir.to_str().unwrap(), "--changed-since", "HEAD", "audit"])
+        .args([
+            "--root",
+            dir.to_str().unwrap(),
+            "--changed-since",
+            "HEAD",
+            "audit",
+        ])
         .output()
         .unwrap();
     let s = String::from_utf8_lossy(&out.stdout);
@@ -4911,14 +5682,29 @@ fn waivers_honours_changed_since_on_its_rows_but_not_on_orphanhood() {
     let root = dir.to_str().unwrap();
     let out = ur()
         .args([
-            "--root", root, "--changed-since", "HEAD", "waivers", "--scope", "all",
+            "--root",
+            root,
+            "--changed-since",
+            "HEAD",
+            "waivers",
+            "--scope",
+            "all",
         ])
         .output()
         .unwrap();
     let (rows, err) = (rows_of(&out.stdout), all_output(&out));
-    assert_eq!(rows.len(), 1, "expected only the changed file's waiver:\n{:?}", rows);
+    assert_eq!(
+        rows.len(),
+        1,
+        "expected only the changed file's waiver:\n{:?}",
+        rows
+    );
     assert!(rows[0].contains("touched.rs"), "{:?}", rows);
-    assert!(err.contains("held back 1 waiver(s)"), "the drop was silent:\n{}", err);
+    assert!(
+        err.contains("held back 1 waiver(s)"),
+        "the drop was silent:\n{}",
+        err
+    );
     // Judged against the whole tree: the out-of-scope waiver is live, so
     // nothing is reported orphaned.
     assert!(
@@ -4949,21 +5735,37 @@ fn blind_spots_reported_with_the_rows() {
     // The fixture contains a macro whose tokens don't parse as expressions.
     // On a sweep the count rides stdout with the rows: it says what the rows
     // leave out, and the rows are about the whole tree.
-    let out = ur().args(["--root", FIXTURE, "dead-code"]).output().unwrap();
+    let out = ur()
+        .args(["--root", FIXTURE, "dead-code"])
+        .output()
+        .unwrap();
     let e = String::from_utf8_lossy(&out.stdout);
-    assert!(e.contains("blind spots:"), "expected blind-spot count:\n{}", e);
+    assert!(
+        e.contains("blind spots:"),
+        "expected blind-spot count:\n{}",
+        e
+    );
 }
 
 #[test]
 fn a_targeted_query_names_the_dark_bodies_that_bear_on_it() {
     // `state_machine! { idle -> running on start; … }` spells `start`: a
     // `callers start` cannot see it, so the line says so, on stdout, by site.
-    let out = ur().args(["--root", FIXTURE, "callers", "start"]).output().unwrap();
+    let out = ur()
+        .args(["--root", FIXTURE, "callers", "start"])
+        .output()
+        .unwrap();
     let s = String::from_utf8_lossy(&out.stdout);
     assert!(s.contains("name `start`"), "{s}");
-    assert!(s.contains("state_machine! at tests/fixtures/sample/src/main.rs:"), "{s}");
+    assert!(
+        s.contains("state_machine! at tests/fixtures/sample/src/main.rs:"),
+        "{s}"
+    );
     // `callees transitions` reads the body the macro sits in.
-    let out = ur().args(["--root", FIXTURE, "callees", "transitions"]).output().unwrap();
+    let out = ur()
+        .args(["--root", FIXTURE, "callees", "transitions"])
+        .output()
+        .unwrap();
     assert!(String::from_utf8_lossy(&out.stdout).contains("name `transitions` or sit inside it"));
 }
 
@@ -4974,9 +5776,13 @@ fn a_targeted_query_keeps_an_unrelated_blind_spot_off_stdout() {
     // `state_machine!`, and the `vec![ $(…),+ ]` nested in `kv_row!`'s
     // template, which the survey reaches since it descends into macro
     // arguments — its metavariables are not Rust.)
-    let out = ur().args(["--root", FIXTURE, "callers", "println"]).output().unwrap();
+    let out = ur()
+        .args(["--root", FIXTURE, "callers", "println"])
+        .output()
+        .unwrap();
     assert!(!String::from_utf8_lossy(&out.stdout).contains("blind spots"));
-    assert!(String::from_utf8_lossy(&out.stderr).contains("blind spots: 2 macro body(ies) not analyzed"));
+    assert!(String::from_utf8_lossy(&out.stderr)
+        .contains("blind spots: 2 macro body(ies) not analyzed"));
 }
 
 #[test]
@@ -4999,10 +5805,16 @@ fn dead_code_include_trait_impls_reports_more() {
 fn callers_transitive_unlimited_depth_terminates() {
     // Regression: the BFS re-enqueued names forever on cyclic call graphs, so
     // `--transitive` WITHOUT `--depth` hung. Found by the full-option sweep.
-    ur().args(["--root", FIXTURE, "callers", "--transitive", "Document::new"])
-        .timeout(std::time::Duration::from_secs(20))
-        .assert()
-        .success();
+    ur().args([
+        "--root",
+        FIXTURE,
+        "callers",
+        "--transitive",
+        "Document::new",
+    ])
+    .timeout(std::time::Duration::from_secs(20))
+    .assert()
+    .success();
 }
 
 #[test]
@@ -5023,9 +5835,7 @@ fn enum_coverage_all_tags_sealed_rows() {
 
 #[test]
 fn explain_matches_multi_word_topic() {
-    ur().args(["explain", "god", "function"])
-        .assert()
-        .failure(); // clap: one positional — multi-word must be quoted
+    ur().args(["explain", "god", "function"]).assert().failure(); // clap: one positional — multi-word must be quoted
     ur().args(["explain", "god function"])
         .assert()
         .success()
@@ -5055,7 +5865,8 @@ fn audit_prints_each_section_header_before_its_rows() {
         .position(|l| l.starts_with("## "))
         .expect("expected at least one section header");
     assert_eq!(
-        first_header, 0,
+        first_header,
+        0,
         "the first line of audit output must be a section header, got:\n{}",
         lines[..5.min(lines.len())].join("\n")
     );
@@ -5085,7 +5896,10 @@ fn audit_findings_only_drops_clean_sections_and_says_how_many() {
     let full = ur_stdout_allow_findings(&["--root", FIXTURE, "audit", "--full"]);
     let lean = ur_stdout_allow_findings(&["--root", FIXTURE, "audit"]);
     let headers = |o: &[u8]| -> Vec<String> {
-        rows_of(o).into_iter().filter(|l| l.starts_with("## ")).collect()
+        rows_of(o)
+            .into_iter()
+            .filter(|l| l.starts_with("## "))
+            .collect()
     };
     assert!(
         headers(&lean).len() < headers(&full).len(),
@@ -5134,7 +5948,11 @@ fn a_failing_audit_says_the_exit_code_is_the_process_s() {
     // around it is a pipe: one session ran `audit … | tail -40; echo "EXIT=$?"`
     // and read back `EXIT=0`, which was tail's. It happened to be clean.
     let out = ur().args(["--root", FIXTURE, "audit"]).output().unwrap();
-    assert_eq!(out.status.code(), Some(1), "fixture should have gating findings");
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "fixture should have gating findings"
+    );
     let err = String::from_utf8_lossy(&out.stdout);
     assert!(
         err.contains("after a pipe `$?` is the pipe's"),
@@ -5248,10 +6066,19 @@ fn the_playbook_names_the_habits_that_cost_real_sessions() {
         ("-A45", "the grep -A<N> form `show` replaces"),
         // Three full batteries: two to page the report, one for the exit code
         // the pipes had thrown away.
-        ("unruster audit --changed-since HEAD\n", "the bounded audit invocation"),
-        ("$?` is the *last* command's status", "the piped-exit-code trap"),
+        (
+            "unruster audit --changed-since HEAD\n",
+            "the bounded audit invocation",
+        ),
+        (
+            "$?` is the *last* command's status",
+            "the piped-exit-code trap",
+        ),
         // A prose sweep stopped at a waiver, unsure what was load-bearing.
-        ("The reason is prose and nothing keys off it", "the waiver contract"),
+        (
+            "The reason is prose and nothing keys off it",
+            "the waiver contract",
+        ),
     ] {
         assert!(s.contains(needle), "the playbook lost {}", why);
     }
@@ -5301,7 +6128,14 @@ fn divergence_row_shape() {
 #[test]
 fn enum_coverage_max_missing_isolates_the_forgot_one_shape() {
     let all = ur_stdout(&["--root", FIXTURE, "enum-coverage", "Token"]);
-    let one = ur_stdout(&["--root", FIXTURE, "enum-coverage", "Token", "--max-missing", "1"]);
+    let one = ur_stdout(&[
+        "--root",
+        FIXTURE,
+        "enum-coverage",
+        "Token",
+        "--max-missing",
+        "1",
+    ]);
     assert!(
         rows_of(&one).len() < rows_of(&all).len(),
         "--max-missing 1 should drop wider-gap rows"
@@ -5323,10 +6157,17 @@ fn enum_coverage_max_missing_isolates_the_forgot_one_shape() {
 #[test]
 fn enum_coverage_reports_what_max_missing_hid() {
     // A filter that silently shrinks the result set reads as a clean codebase.
-    ur().args(["--root", FIXTURE, "enum-coverage", "Token", "--max-missing", "1"])
-        .assert()
-        .success()
-        .stderr(contains("hidden by --max-missing"));
+    ur().args([
+        "--root",
+        FIXTURE,
+        "enum-coverage",
+        "Token",
+        "--max-missing",
+        "1",
+    ])
+    .assert()
+    .success()
+    .stderr(contains("hidden by --max-missing"));
 }
 
 #[test]
@@ -5450,7 +6291,11 @@ fn a_substituted_value_outranks_an_option_the_caller_can_still_check() {
     let root = dir.to_str().unwrap();
 
     let text = String::from_utf8(ur_stdout_allow_findings(&[
-        "--root", root, "error-swallows", "--top", "0",
+        "--root",
+        root,
+        "error-swallows",
+        "--top",
+        "0",
     ]))
     .unwrap();
     let score = |kind: &str| -> f64 {
@@ -5498,7 +6343,11 @@ fn a_fallback_built_from_the_error_is_benign() {
     let root = dir.to_str().unwrap();
 
     let shown = String::from_utf8(ur_stdout_allow_findings(&[
-        "--root", root, "error-swallows", "--top", "0",
+        "--root",
+        root,
+        "error-swallows",
+        "--top",
+        "0",
     ]))
     .unwrap();
     assert!(
@@ -5540,9 +6389,16 @@ fn ok_under_a_question_mark_is_propagation_not_a_swallow() {
         s.lines().find(|l| l.contains("swallow site")).unwrap_or("")
     );
     // …and the bare command must not read as "nothing changed".
-    let bare = ur().args(["--root", DIV, "--no-suppress", "error-swallows"]).output().unwrap();
+    let bare = ur()
+        .args(["--root", DIV, "--no-suppress", "error-swallows"])
+        .output()
+        .unwrap();
     let err = String::from_utf8_lossy(&bare.stderr);
-    assert!(err.contains("are benign"), "summary should own up:\n{}", err);
+    assert!(
+        err.contains("are benign"),
+        "summary should own up:\n{}",
+        err
+    );
 }
 
 #[test]
@@ -5576,7 +6432,12 @@ fn rewording_a_waivers_reason_does_not_stop_it_matching() {
     let root = dir.to_str().unwrap();
     let hidden = |reason: &str| -> usize {
         std::fs::write(dir.join("src/lib.rs"), src(reason)).unwrap();
-        let with = rows_of(&ur_stdout_allow_findings(&["--root", root, "error-swallows"])).len();
+        let with = rows_of(&ur_stdout_allow_findings(&[
+            "--root",
+            root,
+            "error-swallows",
+        ]))
+        .len();
         let without = rows_of(&ur_stdout_allow_findings(&[
             "--root",
             root,
@@ -5678,15 +6539,28 @@ pub fn many(a: u8, b: u8, c: u8, d: u8, e: u8, f: u8, g: u8, h: u8) -> u8 { a ^ 
     let root = src.to_str().unwrap();
     // The fixture must actually exercise both checks, or this proves nothing.
     let plain = String::from_utf8(ur_stdout_allow_findings(&[
-        "--root", root, "--all-stdout", "audit", "--full", "--only", "concepts,metrics-params",
+        "--root",
+        root,
+        "--all-stdout",
+        "audit",
+        "--full",
+        "--only",
+        "concepts,metrics-params",
     ]))
     .unwrap();
-    assert!(plain.contains("parse_owner") && plain.contains("many"), "fixture finds nothing:\n{plain}");
+    assert!(
+        plain.contains("parse_owner") && plain.contains("many"),
+        "fixture finds nothing:\n{plain}"
+    );
 
     std::fs::write(src.join("lib.rs"), format!("//! 1\n//! 2\n{body}")).unwrap();
-    let out = ur_stdout_allow_findings(&["--root", root, "--all-stdout", "audit", "--since", "HEAD"]);
+    let out =
+        ur_stdout_allow_findings(&["--root", root, "--all-stdout", "audit", "--since", "HEAD"]);
     let line = baseline_line(&out);
-    assert!(line.contains("0 gone, 0 new"), "an unchanged tree compared to itself: {line}");
+    assert!(
+        line.contains("0 gone, 0 new"),
+        "an unchanged tree compared to itself: {line}"
+    );
 }
 
 /// A `concepts` cluster spans files, and `--changed-since` keeps it when *any*
@@ -5718,15 +6592,29 @@ fn a_cluster_touched_through_another_member_is_not_new() {
         vec!["add", "-A"],
         vec!["commit", "-qm", "base"],
     ] {
-        assert!(std::process::Command::new("git").args(&args).current_dir(&dir).status().unwrap().success());
+        assert!(std::process::Command::new("git")
+            .args(&args)
+            .current_dir(&dir)
+            .status()
+            .unwrap()
+            .success());
     }
     let src = dir.join("src");
     let root = src.to_str().unwrap();
     let plain = String::from_utf8(ur_stdout_allow_findings(&[
-        "--root", root, "--all-stdout", "audit", "--full", "--only", "concepts",
+        "--root",
+        root,
+        "--all-stdout",
+        "audit",
+        "--full",
+        "--only",
+        "concepts",
     ]))
     .unwrap();
-    assert!(plain.contains("UserRec") && plain.contains("Account"), "fixture must cluster:\n{plain}");
+    assert!(
+        plain.contains("UserRec") && plain.contains("Account"),
+        "fixture must cluster:\n{plain}"
+    );
 
     // Touch only the *second* member's file, nowhere near the struct.
     std::fs::write(
@@ -5735,10 +6623,20 @@ fn a_cluster_touched_through_another_member_is_not_new() {
     )
     .unwrap();
     let out = ur_stdout_allow_findings(&[
-        "--root", root, "--all-stdout", "audit", "--changed-since", "HEAD", "--fail-on-new",
+        "--root",
+        root,
+        "--all-stdout",
+        "audit",
+        "--changed-since",
+        "HEAD",
+        "--fail-on-new",
     ]);
     let line = baseline_line(&out);
-    assert!(line.contains(" 0 new"), "an unchanged cluster must not be new: {line}\n{}", String::from_utf8_lossy(&out));
+    assert!(
+        line.contains(" 0 new"),
+        "an unchanged cluster must not be new: {line}\n{}",
+        String::from_utf8_lossy(&out)
+    );
 }
 
 /// A waiver whose key is misspelled (or was renamed) suppresses nothing, but
@@ -5753,17 +6651,34 @@ fn a_mis_keyed_waiver_is_reported_and_never_removed() {
                 let _ = std::fs::remove_file(p);\n}\n";
     std::fs::write(dir.join("src/lib.rs"), body).unwrap();
     let root = dir.to_str().unwrap();
-    let w = String::from_utf8(ur_stdout_allow_findings(&["--root", root, "--all-stdout", "waivers"])).unwrap();
+    let w = String::from_utf8(ur_stdout_allow_findings(&[
+        "--root",
+        root,
+        "--all-stdout",
+        "waivers",
+    ]))
+    .unwrap();
     assert!(w.contains("mis-keyed") || w.contains("misspelled"), "{w}");
     assert!(w.contains("`let-_`"), "the right key must be named:\n{w}");
-    assert!(w.contains("0 suppress nothing at all"), "it is not a dead waiver:\n{w}");
+    assert!(
+        w.contains("0 suppress nothing at all"),
+        "it is not a dead waiver:\n{w}"
+    );
     let r = String::from_utf8(ur_stdout_allow_findings(&[
-        "--root", root, "--all-stdout", "waivers", "--orphaned", "--remove", "--write",
+        "--root",
+        root,
+        "--all-stdout",
+        "waivers",
+        "--orphaned",
+        "--remove",
+        "--write",
     ]))
     .unwrap();
     assert!(r.contains("0 waiver(s) removed"), "{r}");
     assert!(
-        std::fs::read_to_string(dir.join("src/lib.rs")).unwrap().contains("let-underscore"),
+        std::fs::read_to_string(dir.join("src/lib.rs"))
+            .unwrap()
+            .contains("let-underscore"),
         "the waiver must still be in the source"
     );
 }
@@ -5781,23 +6696,49 @@ fn a_touched_old_finding_points_at_fail_on_new() {
     let root = src.to_str().unwrap();
 
     let out = ur()
-        .args(["--root", root, "--all-stdout", "audit", "--changed-since", "HEAD"])
+        .args([
+            "--root",
+            root,
+            "--all-stdout",
+            "audit",
+            "--changed-since",
+            "HEAD",
+        ])
         .output()
         .unwrap();
     let text = String::from_utf8_lossy(&out.stdout);
-    assert_eq!(out.status.code(), Some(1), "the touched row gates by lines:\n{text}");
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "the touched row gates by lines:\n{text}"
+    );
     assert!(
         text.contains("--changed-since HEAD --fail-on-new"),
         "the gate that answers 'did I make it worse' must be named:\n{text}"
     );
 
     let out = ur()
-        .args(["--root", root, "--all-stdout", "audit", "--changed-since", "HEAD", "--fail-on-new"])
+        .args([
+            "--root",
+            root,
+            "--all-stdout",
+            "audit",
+            "--changed-since",
+            "HEAD",
+            "--fail-on-new",
+        ])
         .output()
         .unwrap();
     let text = String::from_utf8_lossy(&out.stdout);
-    assert_eq!(out.status.code(), Some(0), "no new finding, no failure:\n{text}");
-    assert!(!text.contains("compares findings against"), "no hint once it is in use:\n{text}");
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "no new finding, no failure:\n{text}"
+    );
+    assert!(
+        !text.contains("compares findings against"),
+        "no hint once it is in use:\n{text}"
+    );
     assert!(
         text.contains("(baseline: 0 gone, 0 new"),
         "the baseline is scoped like the run — nothing outside the diff reads as gone:\n{text}"
@@ -5809,18 +6750,35 @@ fn a_touched_old_finding_points_at_fail_on_new() {
 #[test]
 fn audit_explains_section_commands_once() {
     let text = String::from_utf8(ur_stdout_allow_findings(&[
-        "--root", FIXTURE, "--all-stdout", "audit", "--full",
+        "--root",
+        FIXTURE,
+        "--all-stdout",
+        "audit",
+        "--full",
     ]))
     .unwrap();
-    let notes: Vec<&str> = text.lines().filter(|l| l.starts_with("(note: this section is")).collect();
-    assert!(notes.len() >= 2, "expected several sections with their own commands:\n{text}");
+    let notes: Vec<&str> = text
+        .lines()
+        .filter(|l| l.starts_with("(note: this section is"))
+        .collect();
+    assert!(
+        notes.len() >= 2,
+        "expected several sections with their own commands:\n{text}"
+    );
     assert_eq!(
-        notes.iter().filter(|l| l.contains("runs on its own defaults")).count(),
+        notes
+            .iter()
+            .filter(|l| l.contains("runs on its own defaults"))
+            .count(),
         1,
         "the explanation once, on the first:\n{}",
         notes.join("\n")
     );
-    assert!(notes[0].contains("runs on its own defaults"), "{}", notes[0]);
+    assert!(
+        notes[0].contains("runs on its own defaults"),
+        "{}",
+        notes[0]
+    );
 }
 
 fn baseline_line(out: &[u8]) -> String {
@@ -5850,7 +6808,12 @@ fn inserting_lines_does_not_manufacture_findings() {
     )
     .unwrap();
     let out = ur_stdout_allow_findings(&[
-        "--root", src.to_str().unwrap(), "--all-stdout", "audit", "--since", "HEAD",
+        "--root",
+        src.to_str().unwrap(),
+        "--all-stdout",
+        "audit",
+        "--since",
+        "HEAD",
     ]);
     let line = baseline_line(&out);
     assert!(
@@ -5880,14 +6843,28 @@ fn fixed_new_and_moved_land_in_the_right_buckets() {
     .unwrap();
 
     let out = ur_stdout_allow_findings(&[
-        "--root", src.to_str().unwrap(), "--all-stdout", "audit", "--since", "HEAD",
+        "--root",
+        src.to_str().unwrap(),
+        "--all-stdout",
+        "audit",
+        "--since",
+        "HEAD",
     ]);
     let s = String::from_utf8_lossy(&out);
     // The waived swallow is gone; `b` relocated, so it must read as moved
     // rather than as a fix plus a regression; `d` is genuinely new.
-    assert!(s.contains("gone\terror-swallows"), "expected the waiver to retire one:\n{s}");
-    assert!(s.contains("moved\t"), "a relocation is not a fix + a regression:\n{s}");
-    assert!(s.contains("new\t"), "a genuinely new finding must show:\n{s}");
+    assert!(
+        s.contains("gone\terror-swallows"),
+        "expected the waiver to retire one:\n{s}"
+    );
+    assert!(
+        s.contains("moved\t"),
+        "a relocation is not a fix + a regression:\n{s}"
+    );
+    assert!(
+        s.contains("new\t"),
+        "a genuinely new finding must show:\n{s}"
+    );
 }
 
 #[test]
@@ -5916,15 +6893,38 @@ fn a_baseline_file_round_trips_and_gates_on_regressions() {
     )
     .unwrap();
     let out = ur()
-        .args(["--root", s, "--all-stdout", "audit", "--baseline", b, "--fail-on-new"])
+        .args([
+            "--root",
+            s,
+            "--all-stdout",
+            "audit",
+            "--baseline",
+            b,
+            "--fail-on-new",
+        ])
         .output()
         .unwrap();
     let text = String::from_utf8_lossy(&out.stdout);
-    assert_eq!(out.status.code(), Some(0), "a new advisory row must not fail it:\n{text}");
-    assert!(text.contains("new advisory row(s)"), "and it says what it did not count:\n{text}");
-    ur().args(["--root", s, "audit", "--baseline", b, "--fail-on-new", "--strict"])
-        .assert()
-        .failure();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "a new advisory row must not fail it:\n{text}"
+    );
+    assert!(
+        text.contains("new advisory row(s)"),
+        "and it says what it did not count:\n{text}"
+    );
+    ur().args([
+        "--root",
+        s,
+        "audit",
+        "--baseline",
+        b,
+        "--fail-on-new",
+        "--strict",
+    ])
+    .assert()
+    .failure();
     // A new *gating* row (a private fn nothing calls) fails it.
     std::fs::write(
         src.join("lib.rs"),
@@ -5946,8 +6946,17 @@ fn fingerprints_are_emitted_in_json_and_behind_a_tsv_flag() {
     // TSV stays byte-compatible unless asked: a new column breaks callers.
     let plain = ur_stdout(&["--root", WV, "casts"]);
     let flagged = ur_stdout(&["--root", WV, "--fingerprints", "casts"]);
-    let cols = |o: &[u8]| rows_of(o).first().map(|r| r.split('\t').count()).unwrap_or(0);
-    assert_eq!(cols(&flagged), cols(&plain) + 1, "--fingerprints adds exactly one column");
+    let cols = |o: &[u8]| {
+        rows_of(o)
+            .first()
+            .map(|r| r.split('\t').count())
+            .unwrap_or(0)
+    };
+    assert_eq!(
+        cols(&flagged),
+        cols(&plain) + 1,
+        "--fingerprints adds exactly one column"
+    );
 }
 
 // ── config-drift ──────────────────────────────────────────────────────────
@@ -5961,7 +6970,10 @@ fn config_drift_ignores_a_naming_field_and_an_import_spelling() {
     let out = ur_stdout(&["--root", DRIFT, "config-drift", "--min-score", "0.0"]);
     let s = String::from_utf8_lossy(&out);
     assert!(!s.contains("Desc\t"), "a label is meant to differ:\n{s}");
-    assert!(!s.contains("Pending\t"), "same value, two import spellings:\n{s}");
+    assert!(
+        !s.contains("Pending\t"),
+        "same value, two import spellings:\n{s}"
+    );
     // …and the label-only case is counted, never silently dropped.
     let err = ur_stderr(&["--root", DRIFT, "config-drift", "--min-score", "0.0"]);
     assert!(err.contains("naming field"), "{err}");
@@ -5972,7 +6984,10 @@ fn an_empty_scan_is_an_error_not_a_clean_result() {
     // A typo'd --root reported "0 gating + 0 advisory; clean; exit 0", so
     // `until unruster audit; do fix; done` terminated immediately and a CI
     // gate passed vacuously. Seen in the wild.
-    let out = ur().args(["--root", "no/such/dir", "audit"]).output().unwrap();
+    let out = ur()
+        .args(["--root", "no/such/dir", "audit"])
+        .output()
+        .unwrap();
     assert_eq!(out.status.code(), Some(2), "an empty scan must exit 2");
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("nothing was analysed"), "{err}");
@@ -5986,7 +7001,10 @@ fn builder_drift_finds_the_chain_that_forgot_a_step() {
     let out = ur_stdout(&["--root", DRIFT, "builder-drift"]);
     let s = String::from_utf8_lossy(&out);
     assert!(s.contains("dir{1/2}"), "expected the missing call:\n{s}");
-    assert!(s.contains("chains::resolve"), "row must name the lean chain:\n{s}");
+    assert!(
+        s.contains("chains::resolve"),
+        "row must name the lean chain:\n{s}"
+    );
 }
 
 #[test]
@@ -5997,7 +7015,10 @@ fn builder_drift_groups_by_the_constructors_constant_args() {
     let out = ur_stdout(&["--root", DRIFT, "builder-drift", "--min-score", "0.0"]);
     let s = String::from_utf8_lossy(&out);
     assert!(s.contains("Cmd::new(\"git\")"), "{s}");
-    assert!(!s.contains("Cmd::new(\"tar\")"), "a lone chain cannot drift:\n{s}");
+    assert!(
+        !s.contains("Cmd::new(\"tar\")"),
+        "a lone chain cannot drift:\n{s}"
+    );
 }
 
 #[test]
@@ -6138,7 +7159,10 @@ pub fn pick(k: &str) -> u8 { if k == "alpha" { 1 } else { 0 } }
         // waiver grammar means by "above the item" for a site-scoped finding.
         let at = row
             .split('\t')
-            .find_map(|c| c.rsplit_once(':').and_then(|(_, n)| n.parse::<usize>().ok()))
+            .find_map(|c| {
+                c.rsplit_once(':')
+                    .and_then(|(_, n)| n.parse::<usize>().ok())
+            })
             .unwrap_or_else(|| panic!("no file:line in row: {row}"));
         let mut out: Vec<String> = original.lines().map(str::to_string).collect();
         out.insert(at - 1, waiver.clone());
@@ -6163,7 +7187,10 @@ fn suggest_waivers_says_so_when_a_check_cannot_use_them() {
     // `stringly` used to stand in for that and does not: it filters on them and
     // honours the key `--suggest-waivers` prints, so the note was false and the
     // test was pinning the falsehood. `conversions` neither suggests nor filters.
-    let out = ur().args(["--root", WV, "--suggest-waivers", "conversions"]).output().unwrap();
+    let out = ur()
+        .args(["--root", WV, "--suggest-waivers", "conversions"])
+        .output()
+        .unwrap();
     let err = all_output(&out);
     assert!(
         err.contains("does not support waivers"),
@@ -6171,7 +7198,10 @@ fn suggest_waivers_says_so_when_a_check_cannot_use_them() {
         err
     );
     // And it must not cry wolf on a check that does support them.
-    let ok = ur().args(["--root", WV, "--suggest-waivers", "dead-code"]).output().unwrap();
+    let ok = ur()
+        .args(["--root", WV, "--suggest-waivers", "dead-code"])
+        .output()
+        .unwrap();
     assert!(
         !all_output(&ok).contains("does not support waivers"),
         "dead-code supports waivers now"
@@ -6193,7 +7223,15 @@ fn one_enum_named_waiver_covers_every_missing_variant() {
     // the waiver earns nothing there. That distinction is the whole point of
     // the two columns — a real ledger was a third full of waivers like this
     // while reporting "0 orphaned".
-    let waivers = ur_stdout(&["--root", WV, "waivers", "--check", "enum-coverage", "--today", TODAY]);
+    let waivers = ur_stdout(&[
+        "--root",
+        WV,
+        "waivers",
+        "--check",
+        "enum-coverage",
+        "--today",
+        TODAY,
+    ]);
     let s = String::from_utf8_lossy(&waivers);
     let row = s.lines().find(|l| l.contains("Modal")).expect("Modal row");
     let cols: Vec<&str> = row.split('\t').collect();
@@ -6221,7 +7259,10 @@ fn audit_separates_dead_waivers_from_merely_below_threshold_ones() {
     // `ok(error-swallows/.ok)` over a `let-_` row — "deliberately the wrong
     // kind" — suppresses nothing, but its finding is not gone: it is
     // mis-keyed, and must not be counted with the dead.
-    assert!(line.contains("1 mis-keyed"), "the wrong-key waiver, told apart:\n{line}");
+    assert!(
+        line.contains("1 mis-keyed"),
+        "the wrong-key waiver, told apart:\n{line}"
+    );
     assert!(
         line.contains("1 suppressing only below audit's thresholds"),
         "and the working one, not accused:\n{line}"
@@ -6231,7 +7272,11 @@ fn audit_separates_dead_waivers_from_merely_below_threshold_ones() {
         .lines()
         .find(|l| l.starts_with("note: waiver(s) suppressing nothing"))
         .unwrap_or_else(|| panic!("the dead waivers were counted but not named:\n{a}"));
-    assert_eq!(named.matches(".rs:").count(), 1, "the dead site, file:line:\n{named}");
+    assert_eq!(
+        named.matches(".rs:").count(),
+        1,
+        "the dead site, file:line:\n{named}"
+    );
     // The same two numbers `waivers` reports, from a run that costs one extra
     // pass instead of a second command.
     let w = ur_stdout(&["--root", WV, "--all-stdout", "waivers", "--today", TODAY]);
@@ -6351,7 +7396,14 @@ fn orphan_detection_agrees_with_the_audit_line() {
     // with the right key — though they are not dead.
     let dead = count_before("suppressing nothing") + count_before("mis-keyed");
     let below_only = count_before("suppressing only below audit's thresholds");
-    let orphaned = rows_of(&ur_stdout(&["--root", WV, "waivers", "--orphaned", "--today", TODAY]));
+    let orphaned = rows_of(&ur_stdout(&[
+        "--root",
+        WV,
+        "waivers",
+        "--orphaned",
+        "--today",
+        TODAY,
+    ]));
     assert_eq!(
         dead,
         orphaned.len(),
@@ -6360,7 +7412,13 @@ fn orphan_detection_agrees_with_the_audit_line() {
         orphaned.len()
     );
     let widened = rows_of(&ur_stdout(&[
-        "--root", WV, "waivers", "--orphaned", "--include-below-audit", "--today", TODAY,
+        "--root",
+        WV,
+        "waivers",
+        "--orphaned",
+        "--include-below-audit",
+        "--today",
+        TODAY,
     ]));
     assert_eq!(
         dead + below_only,
@@ -6384,15 +7442,23 @@ fn a_group_key_waives_every_check_in_the_group() {
     // written only because the check name differed.
     let div_off = ur_stdout(&["--root", WV, "--no-suppress", "divergence", "G"]);
     let cov_off = ur_stdout(&["--root", WV, "--no-suppress", "enum-coverage", "G"]);
-    assert!(!rows_of(&div_off).is_empty(), "fixture needs a divergence pair");
+    assert!(
+        !rows_of(&div_off).is_empty(),
+        "fixture needs a divergence pair"
+    );
     assert!(
         String::from_utf8_lossy(&cov_off).contains("narrow"),
         "fixture needs an enum-coverage row on the same fn"
     );
     // One comment, both checks.
-    let div_on = String::from_utf8_lossy(&ur_stdout(&["--root", WV, "divergence", "G"])).into_owned();
-    let cov_on = String::from_utf8_lossy(&ur_stdout(&["--root", WV, "enum-coverage", "G"])).into_owned();
-    assert!(!div_on.contains("narrow"), "group key must cover divergence:\n{div_on}");
+    let div_on =
+        String::from_utf8_lossy(&ur_stdout(&["--root", WV, "divergence", "G"])).into_owned();
+    let cov_on =
+        String::from_utf8_lossy(&ur_stdout(&["--root", WV, "enum-coverage", "G"])).into_owned();
+    assert!(
+        !div_on.contains("narrow"),
+        "group key must cover divergence:\n{div_on}"
+    );
     assert!(!cov_on.contains("narrow"), "…and enum-coverage:\n{cov_on}");
 }
 
@@ -6400,7 +7466,10 @@ fn a_group_key_waives_every_check_in_the_group() {
 fn a_waiver_naming_an_unknown_check_is_reported() {
     // A typo'd check name waives nothing, silently — the same dead weight as an
     // orphan, but catchable the moment the comment is read.
-    let out = ur().args(["--root", TYPO_FIXTURE, "casts", "--summary"]).output().unwrap();
+    let out = ur()
+        .args(["--root", TYPO_FIXTURE, "casts", "--summary"])
+        .output()
+        .unwrap();
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(
         err.contains("does not have") && err.contains("divergance"),
@@ -6425,9 +7494,20 @@ fn a_fn_named_only_by_an_attribute_string_is_not_dead() {
 #[test]
 fn pointer_casts_inside_unsafe_are_the_ffi_boundary_not_a_defect() {
     let hidden = ur_stdout(&["--root", WV, "casts", "--class", "ptr"]);
-    let shown = ur_stdout(&["--root", WV, "casts", "--class", "ptr", "--include-unsafe-ptr"]);
+    let shown = ur_stdout(&[
+        "--root",
+        WV,
+        "casts",
+        "--class",
+        "ptr",
+        "--include-unsafe-ptr",
+    ]);
     assert_eq!(rows_of(&hidden).len(), 1, "only the safe cast");
-    assert_eq!(rows_of(&shown).len(), 3, "--include-unsafe-ptr restores them");
+    assert_eq!(
+        rows_of(&shown).len(),
+        3,
+        "--include-unsafe-ptr restores them"
+    );
 }
 
 #[test]
@@ -6438,7 +7518,13 @@ fn test_named_files_are_not_production_code() {
     // catch it — the `#[cfg(test)] mod` gate lives in the *parent* file.
     let prod = ur_stdout(&["--root", SCOPE_FIXTURE, "error-swallows"]);
     let all = ur_stdout(&["--root", SCOPE_FIXTURE, "--scope", "all", "error-swallows"]);
-    let tests = ur_stdout(&["--root", SCOPE_FIXTURE, "--scope", "tests", "error-swallows"]);
+    let tests = ur_stdout(&[
+        "--root",
+        SCOPE_FIXTURE,
+        "--scope",
+        "tests",
+        "error-swallows",
+    ]);
     assert_eq!(rows_of(&prod).len(), 1, "only lib.rs is production");
     assert_eq!(rows_of(&all).len(), 3);
     assert_eq!(rows_of(&tests).len(), 2, "tests.rs + foo_tests.rs");
@@ -6457,7 +7543,11 @@ fn divergence_collapses_one_decision_into_one_row() {
         .filter_map(|r| r.split(' ').next())
         .filter_map(|n| n.parse::<usize>().ok())
         .sum();
-    assert!(collapsed > 0, "expected some rows to absorb siblings:\n{:?}", rows);
+    assert!(
+        collapsed > 0,
+        "expected some rows to absorb siblings:\n{:?}",
+        rows
+    );
     assert!(
         rows.len() < rows.len() + collapsed,
         "grouping must reduce the row count"
@@ -6473,7 +7563,11 @@ fn divergence_collapses_one_decision_into_one_row() {
     let before = keys.len();
     keys.sort();
     keys.dedup();
-    assert_eq!(before, keys.len(), "duplicate (enum, delta, lean) rows remain");
+    assert_eq!(
+        before,
+        keys.len(),
+        "duplicate (enum, delta, lean) rows remain"
+    );
 }
 
 #[test]
@@ -6529,8 +7623,10 @@ fn a_reason_wrapped_across_lines_is_rejoined() {
     let out = ur_stdout(&["--root", WV, "waivers", "--today", TODAY]);
     let s = String::from_utf8_lossy(&out);
     assert!(
-        s.contains("Group is a structural child edge, not a consumer reference; \
-                    every consumer walk in this impl excludes it deliberately."),
+        s.contains(
+            "Group is a structural child edge, not a consumer reference; \
+                    every consumer walk in this impl excludes it deliberately."
+        ),
         "three-line reason should come back as one string:\n{}",
         s
     );
@@ -6567,14 +7663,28 @@ fn orphaned_finds_waivers_that_suppress_nothing() {
         assert_eq!(cols[6], "0", "a below-audit waiver is not an orphan: {}", r);
     }
     let out = ur_stdout(&[
-        "--root", WV, "waivers", "--orphaned", "--include-below-audit", "--today", TODAY,
+        "--root",
+        WV,
+        "waivers",
+        "--orphaned",
+        "--include-below-audit",
+        "--today",
+        TODAY,
     ]);
     let rows = rows_of(&out);
     assert_eq!(rows.len(), 3, "two dead + one below-audit:\n{:?}", rows);
     // The two sub-cases must be distinguishable, or "delete it" and "it is
     // below your thresholds" collapse into one unactionable bucket.
-    let below: Vec<&String> = rows.iter().filter(|r| r.split('\t').nth(6) != Some("0")).collect();
-    assert_eq!(below.len(), 1, "exactly one is below-audit rather than dead:\n{:?}", rows);
+    let below: Vec<&String> = rows
+        .iter()
+        .filter(|r| r.split('\t').nth(6) != Some("0"))
+        .collect();
+    assert_eq!(
+        below.len(),
+        1,
+        "exactly one is below-audit rather than dead:\n{:?}",
+        rows
+    );
 }
 
 #[test]
@@ -6599,26 +7709,54 @@ fn an_undated_waiver_counts_as_stale_at_every_threshold() {
         "--root", WV, "waivers", "--stale", "99999", "--today", TODAY,
     ]));
     assert_eq!(huge.len(), 1, "only the undated one survives: {:?}", huge);
-    assert!(huge[0].starts_with("—\t"), "and it is the undated one: {:?}", huge);
+    assert!(
+        huge[0].starts_with("—\t"),
+        "and it is the undated one: {:?}",
+        huge
+    );
 }
 
 #[test]
 fn fail_on_stale_gates_the_exit_code() {
-    ur().args(["--root", WV, "waivers", "--fail-on-stale", "365", "--today", TODAY])
-        .assert()
-        .failure();
+    ur().args([
+        "--root",
+        WV,
+        "waivers",
+        "--fail-on-stale",
+        "365",
+        "--today",
+        TODAY,
+    ])
+    .assert()
+    .failure();
     // A tree whose waivers are all dated and fresh passes the gate. Upgrading
     // stamps today's date on the legacy one; removing the 2019 orphan clears
     // the rest.
     let root = scratch_fixture("waivers-gate");
     let r = root.to_str().unwrap();
-    ur_stdout(&["--root", r, "waivers", "--upgrade", "--write", "--today", TODAY]);
+    ur_stdout(&[
+        "--root",
+        r,
+        "waivers",
+        "--upgrade",
+        "--write",
+        "--today",
+        TODAY,
+    ]);
     ur_stdout(&[
         "--root", r, "waivers", "--stale", "365", "--remove", "--write", "--today", TODAY,
     ]);
-    ur().args(["--root", r, "waivers", "--fail-on-stale", "365", "--today", TODAY])
-        .assert()
-        .success();
+    ur().args([
+        "--root",
+        r,
+        "waivers",
+        "--fail-on-stale",
+        "365",
+        "--today",
+        TODAY,
+    ])
+    .assert()
+    .success();
 }
 
 #[test]
@@ -6626,7 +7764,11 @@ fn suggest_waivers_prints_a_line_that_actually_works() {
     // The suggestion is the only place the grammar is spelled out at the point
     // of use, so it has to be exactly right — key included.
     let out = ur_stdout(&[
-        "--root", WV, "--no-suppress", "--suggest-waivers", "divergence",
+        "--root",
+        WV,
+        "--no-suppress",
+        "--suggest-waivers",
+        "divergence",
     ]);
     let s = String::from_utf8_lossy(&out);
     assert!(
@@ -6655,7 +7797,15 @@ fn mutating_actions_are_dry_runs_until_write_is_given() {
         String::from_utf8_lossy(&out).contains("+"),
         "a dry run should still show the diff"
     );
-    ur_stdout(&["--root", r, "waivers", "--orphaned", "--remove", "--today", TODAY]);
+    ur_stdout(&[
+        "--root",
+        r,
+        "waivers",
+        "--orphaned",
+        "--remove",
+        "--today",
+        TODAY,
+    ]);
     assert_eq!(
         before,
         std::fs::read_to_string(&file).unwrap(),
@@ -6669,7 +7819,15 @@ fn upgrade_qualifies_a_legacy_waiver_with_the_check_that_hit_it() {
     let file = root.join("lib.rs");
     let r = root.to_str().unwrap();
 
-    ur_stdout(&["--root", r, "waivers", "--upgrade", "--write", "--today", TODAY]);
+    ur_stdout(&[
+        "--root",
+        r,
+        "waivers",
+        "--upgrade",
+        "--write",
+        "--today",
+        TODAY,
+    ]);
     let after = std::fs::read_to_string(&file).unwrap();
     assert!(
         after.contains("// unruster: ok(error-swallows) 2026-08-06 — best effort"),
@@ -6677,7 +7835,10 @@ fn upgrade_qualifies_a_legacy_waiver_with_the_check_that_hit_it() {
         after
     );
     // The upgraded waiver must still do its job, and no longer be legacy.
-    assert_eq!(rows_of(&ur_stdout(&["--root", r, "error-swallows"])).len(), 1);
+    assert_eq!(
+        rows_of(&ur_stdout(&["--root", r, "error-swallows"])).len(),
+        1
+    );
     assert!(!ur_stderr(&["--root", r, "error-swallows"]).contains("predate"));
 }
 
@@ -6688,7 +7849,15 @@ fn remove_strips_a_multi_line_waiver_and_leaves_valid_source() {
     let r = root.to_str().unwrap();
 
     ur_stdout(&[
-        "--root", r, "waivers", "--check", "divergence", "--remove", "--write", "--today", TODAY,
+        "--root",
+        r,
+        "waivers",
+        "--check",
+        "divergence",
+        "--remove",
+        "--write",
+        "--today",
+        TODAY,
     ]);
     let after = std::fs::read_to_string(&file).unwrap();
     assert!(
@@ -6713,7 +7882,14 @@ fn removing_a_trailing_waiver_keeps_the_code_on_its_line() {
     let r = root.to_str().unwrap();
 
     ur_stdout(&[
-        "--root", r, "waivers", "--check", "error-swallows", "--remove", "--write", "--today",
+        "--root",
+        r,
+        "waivers",
+        "--check",
+        "error-swallows",
+        "--remove",
+        "--write",
+        "--today",
         TODAY,
     ]);
     let after = std::fs::read_to_string(&file).unwrap();
@@ -6745,7 +7921,11 @@ fn takes_mut_without_a_type_ranks_candidates_instead_of_erroring() {
     assert!(!rows.is_empty(), "expected candidate types, got nothing");
     assert_tsv_cols(&out, 2);
     let first = rows[0].split('\t').next().unwrap().parse::<usize>();
-    assert!(first.is_ok(), "first column should be a count: {:?}", rows[0]);
+    assert!(
+        first.is_ok(),
+        "first column should be a count: {:?}",
+        rows[0]
+    );
 }
 
 #[test]
@@ -6786,7 +7966,11 @@ fn json_output_is_parseable_and_keeps_line_numbers_numeric() {
 fn json_output_survives_a_command_with_no_findings() {
     let out = ur_stdout(&["--root", DIV, "--json", "pass-through"]);
     let s = String::from_utf8_lossy(&out);
-    assert!(s.contains("\"rows\": []"), "expected an empty rows array:\n{}", s);
+    assert!(
+        s.contains("\"rows\": []"),
+        "expected an empty rows array:\n{}",
+        s
+    );
 }
 
 #[test]
@@ -6796,8 +7980,16 @@ fn json_audit_labels_every_section() {
         .output()
         .unwrap();
     let s = String::from_utf8_lossy(&out.stdout);
-    assert!(s.contains("\"title\": \"[high] divergence"), "sections need titles:\n{}", s);
-    assert!(s.contains("\"summary\": \""), "sections need summaries:\n{}", s);
+    assert!(
+        s.contains("\"title\": \"[high] divergence"),
+        "sections need titles:\n{}",
+        s
+    );
+    assert!(
+        s.contains("\"summary\": \""),
+        "sections need summaries:\n{}",
+        s
+    );
 }
 
 #[test]
@@ -6884,7 +8076,15 @@ fn divergence_drops_pairs_with_no_shared_variant() {
 fn divergence_top_caps_the_ranking_not_the_scan() {
     // Capping mid-scan made `--top` a prefix by enum name: on a 170-enum tree
     // only the first six enums alphabetically were ever reachable.
-    let capped = ur_stdout(&["--root", FIXTURE, "divergence", "--min-score", "0.0", "--top", "1"]);
+    let capped = ur_stdout(&[
+        "--root",
+        FIXTURE,
+        "divergence",
+        "--min-score",
+        "0.0",
+        "--top",
+        "1",
+    ]);
     let full = ur_stdout(&["--root", FIXTURE, "divergence", "--min-score", "0.0"]);
     let capped_rows = rows_of(&capped);
     let full_rows = rows_of(&full);
@@ -6915,11 +8115,21 @@ fn handling_divergence_reports_one_row_per_careless_site() {
 
 #[test]
 fn outline_kind_filter_keeps_only_that_kind() {
-    let out = ur_stdout(&["--root", FIXTURE, "outline", "src/main.rs", "--kind", "struct"]);
+    let out = ur_stdout(&[
+        "--root",
+        FIXTURE,
+        "outline",
+        "src/main.rs",
+        "--kind",
+        "struct",
+    ]);
     let rows = rows_of(&out);
     assert!(!rows.is_empty(), "fixture main.rs defines structs");
     for r in &rows {
-        assert!(r.starts_with("struct"), "non-struct row leaked through: {r}");
+        assert!(
+            r.starts_with("struct"),
+            "non-struct row leaked through: {r}"
+        );
     }
 }
 
@@ -6932,13 +8142,23 @@ fn outline_name_filter_lists_one_types_members_in_a_file() {
     // with `sed -n '/impl EditOpState/,/^impl /p'` — whose `^impl ` never
     // matches the tab-separated `impl` row, so the range ran into three
     // unrelated types. Two calls and a wrong answer.
-    let out = ur_stdout(&["--root", FIXTURE, "outline", "src/main.rs", "--name", "Document::*"]);
+    let out = ur_stdout(&[
+        "--root",
+        FIXTURE,
+        "outline",
+        "src/main.rs",
+        "--name",
+        "Document::*",
+    ]);
     let rows = rows_of(&out);
     assert!(!rows.is_empty(), "Document has members in the fixture");
     for r in &rows {
         assert!(r.starts_with("impl-fn"), "not a member of Document: {r}");
     }
-    assert!(rows.iter().any(|r| r.contains("classify_token")), "{rows:?}");
+    assert!(
+        rows.iter().any(|r| r.contains("classify_token")),
+        "{rows:?}"
+    );
 }
 
 #[test]
@@ -6947,28 +8167,54 @@ fn outline_and_inventory_agree_on_what_name_selects() {
     // can show — the invariant `--vis`/`--pub-only` already state. A second,
     // drifting copy of the matcher is how that stops being true.
     let by_outline = rows_of(&ur_stdout(&[
-        "--root", FIXTURE, "outline", "src/main.rs", "--name", "Document::*",
+        "--root",
+        FIXTURE,
+        "outline",
+        "src/main.rs",
+        "--name",
+        "Document::*",
     ]))
     .len();
     let by_inventory = rows_of(&ur_stdout(&[
-        "--root", FIXTURE, "inventory", "--name", "Document::*",
+        "--root",
+        FIXTURE,
+        "inventory",
+        "--name",
+        "Document::*",
     ]))
     .len();
-    assert_eq!(by_outline, by_inventory, "the same glob selected different sets");
+    assert_eq!(
+        by_outline, by_inventory,
+        "the same glob selected different sets"
+    );
 }
 
 #[test]
 fn outline_name_that_matches_nothing_says_why() {
-    ur().args(["--root", FIXTURE, "outline", "src/main.rs", "--name", "Nope::*"])
-        .assert()
-        .success()
-        .stdout(contains("nothing matches `Nope::*`"))
-        .stdout(contains("`*` is the only metacharacter"));
+    ur().args([
+        "--root",
+        FIXTURE,
+        "outline",
+        "src/main.rs",
+        "--name",
+        "Nope::*",
+    ])
+    .assert()
+    .success()
+    .stdout(contains("nothing matches `Nope::*`"))
+    .stdout(contains("`*` is the only metacharacter"));
 }
 
 #[test]
 fn outline_sort_kind_groups_rows_into_a_census() {
-    let out = ur_stdout(&["--root", FIXTURE, "outline", "src/main.rs", "--sort", "kind"]);
+    let out = ur_stdout(&[
+        "--root",
+        FIXTURE,
+        "outline",
+        "src/main.rs",
+        "--sort",
+        "kind",
+    ]);
     let kinds: Vec<String> = rows_of(&out)
         .iter()
         .map(|r| r.split('\t').next().unwrap().to_string())
@@ -6977,7 +8223,10 @@ fn outline_sort_kind_groups_rows_into_a_census() {
     let mut seen: Vec<&String> = Vec::new();
     for k in &kinds {
         if seen.last() != Some(&k) {
-            assert!(!seen.contains(&k), "kind `{k}` appears in two separate runs: {kinds:?}");
+            assert!(
+                !seen.contains(&k),
+                "kind `{k}` appears in two separate runs: {kinds:?}"
+            );
             seen.push(k);
         }
     }
@@ -6998,7 +8247,10 @@ fn outline_names_every_file_an_ambiguous_suffix_matches() {
         .unwrap();
     assert!(out.status.success());
     let err = String::from_utf8_lossy(&out.stdout);
-    assert!(err.contains("matches 2 files"), "expected ambiguity note, got: {err}");
+    assert!(
+        err.contains("matches 2 files"),
+        "expected ambiguity note, got: {err}"
+    );
     // Both files are outlined rather than one silently winning.
     let rows = rows_of(&out.stdout);
     assert_eq!(rows.len(), 2, "{rows:?}");
@@ -7007,8 +8259,21 @@ fn outline_names_every_file_an_ambiguous_suffix_matches() {
 #[test]
 fn conversions_class_filter_accepts_every_kind() {
     for k in [
-        ".into", ".try_into", ".to_string", ".to_owned", ".to_vec", ".as_str", ".as_bytes",
-        ".as_ref", ".as_mut", ".parse", ".cloned", ".copied", ".collect", "::from", "::try_from",
+        ".into",
+        ".try_into",
+        ".to_string",
+        ".to_owned",
+        ".to_vec",
+        ".as_str",
+        ".as_bytes",
+        ".as_ref",
+        ".as_mut",
+        ".parse",
+        ".cloned",
+        ".copied",
+        ".collect",
+        "::from",
+        "::try_from",
     ] {
         ur().args(["--root", FIXTURE, "conversions", "--class", k])
             .assert()
@@ -7021,7 +8286,12 @@ fn conversions_class_filter_accepts_every_kind() {
 #[test]
 fn config_drift_unknown_type_reports_and_exits_2() {
     let out = ur()
-        .args(["--root", "tests/fixtures/drift", "config-drift", "NoSuchOpts"])
+        .args([
+            "--root",
+            "tests/fixtures/drift",
+            "config-drift",
+            "NoSuchOpts",
+        ])
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(2));
@@ -7031,7 +8301,13 @@ fn config_drift_unknown_type_reports_and_exits_2() {
 
 #[test]
 fn config_drift_min_score_gate_drops_everything_below_it() {
-    let out = ur_stdout(&["--root", "tests/fixtures/drift", "config-drift", "--min-score", "9999"]);
+    let out = ur_stdout(&[
+        "--root",
+        "tests/fixtures/drift",
+        "config-drift",
+        "--min-score",
+        "9999",
+    ]);
     assert!(rows_of(&out).is_empty(), "a 9999 gate must drop every row");
 }
 
@@ -7080,15 +8356,15 @@ fn config_drift_ranks_two_drifting_types_and_stays_quiet_on_agreement() {
     let root = drift_pair_fixture("unruster_drift_two", "");
     let out = ur_stdout(&["--root", root.to_str().unwrap(), "config-drift"]);
     let rows = rows_of(&out);
-    let tys: Vec<&str> = rows
-        .iter()
-        .map(|r| r.split('\t').next().unwrap())
-        .collect();
+    let tys: Vec<&str> = rows.iter().map(|r| r.split('\t').next().unwrap()).collect();
     // Both drifting types rank; the agreeing pair (C), the single-site
     // type (D), and the tuple-struct literal (T) do not.
     assert!(rows.len() >= 2, "{rows:?}");
     assert!(tys.contains(&"A") && tys.contains(&"B"), "{rows:?}");
-    assert!(!tys.contains(&"C") && !tys.contains(&"D") && !tys.contains(&"T"), "{rows:?}");
+    assert!(
+        !tys.contains(&"C") && !tys.contains(&"D") && !tys.contains(&"T"),
+        "{rows:?}"
+    );
 }
 
 #[test]
@@ -7102,8 +8378,14 @@ fn config_drift_honours_a_site_waiver() {
         .iter()
         .map(|r| r.split('\t').next().unwrap().to_string())
         .collect();
-    assert!(!tys.contains(&"A".to_string()), "waived type still listed: {tys:?}");
-    assert!(tys.contains(&"B".to_string()), "unwaived type must survive: {tys:?}");
+    assert!(
+        !tys.contains(&"A".to_string()),
+        "waived type still listed: {tys:?}"
+    );
+    assert!(
+        tys.contains(&"B".to_string()),
+        "unwaived type must survive: {tys:?}"
+    );
 }
 
 // ─── coverage: waiver ledger edges ─────────────────────────────────────────
@@ -7139,14 +8421,23 @@ fn waiver_edges_fixture() -> std::path::PathBuf {
 #[test]
 fn waiver_listing_flags_future_dates_and_missing_reasons() {
     let root = waiver_edges_fixture();
-    let out = ur_stdout(&["--root", root.to_str().unwrap(), "waivers", "--today", TODAY]);
+    let out = ur_stdout(&[
+        "--root",
+        root.to_str().unwrap(),
+        "waivers",
+        "--today",
+        TODAY,
+    ]);
     let s = String::from_utf8_lossy(&out);
     // A date ahead of the clock renders `+Nd`, not a silent `0d`.
     assert!(
         s.lines().any(|l| l.starts_with('+')),
         "future date must announce itself:\n{s}"
     );
-    assert!(s.contains("(none)"), "missing reason must render as (none):\n{s}");
+    assert!(
+        s.contains("(none)"),
+        "missing reason must render as (none):\n{s}"
+    );
 }
 
 #[test]
@@ -7163,7 +8454,10 @@ fn waivers_check_filter_drops_other_checks_rows() {
     ]);
     let s = String::from_utf8_lossy(&out);
     assert!(s.contains("dead-code"), "{s}");
-    assert!(!s.contains("error-swallows"), "other check's row leaked:\n{s}");
+    assert!(
+        !s.contains("error-swallows"),
+        "other check's row leaked:\n{s}"
+    );
 }
 
 #[test]
@@ -7181,7 +8475,13 @@ fn a_ledger_dated_in_one_session_gets_the_herd_note() {
         })
         .collect();
     std::fs::write(src.join("lib.rs"), body).unwrap();
-    let err = ur_all(&["--root", root.to_str().unwrap(), "waivers", "--today", TODAY]);
+    let err = ur_all(&[
+        "--root",
+        root.to_str().unwrap(),
+        "waivers",
+        "--today",
+        TODAY,
+    ]);
     assert!(err.contains("dated waiver(s) carry"), "{err}");
 }
 
@@ -7204,7 +8504,13 @@ fn waivers_note_the_pair_a_group_key_would_retire() {
          }\n",
     )
     .unwrap();
-    let err = ur_all(&["--root", root.to_str().unwrap(), "waivers", "--today", TODAY]);
+    let err = ur_all(&[
+        "--root",
+        root.to_str().unwrap(),
+        "waivers",
+        "--today",
+        TODAY,
+    ]);
     assert!(
         err.contains("single group key") && err.contains("ok(partial-enumeration/Node::C)"),
         "{err}"
@@ -7275,7 +8581,10 @@ fn upgrade_of_a_reasonless_waiver_stamps_check_and_date_only() {
         after.contains(&format!("// unruster: ok(error-swallows) {TODAY}")),
         "expected an upgraded, reasonless waiver:\n{after}"
     );
-    assert!(!after.contains(" — \n"), "no dangling reason separator:\n{after}");
+    assert!(
+        !after.contains(" — \n"),
+        "no dangling reason separator:\n{after}"
+    );
 }
 
 // ─── coverage: local bindings must not masquerade as item callers ──────────
@@ -7318,7 +8627,10 @@ fn shadow_fixture() -> std::path::PathBuf {
 #[test]
 fn callers_demotes_calls_to_a_shadowing_local_binding() {
     let root = shadow_fixture();
-    let out = ur().args(["--root", root.to_str().unwrap(), "callers", "grow"]).output().unwrap();
+    let out = ur()
+        .args(["--root", root.to_str().unwrap(), "callers", "grow"])
+        .output()
+        .unwrap();
     assert!(out.status.success());
     let rows = rows_of(&out.stdout);
     let confidence_of = |caller: &str| -> Vec<String> {
@@ -7345,7 +8657,10 @@ fn callers_demotes_calls_to_a_shadowing_local_binding() {
     // and it does so beside the rows: a reader who wrote `2>/dev/null` is the
     // reader who most needs to hear it.
     let said = String::from_utf8_lossy(&out.stdout);
-    assert!(said.contains("*local* binding"), "expected the local-binding note, got: {said}");
+    assert!(
+        said.contains("*local* binding"),
+        "expected the local-binding note, got: {said}"
+    );
 }
 
 #[test]
@@ -7531,7 +8846,11 @@ fn json_sections_name_their_check_and_its_finding_kind() {
 #[test]
 fn audit_can_skip_a_check_and_says_which() {
     let out = String::from_utf8_lossy(&ur_stdout_allow_findings(&[
-        "--root", FIXTURE, "audit", "--skip", "error-swallows,dead-code",
+        "--root",
+        FIXTURE,
+        "audit",
+        "--skip",
+        "error-swallows,dead-code",
     ]))
     .into_owned();
     assert!(
@@ -7590,8 +8909,14 @@ fn the_highest_volume_check_is_capped_like_every_other_long_section() {
     // gave up on the battery.
     let out = ur_stdout_allow_findings(&["--root", FIXTURE, "audit", "--only", "error-swallows"]);
     let s = String::from_utf8_lossy(&out);
-    let rows = s.lines().filter(|l| l.starts_with(".") || l.starts_with("let-_")).count();
-    assert!(rows <= 40, "expected the section capped at 40, got {rows} rows");
+    let rows = s
+        .lines()
+        .filter(|l| l.starts_with(".") || l.starts_with("let-_"))
+        .count();
+    assert!(
+        rows <= 40,
+        "expected the section capped at 40, got {rows} rows"
+    );
 }
 
 // ── the tier a ranked check gates on, askable ─────────────────────────────
@@ -7618,7 +8943,10 @@ fn a_score_floor_is_reported_not_silently_applied() {
 
 #[test]
 fn clones_takes_a_min_score_too() {
-    let out = ur().args(["--root", FIXTURE, "clones", "--min-score", "0.99"]).output().unwrap();
+    let out = ur()
+        .args(["--root", FIXTURE, "clones", "--min-score", "0.99"])
+        .output()
+        .unwrap();
     assert!(out.status.success() || out.status.code() == Some(1));
     for line in rows_of(&out.stdout) {
         let score: f64 = line.split('\t').nth(1).unwrap().parse().unwrap();
@@ -7635,7 +8963,13 @@ fn a_fallback_that_substitutes_another_value_outranks_one_that_defaults() {
     // scored 0.35 — below the gate — so the ranking buried its own true
     // positive. The fixture's `unwrap_or_else(|_| "/tmp".to_string())` is the
     // control: a constant, however many calls it is spelled with.
-    let out = ur_stdout(&["--root", TEST_CRATE_FIXTURE, "--scope", "all", "error-swallows"]);
+    let out = ur_stdout(&[
+        "--root",
+        TEST_CRATE_FIXTURE,
+        "--scope",
+        "all",
+        "error-swallows",
+    ]);
     let s = String::from_utf8_lossy(&out);
     let row = s
         .lines()
@@ -7654,11 +8988,17 @@ fn a_fallback_that_substitutes_another_value_outranks_one_that_defaults() {
 fn unwrapping_a_parse_of_external_input_outranks_an_in_process_expect() {
     let out = ur_stdout(&["--root", ARITH_FIXTURE, "panics"]);
     let s = String::from_utf8_lossy(&out);
-    assert!(s.contains("port_of"), "the parse unwrap must be reported:\n{s}");
+    assert!(
+        s.contains("port_of"),
+        "the parse unwrap must be reported:\n{s}"
+    );
     let row = s.lines().find(|l| l.contains("port_of")).unwrap();
     let score: f64 = row.split('\t').nth(1).unwrap().parse().unwrap();
     assert!(score >= 0.55, "unwrapping a parse must gate: {row}");
-    assert!(row.contains("decode"), "and be classified by what it asserted: {row}");
+    assert!(
+        row.contains("decode"),
+        "and be classified by what it asserted: {row}"
+    );
 }
 
 #[test]
@@ -7670,7 +9010,10 @@ fn a_shipped_todo_gates_on_its_own() {
         .find(|l| l.starts_with("todo!") && l.contains("route"))
         .expect("fixture has a reachable one");
     let score: f64 = row.split('\t').nth(1).unwrap().parse().unwrap();
-    assert!(score >= 0.55, "a shipped todo! is a crash on a reachable path: {row}");
+    assert!(
+        score >= 0.55,
+        "a shipped todo! is a crash on a reachable path: {row}"
+    );
 }
 
 /// A `todo!()` that *is* the whole body is unwritten work, not a shipped
@@ -7692,7 +9035,8 @@ fn a_stub_body_is_listed_but_does_not_gate() {
     // And the distinction is the body, not the macro: the reachable arm in the
     // same fixture keeps its score.
     assert!(
-        s.lines().any(|l| l.starts_with("todo!") && l.contains("route")),
+        s.lines()
+            .any(|l| l.starts_with("todo!") && l.contains("route")),
         "the reachable todo! must survive the same run:\n{s}"
     );
 }
@@ -7723,22 +9067,34 @@ fn one_raw_operator_among_saturating_siblings_is_reported() {
     let out = ur_stdout(&["--root", ARITH_FIXTURE, "arith-drift"]);
     let s = String::from_utf8_lossy(&out);
     assert!(s.contains("corrected_age"), "{s}");
-    assert!(s.starts_with("add\t0.75"), "three checked, one raw = 0.75:\n{s}");
-    assert!(s.contains("saturating_add"), "the row names the sibling to compare against:\n{s}");
+    assert!(
+        s.starts_with("add\t0.75"),
+        "three checked, one raw = 0.75:\n{s}"
+    );
+    assert!(
+        s.contains("saturating_add"),
+        "the row names the sibling to compare against:\n{s}"
+    );
 }
 
 #[test]
 fn a_lone_checked_call_is_not_a_convention() {
     let out = ur_stdout(&["--root", ARITH_FIXTURE, "arith-drift", "--min-score", "0.0"]);
     let s = String::from_utf8_lossy(&out);
-    assert!(!s.contains("lone_checked"), "one call is not a majority to differ from:\n{s}");
+    assert!(
+        !s.contains("lone_checked"),
+        "one call is not a majority to differ from:\n{s}"
+    );
 }
 
 #[test]
 fn string_concatenation_is_not_arithmetic_drift() {
     let out = ur_stdout(&["--root", ARITH_FIXTURE, "arith-drift", "--min-score", "0.0"]);
     let s = String::from_utf8_lossy(&out);
-    assert!(!s.contains("\tlabel\t"), "`String + &str` has no checked sibling:\n{s}");
+    assert!(
+        !s.contains("\tlabel\t"),
+        "`String + &str` has no checked sibling:\n{s}"
+    );
 }
 
 #[test]
@@ -7777,9 +9133,18 @@ fn a_stream_that_never_watches_stop_holds_a_graceful_shutdown_open() {
     let s = shutdown_rows();
     let row = shutdown_row(&s, "stream-holds-shutdown", "Revocations::watch")
         .unwrap_or_else(|| panic!("the revocation stream must be reported:\n{s}"));
-    assert!(row.contains("\t0.90\t"), "no deadline is the gating tier:\n{row}");
-    assert!(row.contains("grpc.rs:8"), "the row names the shutdown that waits:\n{row}");
-    assert!(shutdown_row(&s, "stream-holds-shutdown", "events").is_some(), "SSE too:\n{s}");
+    assert!(
+        row.contains("\t0.90\t"),
+        "no deadline is the gating tier:\n{row}"
+    );
+    assert!(
+        row.contains("grpc.rs:8"),
+        "the row names the shutdown that waits:\n{row}"
+    );
+    assert!(
+        shutdown_row(&s, "stream-holds-shutdown", "events").is_some(),
+        "SSE too:\n{s}"
+    );
 }
 
 /// The repair, and the shapes that hold nothing open, must stay quiet: a
@@ -7805,10 +9170,16 @@ fn a_server_that_handles_ctrl_c_and_not_sigterm_is_reported() {
         .unwrap_or_else(|| panic!("laptop.rs handles ctrl_c only:\n{s}"));
     assert!(row.contains("\t0.90\t"), "{row}");
     // The gRPC binary handles both, through a helper `main` calls.
-    assert!(!s.contains("bin::grpc::main"), "on_terminate handles SIGTERM:\n{s}");
+    assert!(
+        !s.contains("bin::grpc::main"),
+        "on_terminate handles SIGTERM:\n{s}"
+    );
     // actix-web's HttpServer installs its own SIGTERM handling.
     assert!(!s.contains("bin::actix"), "{s}");
-    assert!(shutdown_row(&s, "no-signal", "bin::bare::main").is_some(), "{s}");
+    assert!(
+        shutdown_row(&s, "no-signal", "bin::bare::main").is_some(),
+        "{s}"
+    );
 }
 
 /// A fn's own signature is not a call. `fn main(` read as a call to `main`
@@ -7817,8 +9188,14 @@ fn a_server_that_handles_ctrl_c_and_not_sigterm_is_reported() {
 #[test]
 fn one_binarys_signal_handler_does_not_cover_another() {
     let s = shutdown_rows();
-    assert!(shutdown_row(&s, "sigint-only", "bin::laptop::main").is_some(), "{s}");
-    assert!(shutdown_row(&s, "no-signal", "bin::bare::main").is_some(), "{s}");
+    assert!(
+        shutdown_row(&s, "sigint-only", "bin::laptop::main").is_some(),
+        "{s}"
+    );
+    assert!(
+        shutdown_row(&s, "no-signal", "bin::bare::main").is_some(),
+        "{s}"
+    );
 }
 
 #[test]
@@ -7829,10 +9206,19 @@ fn loops_that_outlive_the_stop_signal_are_reported() {
     assert!(blind.contains("\t0.50\t"), "{blind}");
     let retry = shutdown_row(&s, "stop-blind-loop", "bin::worker::connect_until_up")
         .unwrap_or_else(|| panic!("{s}"));
-    assert!(retry.contains("\t0.30\t"), "a loop with an exit of its own ranks lower:\n{retry}");
-    assert!(!s.contains("careful_rounds"), "a select! arm on `stop` reads it:\n{s}");
+    assert!(
+        retry.contains("\t0.30\t"),
+        "a loop with an exit of its own ranks lower:\n{retry}"
+    );
+    assert!(
+        !s.contains("careful_rounds"),
+        "a select! arm on `stop` reads it:\n{s}"
+    );
     // One `spawn_blocking` loop has no exit; the other breaks.
-    let blocking: Vec<&str> = s.lines().filter(|l| l.starts_with("blocking-forever\t")).collect();
+    let blocking: Vec<&str> = s
+        .lines()
+        .filter(|l| l.starts_with("blocking-forever\t"))
+        .collect();
     assert_eq!(blocking.len(), 1, "{s}");
     assert!(blocking[0].contains("worker.rs:11"), "{s}");
 }
@@ -7843,7 +9229,10 @@ fn loops_that_outlive_the_stop_signal_are_reported() {
 #[test]
 fn a_stream_behind_a_type_alias_fed_by_a_spawned_helper_is_reported() {
     let s = shutdown_rows();
-    assert!(shutdown_row(&s, "stream-holds-shutdown", "Feed::subscribe").is_some(), "{s}");
+    assert!(
+        shutdown_row(&s, "stream-holds-shutdown", "Feed::subscribe").is_some(),
+        "{s}"
+    );
 }
 
 /// A stream that yields one reply and ends holds a shutdown no longer than a
@@ -7860,7 +9249,10 @@ fn a_one_shot_stream_is_not_reported() {
 #[test]
 fn a_handler_behind_an_associated_fn_counts() {
     let s = shutdown_rows();
-    assert!(!s.contains("bin::chassis"), "Shutdown::on_signal handles SIGTERM:\n{s}");
+    assert!(
+        !s.contains("bin::chassis"),
+        "Shutdown::on_signal handles SIGTERM:\n{s}"
+    );
 }
 
 /// `Some("serve") => serve_http()`: a call after `=>` is a call. Treating a
@@ -7868,7 +9260,10 @@ fn a_handler_behind_an_associated_fn_counts() {
 #[test]
 fn a_server_reached_through_a_match_arm_is_followed() {
     let s = shutdown_rows();
-    assert!(shutdown_row(&s, "no-signal", "bin::dispatch::serve_http").is_some(), "{s}");
+    assert!(
+        shutdown_row(&s, "no-signal", "bin::dispatch::serve_http").is_some(),
+        "{s}"
+    );
 }
 
 /// A spawned task is cancelled when `main` returns, so its loop cannot make a
@@ -7886,13 +9281,23 @@ fn a_spawned_loop_and_a_batch_drain_are_not_reported() {
 #[test]
 fn audit_gates_shutdown_on_its_top_tier() {
     let out = ur()
-        .args(["--root", SHUTDOWN_FIXTURE, "--all-stdout", "audit", "--only", "shutdown"])
+        .args([
+            "--root",
+            SHUTDOWN_FIXTURE,
+            "--all-stdout",
+            "audit",
+            "--only",
+            "shutdown",
+        ])
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(1), "four rows gate");
     let s = String::from_utf8_lossy(&out.stdout);
     assert!(s.contains("audit: 4 gating"), "{s}");
-    assert!(!s.contains("connect_until_up"), "0.30 is below the audit floor:\n{s}");
+    assert!(
+        !s.contains("connect_until_up"),
+        "0.30 is below the audit floor:\n{s}"
+    );
 }
 
 #[test]
@@ -7917,7 +9322,11 @@ pub async fn events(State(s): State<AppState>) -> Sse<impl Stream> {
     )
     .unwrap();
     let out = ur_stdout(&["--root", dir.to_str().unwrap(), "shutdown"]);
-    assert!(rows_of(&out).is_empty(), "{}", String::from_utf8_lossy(&out));
+    assert!(
+        rows_of(&out).is_empty(),
+        "{}",
+        String::from_utf8_lossy(&out)
+    );
 }
 
 // ── scope: test-support crates ────────────────────────────────────────────
@@ -7974,7 +9383,10 @@ fn what_a_dev_dependency_depends_on_stays_in_the_production_scope() {
     let inv = String::from_utf8_lossy(&ur_stdout(&["--root", root, "inventory"])).into_owned();
     assert!(inv.contains("store_fn"), "the store is production:\n{inv}");
     assert!(inv.contains("other_fn"), "{inv}");
-    assert!(!inv.contains("sim_fn"), "the simulation is test support:\n{inv}");
+    assert!(
+        !inv.contains("sim_fn"),
+        "the simulation is test support:\n{inv}"
+    );
     let out = ur_all(&["--root", root, "audit"]);
     assert!(
         out.contains("not scanned, as test-support crate(s): sim (`--scope all` scans them)"),
@@ -8001,7 +9413,14 @@ fn the_scope_note_names_the_crates_it_removed_and_why() {
     // `crates/foo-test/src/lib.rs`. Naming the crates also makes the verdict
     // falsifiable: a crate listed here that the reader knows is production is
     // a bug report, where a bare count is not.
-    let err = ur_all(&["--root", TEST_CRATE_FIXTURE, "--scope", "production", "callers", "load"]);
+    let err = ur_all(&[
+        "--root",
+        TEST_CRATE_FIXTURE,
+        "--scope",
+        "production",
+        "callers",
+        "load",
+    ]);
     assert!(err.contains("sample-test-utils"), "{err}");
     assert!(err.contains("test-support crates"), "{err}");
     // The one it kept must not be named as removed.
@@ -8037,8 +9456,14 @@ fn a_reader_that_closes_the_pipe_does_not_crash_the_run() {
     drop(child.stdout.take());
     let out = child.wait_with_output().unwrap();
     let err = String::from_utf8_lossy(&out.stderr);
-    assert!(!err.contains("panicked"), "panicked on a closed pipe:\n{err}");
-    assert!(!err.contains("Broken pipe"), "leaked the pipe error:\n{err}");
+    assert!(
+        !err.contains("panicked"),
+        "panicked on a closed pipe:\n{err}"
+    );
+    assert!(
+        !err.contains("Broken pipe"),
+        "leaked the pipe error:\n{err}"
+    );
     assert_eq!(
         out.status.code(),
         Some(0),
@@ -8058,7 +9483,10 @@ fn a_root_inside_a_workspace_names_the_crates_it_leaves_out() {
     let out = ur_all(&["--root", &root, "--scope", "all", "inventory"]);
     assert!(out.contains("inside the Cargo workspace"), "{out}");
     for missed in ["sample-fixtures", "sample-test-utils", "sample-tests"] {
-        assert!(out.contains(missed), "expected {missed} named as left out:\n{out}");
+        assert!(
+            out.contains(missed),
+            "expected {missed} named as left out:\n{out}"
+        );
     }
     // The line exists to hand over the `-r` the reader should have typed, so
     // it has to be a path they could paste.
@@ -8112,7 +9540,14 @@ fn the_note_does_not_claim_a_dependency_edge_it_never_saw() {
     std::fs::write(dir.join("harness/src/lib.rs"), "pub fn rig() {}\n").unwrap();
 
     let out = ur()
-        .args(["--root", dir.to_str().unwrap(), "--scope", "production", "callers", "ship"])
+        .args([
+            "--root",
+            dir.to_str().unwrap(),
+            "--scope",
+            "production",
+            "callers",
+            "ship",
+        ])
         .output()
         .unwrap();
     let err = all_output(&out);
@@ -8210,7 +9645,12 @@ pub mod beta {
 fn contract_drift_phase_one_never_emits_the_body() {
     let dir = contract_fixture("contract-blindfold");
     let out = ur()
-        .args(["--root", dir.to_str().unwrap(), "contract-drift", "resolve_scope"])
+        .args([
+            "--root",
+            dir.to_str().unwrap(),
+            "contract-drift",
+            "resolve_scope",
+        ])
         .output()
         .unwrap();
     let all = format!(
@@ -8325,7 +9765,10 @@ fn contract_drift_json_marks_the_body_withheld() {
         out.contains("\"body\": \"withheld\""),
         "a JSON consumer must be able to assert which phase this is:\n{out}"
     );
-    assert!(!out.contains("BODY_SENTINEL_ZQX"), "JSON leaked the body:\n{out}");
+    assert!(
+        !out.contains("BODY_SENTINEL_ZQX"),
+        "JSON leaked the body:\n{out}"
+    );
 }
 
 /// The `--top` cut here is not the global one — these rows were chosen to be
@@ -8376,7 +9819,13 @@ pub fn c() -> usize { walk(5) }
     )
     .unwrap();
     let out = ur()
-        .args(["--root", dir.to_str().unwrap(), "contract-drift", "walk", "--no-bodies"])
+        .args([
+            "--root",
+            dir.to_str().unwrap(),
+            "contract-drift",
+            "walk",
+            "--no-bodies",
+        ])
         .output()
         .unwrap();
     let all = format!(
@@ -8410,7 +9859,12 @@ pub fn c3() { b::run(); unique_target(3); }
     )
     .unwrap();
     let out = ur()
-        .args(["--root", dir.to_str().unwrap(), "contract-drift", "--candidates"])
+        .args([
+            "--root",
+            dir.to_str().unwrap(),
+            "contract-drift",
+            "--candidates",
+        ])
         .output()
         .unwrap();
     let all = format!(
@@ -8418,7 +9872,10 @@ pub fn c3() { b::run(); unique_target(3); }
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
-    assert!(all.contains("unique_target"), "the attributable fn should rank:\n{all}");
+    assert!(
+        all.contains("unique_target"),
+        "the attributable fn should rank:\n{all}"
+    );
     assert!(
         all.contains("more than one definition here"),
         "skipping same-named fns must be disclosed:\n{all}"
@@ -8490,19 +9947,18 @@ pub struct S {
 
     // Impl headers: four impls, four distinct qpaths.
     let impls = rows_of(&ur_stdout(&["--root", root, "impls"]));
-    let headers: std::collections::BTreeSet<&str> =
-        impls.iter().map(|l| l.split('\t').nth(2).unwrap()).collect();
-    assert_eq!(
-        headers.len(),
-        4,
-        "impl headers collided: {:?}",
-        headers
-    );
+    let headers: std::collections::BTreeSet<&str> = impls
+        .iter()
+        .map(|l| l.split('\t').nth(2).unwrap())
+        .collect();
+    assert_eq!(headers.len(), 4, "impl headers collided: {:?}", headers);
 
     // Field types: eight fields, eight distinct renderings.
     let fields = rows_of(&ur_stdout(&["--root", root, "fields", "S"]));
-    let tys: std::collections::BTreeSet<&str> =
-        fields.iter().map(|l| l.split('\t').nth(2).unwrap()).collect();
+    let tys: std::collections::BTreeSet<&str> = fields
+        .iter()
+        .map(|l| l.split('\t').nth(2).unwrap())
+        .collect();
     assert_eq!(tys.len(), 8, "field types collided: {:?}", tys);
 
     // And the renderings are informative, not merely distinct.
@@ -8554,7 +10010,8 @@ pub mod b {
 }
 
 fn caller_count(root: &str, target: &str) -> usize {
-    let out = ur().args(["--root", root, "contract-drift", target, "--no-bodies"])
+    let out = ur()
+        .args(["--root", root, "contract-drift", target, "--no-bodies"])
         .output()
         .unwrap();
     let all = format!(
@@ -8675,13 +10132,24 @@ fn a_qualified_target_with_no_literal_call_sites_says_why_it_is_zero() {
 fn candidate_names_round_trip_back_into_the_command() {
     let dir = qualified_fixture("cd-roundtrip");
     let root = dir.to_str().unwrap();
-    let listing = ur_stdout(&["--root", root, "contract-drift", "--candidates", "--min-callers", "1"]);
+    let listing = ur_stdout(&[
+        "--root",
+        root,
+        "contract-drift",
+        "--candidates",
+        "--min-callers",
+        "1",
+    ]);
     let names: Vec<String> = rows_of(&listing)
         .iter()
         .filter(|l| l.starts_with('0') || l.starts_with('1'))
         .filter_map(|l| l.split('\t').nth(2).map(str::to_string))
         .collect();
-    assert!(!names.is_empty(), "no candidates: {}", String::from_utf8_lossy(&listing));
+    assert!(
+        !names.is_empty(),
+        "no candidates: {}",
+        String::from_utf8_lossy(&listing)
+    );
     for n in &names {
         assert!(
             caller_count(root, n) > 0,
@@ -8700,7 +10168,8 @@ fn callers_reports_a_partial_qualified_match_only_when_the_name_is_unambiguous()
     // `svg::n` now resolves to the item, so all four sites are found and there
     // is no shortfall left to warn about — parity with `contract-drift` is the
     // point, and a warning here would mean the resolution had failed.
-    let out = ur().args(["--root", dir.to_str().unwrap(), "callers", "svg::n"])
+    let out = ur()
+        .args(["--root", dir.to_str().unwrap(), "callers", "svg::n"])
         .output()
         .unwrap();
     let s = String::from_utf8_lossy(&out.stderr);
@@ -8711,7 +10180,8 @@ fn callers_reports_a_partial_qualified_match_only_when_the_name_is_unambiguous()
 
     // `new` is defined on several types in the sample fixture, so the sites the
     // qualified form skipped belong to the others — the narrow answer is right.
-    let noisy = ur().args(["--root", FIXTURE, "callers", "Document::new"])
+    let noisy = ur()
+        .args(["--root", FIXTURE, "callers", "Document::new"])
         .output()
         .unwrap();
     let n = String::from_utf8_lossy(&noisy.stdout);
@@ -8751,7 +10221,11 @@ pub mod raster {
     // are a method on `f64` and must not appear.
     assert_eq!(caller_count(root, "trace::round"), 2);
     let out = String::from_utf8_lossy(&ur_stdout(&[
-        "--root", root, "contract-drift", "trace::round", "--no-bodies",
+        "--root",
+        root,
+        "contract-drift",
+        "trace::round",
+        "--no-bodies",
     ]))
     .into_owned();
     assert!(
@@ -8787,7 +10261,11 @@ pub mod other {
     )
     .unwrap();
     let out = String::from_utf8_lossy(&ur_stdout(&[
-        "--root", dir.to_str().unwrap(), "contract-drift", "inner::helper", "--no-bodies",
+        "--root",
+        dir.to_str().unwrap(),
+        "contract-drift",
+        "inner::helper",
+        "--no-bodies",
     ]))
     .into_owned();
     assert!(
@@ -8804,11 +10282,18 @@ pub mod other {
 fn the_withheld_note_names_the_ways_around_it() {
     let dir = contract_fixture("cd-bypass");
     let out = String::from_utf8_lossy(&ur_stdout(&[
-        "--root", dir.to_str().unwrap(), "contract-drift", "resolve_scope", "--no-bodies",
+        "--root",
+        dir.to_str().unwrap(),
+        "contract-drift",
+        "resolve_scope",
+        "--no-bodies",
     ]))
     .into_owned();
     for bypass in ["show", "sed", "cat"] {
-        assert!(out.contains(bypass), "the note must name `{bypass}`:\n{out}");
+        assert!(
+            out.contains(bypass),
+            "the note must name `{bypass}`:\n{out}"
+        );
     }
 }
 
@@ -8873,7 +10358,11 @@ pub fn wrapped(v: &[u32]) -> Vec<Option<u64>> {
     let root = dir.to_str().unwrap();
     assert_eq!(caller_count(root, "widen"), 2, "both `.map(widen)` uses");
     let out = String::from_utf8_lossy(&ur_stdout(&[
-        "--root", root, "contract-drift", "widen", "--no-bodies",
+        "--root",
+        root,
+        "contract-drift",
+        "widen",
+        "--no-bodies",
     ]))
     .into_owned();
     assert!(
@@ -8882,7 +10371,10 @@ pub fn wrapped(v: &[u32]) -> Vec<Option<u64>> {
     );
     // `.map(Some)` is a constructor, not a use of anything this tree defines.
     // (The "no such fn" note is itself stdout, so assert on the count.)
-    let some = ur().args(["--root", root, "callers", "Some"]).output().unwrap();
+    let some = ur()
+        .args(["--root", root, "callers", "Some"])
+        .output()
+        .unwrap();
     // The count is the summary line, which lives on stderr.
     let s = String::from_utf8_lossy(&some.stderr);
     assert!(
@@ -8913,18 +10405,29 @@ pub mod u {
 "#,
     )
     .unwrap();
-    let out = ur().args([
-        "--root", dir.to_str().unwrap(), "co-call", "g::lock", "g::unlock",
-    ])
-    .output()
-    .unwrap();
+    let out = ur()
+        .args([
+            "--root",
+            dir.to_str().unwrap(),
+            "co-call",
+            "g::lock",
+            "g::unlock",
+        ])
+        .output()
+        .unwrap();
     let s = format!(
         "{}{}",
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
-    assert!(s.contains("1 call both"), "the qualified pair must resolve:\n{s}");
-    assert!(s.contains("1 call A-not-B"), "the asymmetry must be found:\n{s}");
+    assert!(
+        s.contains("1 call both"),
+        "the qualified pair must resolve:\n{s}"
+    );
+    assert!(
+        s.contains("1 call A-not-B"),
+        "the asymmetry must be found:\n{s}"
+    );
 }
 
 /// `--top 0` capped at zero here and meant "all of it" in `contract-drift`, so
@@ -8962,11 +10465,21 @@ mod tests {
     )
     .unwrap();
     let out = String::from_utf8_lossy(&ur_stdout(&[
-        "--root", dir.to_str().unwrap(), "dead-code", "--scope", "all",
+        "--root",
+        dir.to_str().unwrap(),
+        "dead-code",
+        "--scope",
+        "all",
     ]))
     .into_owned();
-    assert!(out.contains("genuinely_dead"), "real dead code must survive:\n{out}");
-    assert!(!out.contains("a_test"), "a #[test] fn is called by the harness:\n{out}");
+    assert!(
+        out.contains("genuinely_dead"),
+        "real dead code must survive:\n{out}"
+    );
+    assert!(
+        !out.contains("a_test"),
+        "a #[test] fn is called by the harness:\n{out}"
+    );
     assert!(!out.contains("another_test"), "{out}");
 }
 
@@ -8979,12 +10492,21 @@ fn contract_drift_reports_the_scope_gap() {
     let dir = scratch("cd-scope-gap");
     std::fs::create_dir_all(dir.join("tests")).unwrap();
     std::fs::write(dir.join("src/lib.rs"), "pub fn target(x: u32) -> u32 { x }\npub fn a() -> u32 { target(1) }\npub fn b() -> u32 { target(2) }\n").unwrap();
-    std::fs::write(dir.join("tests/it.rs"), "#[test]\nfn t() { assert_eq!(demo::target(3), 3); }\n").unwrap();
-    let out = ur().args([
-        "--root", dir.to_str().unwrap(), "contract-drift", "target", "--no-bodies",
-    ])
-    .output()
+    std::fs::write(
+        dir.join("tests/it.rs"),
+        "#[test]\nfn t() { assert_eq!(demo::target(3), 3); }\n",
+    )
     .unwrap();
+    let out = ur()
+        .args([
+            "--root",
+            dir.to_str().unwrap(),
+            "contract-drift",
+            "target",
+            "--no-bodies",
+        ])
+        .output()
+        .unwrap();
     let err = all_output(&out);
     assert!(
         err.contains("`--scope all` adds") && err.contains("test file(s)"),
@@ -9001,9 +10523,18 @@ fn contract_drift_reports_the_scope_gap() {
 #[test]
 fn the_waiver_aware_list_matches_what_the_commands_actually_do() {
     let named = [
-        "audit", "builder-drift", "casts", "clones", "config-drift",
-        "conversion-pairs", "dead-code", "divergence", "enum-coverage",
-        "error-swallows", "stringly", "waivers",
+        "audit",
+        "builder-drift",
+        "casts",
+        "clones",
+        "config-drift",
+        "conversion-pairs",
+        "dead-code",
+        "divergence",
+        "enum-coverage",
+        "error-swallows",
+        "stringly",
+        "waivers",
     ];
     for cmd in named {
         let out = ur()
@@ -9172,8 +10703,14 @@ fn callers_matches_ground_truth_on_every_call_shape() {
         // is the set the tool asserts, not the set it offers for review.
         let out = ur()
             .args([
-                "--root", dir.to_str().unwrap(), "callers", g.query,
-                "--scope", "all", "--min-confidence", "resolved",
+                "--root",
+                dir.to_str().unwrap(),
+                "callers",
+                g.query,
+                "--scope",
+                "all",
+                "--min-confidence",
+                "resolved",
             ])
             .output()
             .unwrap();
@@ -9184,7 +10721,13 @@ fn callers_matches_ground_truth_on_every_call_shape() {
         );
         let got: usize = all
             .lines()
-            .find_map(|l| l.strip_prefix('(')?.split(" call site").next()?.parse().ok())
+            .find_map(|l| {
+                l.strip_prefix('(')?
+                    .split(" call site")
+                    .next()?
+                    .parse()
+                    .ok()
+            })
             .unwrap_or_else(|| panic!("no count for {}:\n{all}", g.query));
         assert_eq!(
             got, g.expect,
@@ -9203,8 +10746,15 @@ fn contract_drift_matches_ground_truth_less_its_stated_exclusion() {
         let root = dir.to_str().unwrap();
         let out = ur()
             .args([
-                "--root", root, "contract-drift", g.query, "--no-bodies",
-                "--scope", "all", "--min-confidence", "resolved",
+                "--root",
+                root,
+                "contract-drift",
+                g.query,
+                "--no-bodies",
+                "--scope",
+                "all",
+                "--min-confidence",
+                "resolved",
             ])
             .output()
             .unwrap();
@@ -9215,7 +10765,13 @@ fn contract_drift_matches_ground_truth_less_its_stated_exclusion() {
         );
         let got: usize = all
             .lines()
-            .find_map(|l| l.strip_prefix('(')?.split(" caller(s)").next()?.parse().ok())
+            .find_map(|l| {
+                l.strip_prefix('(')?
+                    .split(" caller(s)")
+                    .next()?
+                    .parse()
+                    .ok()
+            })
             .unwrap_or(0);
         let recursive: usize = all
             .split("recursive call site(s) excluded")
@@ -9227,7 +10783,10 @@ fn contract_drift_matches_ground_truth_less_its_stated_exclusion() {
             got + recursive,
             g.expect,
             "{} — contract-drift saw {} + {} recursive, ground truth is {}:\n{all}",
-            g.what, got, recursive, g.expect
+            g.what,
+            got,
+            recursive,
+            g.expect
         );
     }
 }
@@ -9240,17 +10799,33 @@ fn the_ground_truth_harness_would_notice_a_wrong_answer() {
     let dir = ground_truth_root(99, g);
     let out = ur()
         .args([
-            "--root", dir.to_str().unwrap(), "callers", g.query,
-            "--scope", "all", "--min-confidence", "resolved",
+            "--root",
+            dir.to_str().unwrap(),
+            "callers",
+            g.query,
+            "--scope",
+            "all",
+            "--min-confidence",
+            "resolved",
         ])
         .output()
         .unwrap();
     let all = String::from_utf8_lossy(&out.stderr);
     let got: usize = all
         .lines()
-        .find_map(|l| l.strip_prefix('(')?.split(" call site").next()?.parse().ok())
+        .find_map(|l| {
+            l.strip_prefix('(')?
+                .split(" call site")
+                .next()?
+                .parse()
+                .ok()
+        })
         .unwrap();
-    assert_ne!(got, g.expect + 1, "the harness must read a real count, not a constant");
+    assert_ne!(
+        got,
+        g.expect + 1,
+        "the harness must read a real count, not a constant"
+    );
     assert_eq!(got, g.expect);
 }
 
@@ -9320,7 +10895,10 @@ fn an_invariant_with_no_probes_reports_none_not_ok() {
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
-    assert!(all.contains("none"), "an empty probe set must not read `ok`:\n{all}");
+    assert!(
+        all.contains("none"),
+        "an empty probe set must not read `ok`:\n{all}"
+    );
     assert!(
         all.contains("examined nothing"),
         "and it must say so out loud:\n{all}"
@@ -9349,7 +10927,13 @@ pub mod b {
     )
     .unwrap();
     let out = ur()
-        .args(["--root", dir.to_str().unwrap(), "self-check", "--probes", "0"])
+        .args([
+            "--root",
+            dir.to_str().unwrap(),
+            "self-check",
+            "--probes",
+            "0",
+        ])
         .output()
         .unwrap();
     let all = format!(
@@ -9377,7 +10961,14 @@ fn leads_are_reported_without_failing_the_run() {
     )
     .unwrap();
     let out = ur()
-        .args(["--root", dir.to_str().unwrap(), "self-check", "--probes", "0", "--leads"])
+        .args([
+            "--root",
+            dir.to_str().unwrap(),
+            "self-check",
+            "--probes",
+            "0",
+            "--leads",
+        ])
         .output()
         .unwrap();
     assert!(
@@ -9428,7 +11019,8 @@ fn a_local_binding_in_argument_position_is_not_a_call_site() {
         );
     }
     assert!(
-        notes.contains("name a *local* binding of `logfile`") || s.contains("name a *local* binding of `logfile`"),
+        notes.contains("name a *local* binding of `logfile`")
+            || s.contains("name a *local* binding of `logfile`"),
         "the demotion must say why it happened:\n{notes}{s}"
     );
 }
@@ -9447,7 +11039,14 @@ fn a_genuine_fn_reference_survives_the_shadow_check() {
         ("helpers::logfile", "the_head_of_a_for_loop_is_not_shadowed"),
     ] {
         let out = ur()
-            .args(["--root", FIXTURE, "callers", target, "--min-confidence", "resolved"])
+            .args([
+                "--root",
+                FIXTURE,
+                "callers",
+                target,
+                "--min-confidence",
+                "resolved",
+            ])
             .output()
             .unwrap();
         let s = String::from_utf8_lossy(&out.stdout);
@@ -9464,16 +11063,29 @@ fn a_genuine_fn_reference_survives_the_shadow_check() {
 fn min_confidence_resolved_drops_the_shadowed_rows() {
     let out = ur()
         .args([
-            "--root", FIXTURE, "callers", "helpers::logfile",
-            "--min-confidence", "resolved",
+            "--root",
+            FIXTURE,
+            "callers",
+            "helpers::logfile",
+            "--min-confidence",
+            "resolved",
         ])
         .output()
         .unwrap();
     let s = String::from_utf8_lossy(&out.stdout);
-    for shape in ["by_parameter", "by_let", "by_match_arm", "by_for_pattern", "by_if_let"] {
+    for shape in [
+        "by_parameter",
+        "by_let",
+        "by_match_arm",
+        "by_for_pattern",
+        "by_if_let",
+    ] {
         assert!(!s.contains(shape), "`{shape}` must be filtered out:\n{s}");
     }
-    assert!(s.contains("calls_the_item"), "the real caller must remain:\n{s}");
+    assert!(
+        s.contains("calls_the_item"),
+        "the real caller must remain:\n{s}"
+    );
 }
 
 /// `contract-drift` is where a fake caller set does the most damage — the whole
@@ -9482,7 +11094,13 @@ fn min_confidence_resolved_drops_the_shadowed_rows() {
 #[test]
 fn contract_drift_applies_the_same_shadow_check_and_names_it() {
     let out = ur()
-        .args(["--root", FIXTURE, "contract-drift", "helpers::logfile", "--no-bodies"])
+        .args([
+            "--root",
+            FIXTURE,
+            "contract-drift",
+            "helpers::logfile",
+            "--no-bodies",
+        ])
         .output()
         .unwrap();
     let all = format!(
@@ -9494,7 +11112,10 @@ fn contract_drift_applies_the_same_shadow_check_and_names_it() {
         all.contains("name a *local* binding of `logfile`"),
         "contract-drift must name the reason its rows were demoted:\n{all}"
     );
-    let rows: Vec<&str> = all.lines().filter(|l| l.contains("by_parameter\t")).collect();
+    let rows: Vec<&str> = all
+        .lines()
+        .filter(|l| l.contains("by_parameter\t"))
+        .collect();
     assert!(
         rows.iter().all(|r| r.starts_with("heuristic")),
         "a shadowed caller row must not be `resolved`:\n{rows:?}"
@@ -9518,7 +11139,10 @@ fn self_check_audits_the_walk_against_an_independent_binder_scan() {
         .find(|l| l.contains("no-site-is-a-shadowed-binding"))
         .unwrap_or_else(|| panic!("the invariant must appear in the report:\n{s}"));
     let cols: Vec<&str> = row.split('\t').collect();
-    assert_eq!(cols[0], "ok", "the invariant must hold on the fixture:\n{row}");
+    assert_eq!(
+        cols[0], "ok",
+        "the invariant must hold on the fixture:\n{row}"
+    );
     assert_ne!(
         cols[2], "0",
         "an invariant that examined nothing has not passed:\n{row}"
@@ -9535,7 +11159,14 @@ fn self_check_audits_the_walk_against_an_independent_binder_scan() {
 #[test]
 fn candidates_do_not_credit_a_free_fn_with_method_calls() {
     let out = ur()
-        .args(["--root", FIXTURE, "contract-drift", "--candidates", "--min-callers", "3"])
+        .args([
+            "--root",
+            FIXTURE,
+            "contract-drift",
+            "--candidates",
+            "--min-callers",
+            "3",
+        ])
         .output()
         .unwrap();
     let s = String::from_utf8_lossy(&out.stdout);
@@ -9555,7 +11186,14 @@ fn candidates_do_not_credit_a_free_fn_with_method_calls() {
 #[test]
 fn candidates_do_not_credit_a_fn_with_its_own_shadowing_locals() {
     let out = ur()
-        .args(["--root", FIXTURE, "contract-drift", "--candidates", "--min-callers", "3"])
+        .args([
+            "--root",
+            FIXTURE,
+            "contract-drift",
+            "--candidates",
+            "--min-callers",
+            "3",
+        ])
         .output()
         .unwrap();
     let s = String::from_utf8_lossy(&out.stdout);
@@ -9575,7 +11213,14 @@ fn candidates_do_not_credit_a_fn_with_its_own_shadowing_locals() {
 #[test]
 fn candidates_still_rank_a_genuine_target() {
     let out = ur()
-        .args(["--root", FIXTURE, "contract-drift", "--candidates", "--min-callers", "3"])
+        .args([
+            "--root",
+            FIXTURE,
+            "contract-drift",
+            "--candidates",
+            "--min-callers",
+            "3",
+        ])
         .output()
         .unwrap();
     let s = String::from_utf8_lossy(&out.stdout);
@@ -9595,7 +11240,12 @@ fn candidates_still_rank_a_genuine_target() {
 /// suggestion list keeps one row per name and picked the wrong copy.
 #[test]
 fn a_qualified_name_resolves_through_a_glob_import() {
-    let s = ur_output_allow_2(&["--root", FIXTURE, "show", "glob_parent::globbed::reaches_the_parent"]);
+    let s = ur_output_allow_2(&[
+        "--root",
+        FIXTURE,
+        "show",
+        "glob_parent::globbed::reaches_the_parent",
+    ]);
     assert!(
         s.contains("glob_parent::reaches_the_parent"),
         "the resolution must name the item, not guess near it:\n{s}"
@@ -9631,9 +11281,21 @@ fn a_suggestion_prefers_the_candidate_under_the_querys_own_module() {
 /// never saw. `--json` named them apart all along; the default format did not.
 #[test]
 fn the_target_row_keeps_one_column_set_in_both_modes() {
-    let withheld = String::from_utf8(ur_stdout(&["--root", FIXTURE, "contract-drift", "shadowing::consume", "--no-bodies"])).unwrap();
+    let withheld = String::from_utf8(ur_stdout(&[
+        "--root",
+        FIXTURE,
+        "contract-drift",
+        "shadowing::consume",
+        "--no-bodies",
+    ]))
+    .unwrap();
     let revealed = String::from_utf8(ur_stdout(&[
-        "--root", FIXTURE, "contract-drift", "shadowing::consume", "--no-bodies", "--reveal",
+        "--root",
+        FIXTURE,
+        "contract-drift",
+        "shadowing::consume",
+        "--no-bodies",
+        "--reveal",
     ]))
     .unwrap();
     let row_of = |s: &str| -> Vec<String> {
@@ -9645,7 +11307,11 @@ fn the_target_row_keeps_one_column_set_in_both_modes() {
             .collect()
     };
     let (w, r) = (row_of(&withheld), row_of(&revealed));
-    assert_eq!(w.len(), r.len(), "the two modes must agree on the shape:\n{w:?}\n{r:?}");
+    assert_eq!(
+        w.len(),
+        r.len(),
+        "the two modes must agree on the shape:\n{w:?}\n{r:?}"
+    );
     // Whichever quantity this mode cannot answer is `—`, never a number in the
     // other one's slot and never a `0` claiming there are none.
     assert_eq!(w[6], "—", "withheld gathers no body line count:\n{w:?}");
@@ -9662,7 +11328,13 @@ fn the_target_row_keeps_one_column_set_in_both_modes() {
 #[test]
 fn the_withheld_span_says_why_it_differs_from_show() {
     let out = ur()
-        .args(["--root", FIXTURE, "contract-drift", "shadowing::consume", "--no-bodies"])
+        .args([
+            "--root",
+            FIXTURE,
+            "contract-drift",
+            "shadowing::consume",
+            "--no-bodies",
+        ])
         .output()
         .unwrap();
     let all = format!(
@@ -9681,12 +11353,24 @@ fn the_withheld_span_says_why_it_differs_from_show() {
 /// above both, not even in that. It also spent two `--top` slots on one caller.
 #[test]
 fn a_caller_body_is_printed_once_however_many_sites_it_has() {
-    let s = String::from_utf8(ur_stdout(&["--root", FIXTURE, "contract-drift", "shadowing::consume"])).unwrap();
+    let s = String::from_utf8(ur_stdout(&[
+        "--root",
+        FIXTURE,
+        "contract-drift",
+        "shadowing::consume",
+    ]))
+    .unwrap();
     let bodies = s.matches("pub fn by_closure_head").count();
-    assert!(bodies <= 1, "expected one copy of each caller body, got {bodies}:\n{s}");
+    assert!(
+        bodies <= 1,
+        "expected one copy of each caller body, got {bodies}:\n{s}"
+    );
     // `the_only_real_caller` is not a caller of `consume`; `by_*` all are, and
     // each must appear exactly once in the header rows.
-    let headers = s.lines().filter(|l| l.starts_with("shadowing::by_parameter\t")).count();
+    let headers = s
+        .lines()
+        .filter(|l| l.starts_with("shadowing::by_parameter\t"))
+        .count();
     assert_eq!(headers, 1, "one header row per caller:\n{s}");
 }
 
@@ -9695,7 +11379,15 @@ fn a_caller_body_is_printed_once_however_many_sites_it_has() {
 /// suggested value must be the one that shows the rest.
 #[test]
 fn the_truncation_hint_names_the_value_that_shows_the_rest() {
-    let s = String::from_utf8(ur_stdout(&["--root", FIXTURE, "show", "control_flow::loopy", "--max-lines", "3"])).unwrap();
+    let s = String::from_utf8(ur_stdout(&[
+        "--root",
+        FIXTURE,
+        "show",
+        "control_flow::loopy",
+        "--max-lines",
+        "3",
+    ]))
+    .unwrap();
     let hint = s
         .lines()
         .find(|l| l.contains("more line(s) to"))
@@ -9810,7 +11502,10 @@ pub mod owner {
         !text.lines().any(|l| l.starts_with("newtype\t")),
         "the waiver on a non-lead member should have retired the cluster:\n{text}"
     );
-    assert!(text.contains("1 waived"), "and be counted as waived:\n{text}");
+    assert!(
+        text.contains("1 waived"),
+        "and be counted as waived:\n{text}"
+    );
 }
 
 /// The suggestion has to name the site it must be attached to. Without it a
@@ -9968,7 +11663,15 @@ pub mod common_b {
     let text = run_in(
         &dir,
         &cache,
-        &["concepts", "--kind", "signature", "--top", "0", "--min-score", "0"],
+        &[
+            "concepts",
+            "--kind",
+            "signature",
+            "--top",
+            "0",
+            "--min-score",
+            "0",
+        ],
     );
     let score = |word: &str| -> f64 {
         text.lines()
@@ -9980,7 +11683,10 @@ pub mod common_b {
             .parse()
             .unwrap()
     };
-    assert!(score("hit") >= 0.70, "the rare signature must gate:\n{text}");
+    assert!(
+        score("hit") >= 0.70,
+        "the rare signature must gate:\n{text}"
+    );
     assert!(
         score("active") < 0.70,
         "a signature nine fns share must not gate:\n{text}"
@@ -10005,11 +11711,20 @@ fn concepts_summary_breaks_the_count_down_by_view() {
     .unwrap();
     let out = ur()
         .env("UNRUSTER_CACHE_DIR", &cache)
-        .args(["--root", dir.to_str().unwrap(), "--all-stdout", "--summary", "concepts"])
+        .args([
+            "--root",
+            dir.to_str().unwrap(),
+            "--all-stdout",
+            "--summary",
+            "concepts",
+        ])
         .output()
         .unwrap();
     let text = String::from_utf8_lossy(&out.stdout).to_string();
-    assert!(text.contains("newtype=1"), "expected a per-view breakdown:\n{text}");
+    assert!(
+        text.contains("newtype=1"),
+        "expected a per-view breakdown:\n{text}"
+    );
     assert!(text.contains("gating"), "…with the gating split:\n{text}");
 }
 
@@ -10066,7 +11781,10 @@ pub mod b {
     assert_eq!(cols[2], "1", "diffs column: {row}");
     // The delta names the drift itself, so the row is checkable without
     // opening either file.
-    assert!(row.contains("users") && row.contains("orders"), "delta: {row}");
+    assert!(
+        row.contains("users") && row.contains("orders"),
+        "delta: {row}"
+    );
 }
 
 /// Six siblings that differ in one literal are one family. All-pairs would be
@@ -10114,7 +11832,11 @@ pub fn b(d: &D) -> R { let x = d.q("two", 1); let y = d.p(x); d.fin(x, y) }
     .unwrap();
     let text = run_in(&dir, &cache, &["near-clones", "--min-tokens", "8"]);
     for line in text.lines().filter(|l| l.contains('\t')) {
-        assert_eq!(line.split('\t').count(), 11, "near-clones row shape: {line}");
+        assert_eq!(
+            line.split('\t').count(),
+            11,
+            "near-clones row shape: {line}"
+        );
     }
 }
 
@@ -10140,7 +11862,10 @@ fn gate_finds_a_second_name_for_an_existing_concept() {
         &cache,
         &["gate", "--snippet", "pub struct AccountId(u64);"],
     );
-    assert!(text.contains("\tshape\t"), "expected a shape match:\n{text}");
+    assert!(
+        text.contains("\tshape\t"),
+        "expected a shape match:\n{text}"
+    );
     assert!(text.contains("UserId"), "{text}");
 }
 
@@ -10180,7 +11905,11 @@ fn gate_accepts_a_bare_signature() {
     let text = run_in(
         &dir,
         &cache,
-        &["gate", "--snippet", "pub fn parse_owner(s: &str) -> Result<u64, E>"],
+        &[
+            "gate",
+            "--snippet",
+            "pub fn parse_owner(s: &str) -> Result<u64, E>",
+        ],
     );
     assert!(text.contains("\tsignature\t"), "{text}");
 }
@@ -10197,8 +11926,7 @@ fn gate_hook_blocks_once_then_allows_the_retry() {
         dir.display()
     );
     let call = || {
-        ur()
-            .env("UNRUSTER_CACHE_DIR", &cache)
+        ur().env("UNRUSTER_CACHE_DIR", &cache)
             .args(["--root", dir.to_str().unwrap(), "gate", "--hook"])
             .write_stdin(event.clone())
             .output()
@@ -10234,7 +11962,10 @@ fn gate_hook_does_not_block_on_a_soft_match() {
         .write_stdin(event)
         .output()
         .unwrap();
-    assert!(out.status.success(), "a shape match warns, it does not block");
+    assert!(
+        out.status.success(),
+        "a shape match warns, it does not block"
+    );
     assert!(String::from_utf8_lossy(&out.stdout).contains("AccountId"));
 }
 
@@ -10278,14 +12009,27 @@ fn the_cache_changes_no_answer() {
             .map(str::to_string)
             .collect()
     };
-    let cold = rows(run_in(&dir, &cache, &["gate", "--snippet", "pub struct OwnerId(u64);"]));
-    let warm = rows(run_in(&dir, &cache, &["gate", "--snippet", "pub struct OwnerId(u64);"]));
+    let cold = rows(run_in(
+        &dir,
+        &cache,
+        &["gate", "--snippet", "pub struct OwnerId(u64);"],
+    ));
+    let warm = rows(run_in(
+        &dir,
+        &cache,
+        &["gate", "--snippet", "pub struct OwnerId(u64);"],
+    ));
     assert!(!cold.is_empty(), "the fixture must produce rows");
     assert_eq!(cold, warm, "a warm cache must answer identically");
 
     let uncached = ur()
         .env("UNRUSTER_CACHE_DIR", &cache)
-        .args(["--root", dir.to_str().unwrap(), "--all-stdout", "--no-cache"])
+        .args([
+            "--root",
+            dir.to_str().unwrap(),
+            "--all-stdout",
+            "--no-cache",
+        ])
         .args(["gate", "--snippet", "pub struct OwnerId(u64);"])
         .output()
         .unwrap();
@@ -10367,7 +12111,10 @@ pub mod c { pub struct OwnerId(u64); }
     let text = run_in(&dir, &cache, &["audit", "--full"]);
     assert!(text.contains("## [high] concepts"), "{text}");
     assert!(text.contains("## [high] near-clones"), "{text}");
-    assert!(text.contains("UserId"), "the cluster must be reported: {text}");
+    assert!(
+        text.contains("UserId"),
+        "the cluster must be reported: {text}"
+    );
 }
 
 // ───────────────────────────────────────────────────────────────────────────
@@ -10391,7 +12138,10 @@ fn every_audit_section_is_a_name_only_and_skip_accept() {
         .filter_map(|l| l.trim().strip_prefix("\"check\": "))
         .map(|v| v.trim().trim_matches(|c| c == '"' || c == ',').to_string())
         .collect();
-    assert!(emitted.len() > 10, "expected a full battery, got {emitted:?}");
+    assert!(
+        emitted.len() > 10,
+        "expected a full battery, got {emitted:?}"
+    );
     for check in &emitted {
         let out = ur()
             .env("UNRUSTER_CACHE_DIR", &cache)
@@ -10419,7 +12169,10 @@ fn vocabulary_reports_two_claimants_of_one_concept() {
     )
     .unwrap();
     let text = run_in(&dir, &cache, &["vocabulary"]);
-    let dups: Vec<&str> = text.lines().filter(|l| l.starts_with("duplicate\t")).collect();
+    let dups: Vec<&str> = text
+        .lines()
+        .filter(|l| l.starts_with("duplicate\t"))
+        .collect();
     assert_eq!(dups.len(), 2, "both claimants are named:\n{text}");
     assert!(text.contains("user.id"), "{text}");
 }
@@ -10573,7 +12326,10 @@ fn doc_drift_row_shape_is_stable() {
         "/// Adds one.\n///\n/// # Errors\n///\n/// Never.\npub fn inc(x: u32) -> u32 { x + 1 }\n",
     )
     .unwrap();
-    for line in run_in(&dir, &cache, &["doc-drift"]).lines().filter(|l| l.contains('\t')) {
+    for line in run_in(&dir, &cache, &["doc-drift"])
+        .lines()
+        .filter(|l| l.contains('\t'))
+    {
         assert_eq!(line.split('\t').count(), 5, "doc-drift row shape: {line}");
     }
 }
@@ -10722,10 +12478,22 @@ fn no_check_denies_the_waiver_support_it_has() {
          pub fn h(x: u8) -> u8 { f(\"1\") + x }\n",
     )
     .unwrap();
-    for check in ["panics", "arith-drift", "pass-through", "dead-code", "conversion-pairs"] {
+    for check in [
+        "panics",
+        "arith-drift",
+        "pass-through",
+        "dead-code",
+        "conversion-pairs",
+    ] {
         let out = ur()
             .env("UNRUSTER_CACHE_DIR", &cache)
-            .args(["--root", dir.to_str().unwrap(), "--all-stdout", "--suggest-waivers", check])
+            .args([
+                "--root",
+                dir.to_str().unwrap(),
+                "--all-stdout",
+                "--suggest-waivers",
+                check,
+            ])
             .output()
             .unwrap();
         let text = String::from_utf8_lossy(&out.stdout).to_string()
@@ -10746,14 +12514,30 @@ fn the_unsupported_note_lists_every_waivable_check() {
     std::fs::write(dir.join("src/lib.rs"), "pub struct A(u8);\n").unwrap();
     let out = ur()
         .env("UNRUSTER_CACHE_DIR", &cache)
-        .args(["--root", dir.to_str().unwrap(), "--all-stdout", "--suggest-waivers", "inventory"])
+        .args([
+            "--root",
+            dir.to_str().unwrap(),
+            "--all-stdout",
+            "--suggest-waivers",
+            "inventory",
+        ])
         .output()
         .unwrap();
     let text = String::from_utf8_lossy(&out.stdout).to_string();
-    assert!(text.contains("does not support waivers"), "expected the note: {text}");
+    assert!(
+        text.contains("does not support waivers"),
+        "expected the note: {text}"
+    );
     // `divergence-handling` is an axis of `divergence`, not a command of its
     // own; every other waivable check name is also a command name.
-    for check in ["panics", "arith-drift", "pass-through", "dead-code", "concepts", "doc-drift"] {
+    for check in [
+        "panics",
+        "arith-drift",
+        "pass-through",
+        "dead-code",
+        "concepts",
+        "doc-drift",
+    ] {
         assert!(text.contains(check), "note omits `{check}`:\n{text}");
     }
 }
@@ -10813,8 +12597,19 @@ fn module_uses_separates_code_linkage_from_doc_comment_prose() {
     // the eight were.
     let dir = coupling_fixture("mu-tiers");
     let root = dir.to_str().unwrap();
-    let rows = rows_of(&ur_stdout(&["--root", root, "--scope", "all", "module-uses", "trace"]));
-    let via = |k: &str| rows.iter().filter(|r| r.starts_with(&format!("{k}\t"))).count();
+    let rows = rows_of(&ur_stdout(&[
+        "--root",
+        root,
+        "--scope",
+        "all",
+        "module-uses",
+        "trace",
+    ]));
+    let via = |k: &str| {
+        rows.iter()
+            .filter(|r| r.starts_with(&format!("{k}\t")))
+            .count()
+    };
 
     // `crate::trace::RESOLUTION` — written through the module.
     assert!(via("path") >= 1, "no `path` row: {rows:#?}");
@@ -10881,10 +12676,24 @@ fn module_uses_aggregates_on_both_axes() {
     // the same over the consumers. The session ran both as separate greps.
     let dir = coupling_fixture("mu-by");
     let root = dir.to_str().unwrap();
-    let sites = rows_of(&ur_stdout(&["--root", root, "--scope", "all", "module-uses", "trace"]));
+    let sites = rows_of(&ur_stdout(&[
+        "--root",
+        root,
+        "--scope",
+        "all",
+        "module-uses",
+        "trace",
+    ]));
     for axis in ["file", "module"] {
         let grouped = rows_of(&ur_stdout(&[
-            "--root", root, "--scope", "all", "module-uses", "trace", "--by", axis,
+            "--root",
+            root,
+            "--scope",
+            "all",
+            "module-uses",
+            "trace",
+            "--by",
+            axis,
         ]));
         assert!(!grouped.is_empty(), "--by {axis} returned nothing");
         // Every site lands in exactly one bucket, so the counts must total.
@@ -10905,7 +12714,13 @@ fn module_uses_can_drop_the_doc_rows() {
     let dir = coupling_fixture("mu-nodocs");
     let root = dir.to_str().unwrap();
     let rows = rows_of(&ur_stdout(&[
-        "--root", root, "--scope", "all", "module-uses", "trace", "--no-docs",
+        "--root",
+        root,
+        "--scope",
+        "all",
+        "module-uses",
+        "trace",
+        "--no-docs",
     ]));
     assert!(
         !rows.iter().any(|r| r.starts_with("doc\t")),
@@ -10913,8 +12728,14 @@ fn module_uses_can_drop_the_doc_rows() {
     );
     // `--min-confidence resolved` is the other spelling of the same request.
     let strict = rows_of(&ur_stdout(&[
-        "--root", root, "--scope", "all", "module-uses", "trace",
-        "--min-confidence", "resolved",
+        "--root",
+        root,
+        "--scope",
+        "all",
+        "module-uses",
+        "trace",
+        "--min-confidence",
+        "resolved",
     ]));
     assert_eq!(rows.len(), strict.len(), "the two filters disagree");
 }
@@ -10965,8 +12786,14 @@ fn at_says_which_items_a_between_line_sits_between() {
     // answer about a real line, not a lookup that failed.
     let dir = scratch("at-between");
     std::fs::write(dir.join("src/lib.rs"), "\n\npub fn only() -> u32 { 1 }\n").unwrap();
-    let out = ur().args(["--root", dir.to_str().unwrap(), "at", "src/lib.rs:1"]).output().unwrap();
-    assert!(out.status.success(), "between-item lines must not be an error");
+    let out = ur()
+        .args(["--root", dir.to_str().unwrap(), "at", "src/lib.rs:1"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "between-item lines must not be an error"
+    );
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("inside no item"), "{err}");
     assert!(err.contains("only"), "the neighbour was not named: {err}");
@@ -10992,7 +12819,8 @@ fn show_prints_an_enum_variant() {
     )
     .unwrap();
     let root = dir.to_str().unwrap();
-    let out = String::from_utf8_lossy(&ur_stdout(&["--root", root, "show", "Command::Outline"])).to_string();
+    let out = String::from_utf8_lossy(&ur_stdout(&["--root", root, "show", "Command::Outline"]))
+        .to_string();
     assert!(out.contains("variant\t"), "kind column: {out}");
     // Doc comment through the closing brace — lines 2..5, not a guess.
     assert!(out.contains("Outline a region"), "docs dropped: {out}");
@@ -11012,8 +12840,15 @@ fn show_announces_a_long_print_before_printing_it() {
     // variant list, and was never told. This lands on line two.
     let dir = scratch("show-size");
     let body: String = (0..60).map(|i| format!("    V{i},\n")).collect();
-    std::fs::write(dir.join("src/lib.rs"), format!("pub enum Big {{\n{body}}}\n")).unwrap();
-    let out = ur().args(["--root", dir.to_str().unwrap(), "show", "Big"]).output().unwrap();
+    std::fs::write(
+        dir.join("src/lib.rs"),
+        format!("pub enum Big {{\n{body}}}\n"),
+    )
+    .unwrap();
+    let out = ur()
+        .args(["--root", dir.to_str().unwrap(), "show", "Big"])
+        .output()
+        .unwrap();
     let err = String::from_utf8_lossy(&out.stdout);
     assert!(err.contains("line(s) of source follow"), "{err}");
     // And for an enum, the compact command that cannot be truncated at all.
@@ -11050,8 +12885,20 @@ mod t {
     )
     .unwrap();
     let root = dir.to_str().unwrap();
-    let rows = rows_of(&ur_stdout(&["--root", root, "--scope", "all", "tests", "--mentions", "Rect"]));
-    let by = |k: &str| rows.iter().filter(|r| r.starts_with(&format!("{k}\t"))).count();
+    let rows = rows_of(&ur_stdout(&[
+        "--root",
+        root,
+        "--scope",
+        "all",
+        "tests",
+        "--mentions",
+        "Rect",
+    ]));
+    let by = |k: &str| {
+        rows.iter()
+            .filter(|r| r.starts_with(&format!("{k}\t")))
+            .count()
+    };
     assert_eq!(by("ident"), 1, "{rows:#?}");
     assert_eq!(by("string"), 1, "{rows:#?}");
     assert_eq!(by("both"), 1, "{rows:#?}");
@@ -11062,7 +12909,18 @@ mod t {
     );
 
     // Nothing naming it is a real answer before a removal, not a failed lookup.
-    let out = ur().args(["--root", root, "--scope", "all", "tests", "--mentions", "Absent"]).output().unwrap();
+    let out = ur()
+        .args([
+            "--root",
+            root,
+            "--scope",
+            "all",
+            "tests",
+            "--mentions",
+            "Absent",
+        ])
+        .output()
+        .unwrap();
     assert!(out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("name `Absent`"));
 
@@ -11087,8 +12945,14 @@ fn metrics_by_file_and_module_size_what_wc_did() {
     let files = rows_of(&ur_stdout(&["--root", root, "metrics", "--by", "file"]));
     assert_eq!(files.len(), 2, "{files:#?}");
     // Biggest first — the `sort -rn` the idiom always ended with.
-    assert!(files[0].contains("big.rs"), "not sorted by size: {files:#?}");
-    assert!(files[0].contains("lines:40"), "line count wrong: {files:#?}");
+    assert!(
+        files[0].contains("big.rs"),
+        "not sorted by size: {files:#?}"
+    );
+    assert!(
+        files[0].contains("lines:40"),
+        "line count wrong: {files:#?}"
+    );
     assert!(files[0].contains("fns:40"), "fn count wrong: {files:#?}");
 
     let mods = rows_of(&ur_stdout(&["--root", root, "metrics", "--by", "module"]));
@@ -11096,12 +12960,22 @@ fn metrics_by_file_and_module_size_what_wc_did() {
     assert!(mods.iter().any(|m| m.contains("<crate root>")), "{mods:#?}");
 
     // `--threshold` filters on lines here rather than on the fn metric.
-    let big_only = rows_of(&ur_stdout(&["--root", root, "metrics", "--by", "file", "--threshold", "10"]));
+    let big_only = rows_of(&ur_stdout(&[
+        "--root",
+        root,
+        "metrics",
+        "--by",
+        "file",
+        "--threshold",
+        "10",
+    ]));
     assert_eq!(big_only.len(), 1, "{big_only:#?}");
 
     // The default view is untouched.
     let fns = rows_of(&ur_stdout(&["--root", root, "metrics"]));
-    assert!(fns.iter().all(|r| r.starts_with("fn\t") || r.starts_with("struct\t") || r.starts_with("enum\t")));
+    assert!(fns
+        .iter()
+        .all(|r| r.starts_with("fn\t") || r.starts_with("struct\t") || r.starts_with("enum\t")));
 }
 
 #[test]
@@ -11126,7 +13000,10 @@ fn a_field_that_is_built_and_never_read_says_so() {
     };
     let one = err(&["field-uses", "Built", "radius"]);
     assert!(one.contains("never used"), "{one}");
-    assert!(one.contains("--scope all"), "the caveat must travel with it: {one}");
+    assert!(
+        one.contains("--scope all"),
+        "the caveat must travel with it: {one}"
+    );
     // A field that *is* read stays quiet.
     assert!(!err(&["field-uses", "Built", "used"]).contains("never used"));
     // And the listing command names them together.
@@ -11140,11 +13017,18 @@ fn an_empty_declaration_is_not_reported_as_the_wrong_kind() {
     // which sends the reader looking for a spelling problem that is not there.
     // The declaration is empty; say that.
     let dir = scratch("empty-enum");
-    std::fs::write(dir.join("src/lib.rs"), "pub enum Never {}\npub struct Doc { pub n: u32 }\n").unwrap();
+    std::fs::write(
+        dir.join("src/lib.rs"),
+        "pub enum Never {}\npub struct Doc { pub n: u32 }\n",
+    )
+    .unwrap();
     let root = dir.to_str().unwrap();
     let out = ur_output_allow_2(&["--root", root, "enum-coverage", "Never"]);
     assert!(out.contains("the declaration is empty"), "{out}");
-    assert!(!out.contains("not as an enum"), "still contradicts itself: {out}");
+    assert!(
+        !out.contains("not as an enum"),
+        "still contradicts itself: {out}"
+    );
     // A genuinely wrong kind still names the kinds that exist.
     let wrong = ur_output_allow_2(&["--root", root, "enum-coverage", "Doc"]);
     assert!(wrong.contains("not as an enum — it is: struct"), "{wrong}");
@@ -11166,19 +13050,28 @@ pub fn go() -> u32 { crate::a::helpers::one() + crate::b::helpers::two() }
 "#,
     )
     .unwrap();
-    let out = ur().args(["--root", dir.to_str().unwrap(), "module-uses", "helpers"]).output().unwrap();
+    let out = ur()
+        .args(["--root", dir.to_str().unwrap(), "module-uses", "helpers"])
+        .output()
+        .unwrap();
     let err = all_output(&out);
     let summary = err
         .lines()
         .find(|l| l.starts_with("(") && l.contains("site(s) outside"))
         .unwrap_or_else(|| panic!("no summary in:\n{err}"));
-    assert!(summary.contains("(2 modules)"), "summary does not count them: {summary}");
+    assert!(
+        summary.contains("(2 modules)"),
+        "summary does not count them: {summary}"
+    );
     assert!(
         !summary.contains("a::helpers"),
         "summary spelled the matches out instead of counting them: {summary}"
     );
     // The note still names every one — the list is not lost, only moved.
-    assert!(err.contains("a::helpers") && err.contains("b::helpers"), "{err}");
+    assert!(
+        err.contains("a::helpers") && err.contains("b::helpers"),
+        "{err}"
+    );
     // And a single match still prints its own path, not "(1 modules)".
     let one = ur_all(&["--root", dir.to_str().unwrap(), "module-uses", "a::helpers"]);
     assert!(one.contains("outside `a::helpers`"), "{one}");
@@ -11230,7 +13123,13 @@ fn a_suggested_waiver_never_outlives_the_row_it_describes() {
     // And in JSON each surviving row carries its own single hint, keyed to its
     // own class rather than to a site the cap dropped.
     let out = ur_stdout_allow_findings(&[
-        "--root", FIXTURE, "casts", "--top", "2", "--suggest-waivers", "--json",
+        "--root",
+        FIXTURE,
+        "casts",
+        "--top",
+        "2",
+        "--suggest-waivers",
+        "--json",
     ]);
     let s = String::from_utf8_lossy(&out);
     for row in s.split("{\"class\"").skip(1) {
@@ -11291,7 +13190,10 @@ fn remove_leaves_a_waiver_that_still_suppresses_something() {
     );
 
     // The removal preview touches only the dead one.
-    let out = ur().args(["--root", root, "waivers", "--orphaned", "--remove"]).output().unwrap();
+    let out = ur()
+        .args(["--root", root, "waivers", "--orphaned", "--remove"])
+        .output()
+        .unwrap();
     let all = format!(
         "{}{}",
         String::from_utf8_lossy(&out.stdout),
@@ -11302,7 +13204,8 @@ fn remove_leaves_a_waiver_that_still_suppresses_something() {
         "the dead waiver was not offered for removal:\n{all}"
     );
     assert!(
-        !all.lines().any(|l| l.starts_with('-') && l.contains("Anchor::MiddleKnot")),
+        !all.lines()
+            .any(|l| l.starts_with('-') && l.contains("Anchor::MiddleKnot")),
         "a waiver that still suppresses a finding was queued for deletion:\n{all}"
     );
     assert!(
@@ -11354,18 +13257,48 @@ fn callers_and_callees_take_several_names() {
         "pub fn open() {}\npub fn close() {}\npub fn run() { open(); close(); }\n",
     )
     .unwrap();
-    let out = ur().current_dir(&dir).args(["callers", "open", "close"]).output().unwrap();
+    let out = ur()
+        .current_dir(&dir)
+        .args(["callers", "open", "close"])
+        .output()
+        .unwrap();
     let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(out.status.success(), "{stdout}{}", String::from_utf8_lossy(&out.stderr));
-    assert!(stdout.contains("open") && stdout.contains("close"), "{stdout}");
+    assert!(
+        out.status.success(),
+        "{stdout}{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        stdout.contains("open") && stdout.contains("close"),
+        "{stdout}"
+    );
 
-    let out = ur().current_dir(&dir).args(["callers", "open", "no_such_fn"]).output().unwrap();
-    assert!(out.status.success(), "one miss in a batch must not fail the run");
-    let out = ur().current_dir(&dir).args(["callers", "nope_a", "nope_b"]).output().unwrap();
+    let out = ur()
+        .current_dir(&dir)
+        .args(["callers", "open", "no_such_fn"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "one miss in a batch must not fail the run"
+    );
+    let out = ur()
+        .current_dir(&dir)
+        .args(["callers", "nope_a", "nope_b"])
+        .output()
+        .unwrap();
     assert_eq!(out.status.code(), Some(2), "every name missed: exit 2");
 
-    let out = ur().current_dir(&dir).args(["callees", "run", "open"]).output().unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let out = ur()
+        .current_dir(&dir)
+        .args(["callees", "run", "open"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
 }
 
 /// `outline` and `inventory` take `--name`, so `show --name x` is the natural
@@ -11373,14 +13306,22 @@ fn callers_and_callees_take_several_names() {
 #[test]
 fn show_accepts_the_name_as_a_flag() {
     let dir = scratch("show-name-flag");
-    std::fs::write(dir.join("src/lib.rs"), "pub fn amend() -> u8 { 1 }\npub fn other() {}\n").unwrap();
+    std::fs::write(
+        dir.join("src/lib.rs"),
+        "pub fn amend() -> u8 { 1 }\npub fn other() {}\n",
+    )
+    .unwrap();
     let out = ur()
         .current_dir(&dir)
         .args(["show", "--name", "amend", "--part", "span"])
         .output()
         .unwrap();
     let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(out.status.success(), "{stdout}{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{stdout}{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     assert!(stdout.contains("src/lib.rs:1"), "{stdout}");
     let out = ur().current_dir(&dir).args(["show"]).output().unwrap();
     assert!(!out.status.success(), "a name is still required");
@@ -11393,7 +13334,11 @@ fn show_accepts_the_name_as_a_flag() {
 fn an_underscore_crate_path_resolves_a_hyphenated_folder() {
     let dir = scratch("dash-crate");
     std::fs::create_dir_all(dir.join("my-crate/src")).unwrap();
-    std::fs::write(dir.join("my-crate/src/lines.rs"), "pub struct Card { pub n: u8 }\n").unwrap();
+    std::fs::write(
+        dir.join("my-crate/src/lines.rs"),
+        "pub struct Card { pub n: u8 }\n",
+    )
+    .unwrap();
     for q in ["my_crate::lines::Card", "my-crate::lines::Card"] {
         let out = ur()
             .current_dir(&dir)
@@ -11401,8 +13346,15 @@ fn an_underscore_crate_path_resolves_a_hyphenated_folder() {
             .output()
             .unwrap();
         let stdout = String::from_utf8_lossy(&out.stdout);
-        assert!(out.status.success(), "`show {q}` did not resolve:\n{stdout}{}", String::from_utf8_lossy(&out.stderr));
-        assert!(stdout.contains("my-crate/src/lines.rs:1"), "`show {q}`:\n{stdout}");
+        assert!(
+            out.status.success(),
+            "`show {q}` did not resolve:\n{stdout}{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            stdout.contains("my-crate/src/lines.rs:1"),
+            "`show {q}`:\n{stdout}"
+        );
     }
     let out = ur()
         .current_dir(&dir)
@@ -11431,12 +13383,19 @@ fn a_directory_with_no_rs_files_scans_the_crate_above_it() {
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
-    assert!(out.status.success(), "expected exit 0, got {:?}:\n{all}", out.status);
+    assert!(
+        out.status.success(),
+        "expected exit 0, got {:?}:\n{all}",
+        out.status
+    );
     assert!(
         all.contains("nearest Cargo.toml"),
         "the chosen root must announce itself:\n{all}"
     );
-    assert!(all.contains("only_item"), "the crate was not scanned:\n{all}");
+    assert!(
+        all.contains("only_item"),
+        "the crate was not scanned:\n{all}"
+    );
 }
 
 /// An explicit `--root` that finds nothing stays an error — the user named a
@@ -11492,11 +13451,26 @@ fn an_empty_changed_since_scope_says_so_rather_than_reading_as_clean() {
     };
     git(&["init", "-q"]);
     git(&["add", "-A"]);
-    git(&["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "init"]);
+    git(&[
+        "-c",
+        "user.email=t@t",
+        "-c",
+        "user.name=t",
+        "commit",
+        "-qm",
+        "init",
+    ]);
     let root = dir.to_str().unwrap();
 
     let clean = ur()
-        .args(["--root", root, "--all-stdout", "--changed-since", "HEAD", "audit"])
+        .args([
+            "--root",
+            root,
+            "--all-stdout",
+            "--changed-since",
+            "HEAD",
+            "audit",
+        ])
         .output()
         .unwrap();
     let text = String::from_utf8_lossy(&clean.stdout).to_string();
@@ -11514,7 +13488,14 @@ fn an_empty_changed_since_scope_says_so_rather_than_reading_as_clean() {
     )
     .unwrap();
     let dirty = ur()
-        .args(["--root", root, "--all-stdout", "--changed-since", "HEAD", "audit"])
+        .args([
+            "--root",
+            root,
+            "--all-stdout",
+            "--changed-since",
+            "HEAD",
+            "audit",
+        ])
         .output()
         .unwrap();
     let text = String::from_utf8_lossy(&dirty.stdout).to_string();
@@ -11533,7 +13514,12 @@ fn an_empty_changed_since_scope_says_so_rather_than_reading_as_clean() {
 fn waivers_undated_lists_exactly_what_the_summary_counts() {
     let root = "tests/fixtures/waivers";
     let listing = String::from_utf8(ur_stdout(&[
-        "--root", root, "waivers", "--undated", "--today", TODAY,
+        "--root",
+        root,
+        "waivers",
+        "--undated",
+        "--today",
+        TODAY,
     ]))
     .unwrap();
     let rows: Vec<&str> = listing.lines().filter(|l| l.contains('\t')).collect();
@@ -11546,7 +13532,12 @@ fn waivers_undated_lists_exactly_what_the_summary_counts() {
     }
     // The count the summary has always reported.
     let all = String::from_utf8(ur_stdout(&[
-        "--root", root, "--all-stdout", "waivers", "--today", TODAY,
+        "--root",
+        root,
+        "--all-stdout",
+        "waivers",
+        "--today",
+        TODAY,
     ]))
     .unwrap();
     let n = all
@@ -11660,7 +13651,10 @@ fn a_waiver_below_the_audit_tier_is_counted_below_it() {
         .unwrap_or_else(|| panic!("expected the waiver:\n{text}"));
     let cols: Vec<&str> = row.split('\t').collect();
     // …	suppresses	below_audit	…
-    assert_eq!(cols[5], "0", "a widen cast never reaches audit's tier: {row}");
+    assert_eq!(
+        cols[5], "0",
+        "a widen cast never reaches audit's tier: {row}"
+    );
     assert_eq!(cols[6], "1", "but it is a real row below it: {row}");
     assert!(
         text.contains("below audit"),
@@ -11674,11 +13668,7 @@ fn a_waiver_below_the_audit_tier_is_counted_below_it() {
 #[test]
 fn a_new_macro_body_in_the_diff_reports_as_a_new_blind_spot() {
     let dir = scratch("blindspot-delta");
-    std::fs::write(
-        dir.join("src/lib.rs"),
-        "pub fn plain() -> u8 { 1 }\n",
-    )
-    .unwrap();
+    std::fs::write(dir.join("src/lib.rs"), "pub fn plain() -> u8 { 1 }\n").unwrap();
     let git = |args: &[&str]| {
         std::process::Command::new("git")
             .args(args)
@@ -11688,12 +13678,27 @@ fn a_new_macro_body_in_the_diff_reports_as_a_new_blind_spot() {
     };
     git(&["init", "-q"]);
     git(&["add", "-A"]);
-    git(&["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "init"]);
+    git(&[
+        "-c",
+        "user.email=t@t",
+        "-c",
+        "user.name=t",
+        "commit",
+        "-qm",
+        "init",
+    ]);
     let root = dir.to_str().unwrap();
 
     let run = || -> String {
         let out = ur()
-            .args(["--root", root, "--all-stdout", "--changed-since", "HEAD", "inventory"])
+            .args([
+                "--root",
+                root,
+                "--all-stdout",
+                "--changed-since",
+                "HEAD",
+                "inventory",
+            ])
             .output()
             .unwrap();
         String::from_utf8_lossy(&out.stdout).to_string()
@@ -11731,7 +13736,15 @@ fn a_new_macro_body_in_the_diff_reports_as_a_new_blind_spot() {
     // file read as freshly created. Running this tool on its own source is what
     // surfaced it, reporting two of its own `macro_rules!` as "0 there before".
     git(&["add", "-A"]);
-    git(&["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "macro"]);
+    git(&[
+        "-c",
+        "user.email=t@t",
+        "-c",
+        "user.name=t",
+        "commit",
+        "-qm",
+        "macro",
+    ]);
     std::fs::write(
         dir.join("src/lib.rs"),
         "macro_rules! opaque { ($($t:tt)*) => { $($t)* }; }\n\
@@ -11765,7 +13778,15 @@ fn the_blind_spot_delta_is_the_same_from_inside_the_tree() {
     };
     git(&["init", "-q"]);
     git(&["add", "-A"]);
-    git(&["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "init"]);
+    git(&[
+        "-c",
+        "user.email=t@t",
+        "-c",
+        "user.name=t",
+        "commit",
+        "-qm",
+        "init",
+    ]);
     std::fs::write(
         dir.join("src/lib.rs"),
         "macro_rules! opaque { ($($t:tt)*) => { $($t)* }; }\n\
@@ -11809,11 +13830,18 @@ fn callers_with_imports_lists_the_use_lines_a_rename_must_touch() {
     let plain = ur_stdout(&["--root", root, "callers", "or_identity_logged"]);
     assert_tsv_cols(&plain, 4);
     let plain_text = String::from_utf8(plain).unwrap();
-    assert!(!plain_text.contains("\tuse"), "no import rows by default:\n{plain_text}");
+    assert!(
+        !plain_text.contains("\tuse"),
+        "no import rows by default:\n{plain_text}"
+    );
 
     // …but it says the import sites exist, so nobody has to reach for grep.
     let noted = String::from_utf8(ur_stdout(&[
-        "--root", root, "--all-stdout", "callers", "or_identity_logged",
+        "--root",
+        root,
+        "--all-stdout",
+        "callers",
+        "or_identity_logged",
     ]))
     .unwrap();
     assert!(
@@ -11821,7 +13849,13 @@ fn callers_with_imports_lists_the_use_lines_a_rename_must_touch() {
         "the import sites went unmentioned:\n{noted}"
     );
 
-    let with = ur_stdout(&["--root", root, "callers", "or_identity_logged", "--with-imports"]);
+    let with = ur_stdout(&[
+        "--root",
+        root,
+        "callers",
+        "or_identity_logged",
+        "--with-imports",
+    ]);
     assert_tsv_cols(&with, 5);
     let text = String::from_utf8(with).unwrap();
     let rows: Vec<&str> = text.lines().filter(|l| l.contains('\t')).collect();
@@ -11832,7 +13866,8 @@ fn callers_with_imports_lists_the_use_lines_a_rename_must_touch() {
         "exactly one `use` row:\n{text}"
     );
     assert!(
-        rows.iter().any(|r| r.contains("crate::helper::or_identity_logged")),
+        rows.iter()
+            .any(|r| r.contains("crate::helper::or_identity_logged")),
         "the import row names the path as written:\n{text}"
     );
 }
@@ -11876,7 +13911,11 @@ fn dead_code_transitive_reports_the_orphans_a_deletion_would_expose() {
             .to_string()
     };
     assert_eq!(via("a"), "direct");
-    assert_eq!(via("b"), "transitive after a", "and it says what has to go first");
+    assert_eq!(
+        via("b"),
+        "transitive after a",
+        "and it says what has to go first"
+    );
     assert_eq!(via("c"), "transitive after b");
 }
 
@@ -11973,7 +14012,8 @@ pub mod gen;
     .unwrap();
     let root = dir.to_str().unwrap();
 
-    let text = String::from_utf8(ur_stdout(&["--root", root, "dead-code", "--transitive"])).unwrap();
+    let text =
+        String::from_utf8(ur_stdout(&["--root", root, "dead-code", "--transitive"])).unwrap();
     let via = |name: &str| -> String {
         text.lines()
             .find(|l| l.split('\t').nth(2).is_some_and(|q| q.ends_with(name)))
@@ -12023,7 +14063,8 @@ fn dead_code_transitive_keeps_a_cycle_that_a_root_reaches() {
     .unwrap();
     let root = dir.to_str().unwrap();
 
-    let text = String::from_utf8(ur_stdout(&["--root", root, "dead-code", "--transitive"])).unwrap();
+    let text =
+        String::from_utf8(ur_stdout(&["--root", root, "dead-code", "--transitive"])).unwrap();
     let rows: Vec<&str> = text.lines().filter(|l| l.contains('\t')).collect();
     // `entry` is dead (nothing calls it), and everything under it follows —
     // but `ping`/`pong` must be listed as *conditional*, never as direct, and
@@ -12055,7 +14096,12 @@ fn dead_code_transitive_keeps_a_cycle_that_a_root_reaches() {
     )
     .unwrap();
     let live = String::from_utf8(ur_stdout(&[
-        "--root", root, "dead-code", "--transitive", "--scope", "all",
+        "--root",
+        root,
+        "dead-code",
+        "--transitive",
+        "--scope",
+        "all",
     ]))
     .unwrap();
     assert_eq!(
@@ -12149,7 +14195,12 @@ fn a_covered_list_and_an_open_vocabulary_are_not_reported() {
     let root = dir.to_str().unwrap();
 
     let text = String::from_utf8(ur_stdout(&[
-        "--root", root, "--all-stdout", "stringly", "--top", "0",
+        "--root",
+        root,
+        "--all-stdout",
+        "stringly",
+        "--top",
+        "0",
     ]))
     .unwrap();
     assert!(
@@ -12188,10 +14239,27 @@ fn a_cluster_carved_out_of_a_common_shape_does_not_gate() {
     // Four modules, four shared name words, sixteen `pub fn …() -> Spec`.
     // Distinct bodies, so `clones` does not group them away first.
     let mods: [(&str, [&str; 4]); 4] = [
-        ("angles", ["unit_circle", "add_arcs", "simple_bearing", "function_sine"]),
-        ("fractions", ["unit_fraction", "add_like", "simple_ratio", "function_of_x"]),
-        ("ratio", ["unit_rate", "add_parts", "simple_interest", "function_scale"]),
-        ("data", ["unit_scale", "add_series", "simple_average", "function_fit"]),
+        (
+            "angles",
+            ["unit_circle", "add_arcs", "simple_bearing", "function_sine"],
+        ),
+        (
+            "fractions",
+            ["unit_fraction", "add_like", "simple_ratio", "function_of_x"],
+        ),
+        (
+            "ratio",
+            [
+                "unit_rate",
+                "add_parts",
+                "simple_interest",
+                "function_scale",
+            ],
+        ),
+        (
+            "data",
+            ["unit_scale", "add_series", "simple_average", "function_fit"],
+        ),
     ];
     let mut n = 0;
     for (m, fns) in mods {
@@ -12212,7 +14280,9 @@ fn a_cluster_carved_out_of_a_common_shape_does_not_gate() {
     }
     std::fs::write(
         dir.join("src/specs.rs"),
-        mods.iter().map(|(m, _)| format!("pub mod {m};\n")).collect::<String>(),
+        mods.iter()
+            .map(|(m, _)| format!("pub mod {m};\n"))
+            .collect::<String>(),
     )
     .unwrap();
     let root = dir.to_str().unwrap();
@@ -12221,7 +14291,13 @@ fn a_cluster_carved_out_of_a_common_shape_does_not_gate() {
     let gating: Vec<&str> = text
         .lines()
         .filter(|l| l.starts_with("signature\t"))
-        .filter(|l| l.split('\t').nth(1).and_then(|s| s.parse::<f64>().ok()).unwrap_or(0.0) >= 0.70)
+        .filter(|l| {
+            l.split('\t')
+                .nth(1)
+                .and_then(|s| s.parse::<f64>().ok())
+                .unwrap_or(0.0)
+                >= 0.70
+        })
         .collect();
     assert!(
         gating.is_empty(),
@@ -12277,7 +14353,11 @@ fn a_distinctive_signature_on_three_fns_still_gates() {
     assert!(
         text.lines().any(|l| {
             l.starts_with("signature\t")
-                && l.split('\t').nth(1).and_then(|s| s.parse::<f64>().ok()).unwrap_or(0.0) >= 0.70
+                && l.split('\t')
+                    .nth(1)
+                    .and_then(|s| s.parse::<f64>().ok())
+                    .unwrap_or(0.0)
+                    >= 0.70
         }),
         "three fns sharing a designed interface is the finding this check is for:\n{text}"
     );
@@ -12294,7 +14374,13 @@ fn a_section_names_its_own_arguments_even_when_nothing_was_capped() {
     let root = dir.to_str().unwrap();
 
     let text = String::from_utf8(ur_stdout_allow_findings(&[
-        "--root", root, "--all-stdout", "audit", "--full", "--only", "casts,dead-code",
+        "--root",
+        root,
+        "--all-stdout",
+        "audit",
+        "--full",
+        "--only",
+        "casts,dead-code",
     ]))
     .unwrap();
     assert!(
@@ -12321,7 +14407,12 @@ fn a_capped_section_names_its_command_once() {
     let root = dir.to_str().unwrap();
 
     let text = String::from_utf8(ur_stdout(&[
-        "--root", root, "--all-stdout", "audit", "--only", "casts",
+        "--root",
+        root,
+        "--all-stdout",
+        "audit",
+        "--only",
+        "casts",
     ]))
     .unwrap();
     assert!(
@@ -12359,7 +14450,13 @@ fn a_ranked_command_discloses_the_gate_audit_holds_it_to() {
     );
     // Inside `audit` the two agree, so the note stays off its own sections.
     let inside = String::from_utf8(ur_stdout(&[
-        "--root", root, "--all-stdout", "audit", "--full", "--only", "arith-drift",
+        "--root",
+        root,
+        "--all-stdout",
+        "audit",
+        "--full",
+        "--only",
+        "arith-drift",
     ]))
     .unwrap();
     assert!(
@@ -12387,7 +14484,12 @@ fn bare_casts_says_which_classes_audit_actually_reports() {
         "the bare command reports every class and must say so:\n{bare}"
     );
     let filtered = String::from_utf8(ur_stdout(&[
-        "--root", root, "--all-stdout", "casts", "--class", "narrow-int",
+        "--root",
+        root,
+        "--all-stdout",
+        "casts",
+        "--class",
+        "narrow-int",
     ]))
     .unwrap();
     assert!(
@@ -12491,14 +14593,20 @@ fn the_size_gated_navigation_notes_fire_when_the_list_is_long() {
         String::from_utf8_lossy(&ur().args(&full).output().unwrap().stdout).into_owned()
     };
     // Advice, so stderr — the one channel a pipe over the rows does not eat.
-    let outline = ur().args(["--root", root, "outline", "src/lib.rs"]).output().unwrap();
+    let outline = ur()
+        .args(["--root", root, "outline", "src/lib.rs"])
+        .output()
+        .unwrap();
     assert!(
         String::from_utf8_lossy(&outline.stderr).contains("reverse lookup"),
         "a 25-item file is one a reader navigates"
     );
     assert!(!String::from_utf8_lossy(&outline.stdout).contains("reverse lookup"));
     let m = run(&["metrics"]);
-    assert!(m.contains("--by file"), "25 ranked fns is where `--by` helps:\n{m}");
+    assert!(
+        m.contains("--by file"),
+        "25 ranked fns is where `--by` helps:\n{m}"
+    );
     // …and asking for the grouped view is not then told it exists.
     assert!(
         !run(&["metrics", "--by", "file"]).contains("--by file` or"),
@@ -12532,8 +14640,15 @@ fn the_audit_row_cap_never_hides_a_gating_row() {
 
     let out = ur()
         .args([
-            "--root", root, "--all-stdout", "audit", "--findings-only", "--only",
-            "error-swallows", "--top", "2",
+            "--root",
+            root,
+            "--all-stdout",
+            "audit",
+            "--findings-only",
+            "--only",
+            "error-swallows",
+            "--top",
+            "2",
         ])
         .output()
         .unwrap();
@@ -12549,10 +14664,7 @@ fn the_audit_row_cap_never_hides_a_gating_row() {
                 .is_some_and(|s| s >= 0.55)
         })
         .count();
-    assert_eq!(
-        gating, 6,
-        "every gating row survives `--top 2`:\n{text}"
-    );
+    assert_eq!(gating, 6, "every gating row survives `--top 2`:\n{text}");
     assert!(
         text.contains("the cap never hides one"),
         "and the note says the cap did not apply to them:\n{text}"
@@ -12563,7 +14675,9 @@ fn the_audit_row_cap_never_hides_a_gating_row() {
     // tail of. `every_check_listed_by_audit_names_a_command_that_runs` holds
     // the general property; this pins the one section whose cap is under test.
     assert!(
-        text.contains("`unruster error-swallows --hide-infallible --hide-logged --top 0` for the rest"),
+        text.contains(
+            "`unruster error-swallows --hide-infallible --hide-logged --top 0` for the rest"
+        ),
         "the pointer names the check with the arguments audit ran it under:\n{text}"
     );
 }
@@ -12573,7 +14687,13 @@ fn the_audit_row_cap_never_hides_a_gating_row() {
 #[test]
 fn audit_says_how_it_is_bounded_before_the_first_section() {
     let out = ur()
-        .args(["--root", FIXTURE, "--all-stdout", "audit", "--findings-only"])
+        .args([
+            "--root",
+            FIXTURE,
+            "--all-stdout",
+            "audit",
+            "--findings-only",
+        ])
         .output()
         .unwrap();
     let text = String::from_utf8_lossy(&out.stdout).to_string();
@@ -12666,7 +14786,10 @@ fn waivers_apply_writes_a_batch_of_verified_judgments() {
 
     // The ledger now holds them, dated.
     let (ledger, _) = run(&["--today", TODAY]);
-    assert!(ledger.contains("0 undated"), "both carry today's date:\n{ledger}");
+    assert!(
+        ledger.contains("0 undated"),
+        "both carry today's date:\n{ledger}"
+    );
     assert!(ledger.contains("2 of 2 waiver(s) shown"), "{ledger}");
 }
 
@@ -12686,7 +14809,14 @@ fn waivers_apply_refuses_every_row_it_cannot_place() {
         std::fs::write(&batch, row).unwrap();
         let out = ur()
             .args([
-                "--root", root, "--all-stdout", "waivers", "--apply", "bad.tsv", "--today", TODAY,
+                "--root",
+                root,
+                "--all-stdout",
+                "waivers",
+                "--apply",
+                "bad.tsv",
+                "--today",
+                TODAY,
             ])
             .current_dir(&dir)
             .output()
@@ -12778,8 +14908,8 @@ fn the_test_dir_rule_is_relative_to_the_scan_root() {
     // Rooted at the fixture: its own `src/` is production, because nothing
     // below that root is under a `tests/` directory.
     let inner = dir.join("tests/fixtures/demo");
-    let text = String::from_utf8(ur_stdout(&["--root", inner.to_str().unwrap(), "inventory"]))
-        .unwrap();
+    let text =
+        String::from_utf8(ur_stdout(&["--root", inner.to_str().unwrap(), "inventory"])).unwrap();
     assert!(
         text.contains("only_item"),
         "an explicitly named root must be scanned:\n{text}"
@@ -12912,10 +15042,22 @@ fn remove_can_be_told_to_take_the_below_audit_waivers_too() {
         "the opt-in must not also imply --write"
     );
 
-    run(&["--remove", "--include-below-audit", "--write", "--today", TODAY]);
+    run(&[
+        "--remove",
+        "--include-below-audit",
+        "--write",
+        "--today",
+        TODAY,
+    ]);
     let after = std::fs::read_to_string(dir.join("src/lib.rs")).unwrap();
-    assert!(!after.contains("unruster: ok"), "the waiver survived:\n{after}");
-    assert!(after.contains("a as u64"), "the code must survive:\n{after}");
+    assert!(
+        !after.contains("unruster: ok"),
+        "the waiver survived:\n{after}"
+    );
+    assert!(
+        after.contains("a as u64"),
+        "the code must survive:\n{after}"
+    );
 }
 
 /// FIELD_REPORTS 2026-12-07 #39: a waiver added for a field report's false
@@ -12951,21 +15093,40 @@ fn orphaned_lists_and_remove_takes_a_waiver_whose_field_report_is_fixed() {
     // Listed without `--include-below-audit`; its neighbour, whose reason is a
     // judgment about the code, is still held back.
     let text = run(&["--orphaned", "--today", TODAY]);
-    assert!(text.contains("src/lib.rs:2"), "the outlived waiver must be listed:\n{text}");
-    assert!(!text.contains("src/lib.rs:5"), "the held waiver must not be listed:\n{text}");
+    assert!(
+        text.contains("src/lib.rs:2"),
+        "the outlived waiver must be listed:\n{text}"
+    );
+    assert!(
+        !text.contains("src/lib.rs:5"),
+        "the held waiver must not be listed:\n{text}"
+    );
     assert!(text.contains("1 waiver(s) cite a field report"), "{text}");
 
     // `--remove` takes the outlived one and only it.
     let text = run(&["--orphaned", "--remove", "--write", "--today", TODAY]);
     assert!(text.contains("1 waiver(s)"), "{text}");
     let after = std::fs::read_to_string(dir.join("src/lib.rs")).unwrap();
-    assert!(!after.contains("FIELD_REPORTS"), "the outlived waiver survived:\n{after}");
-    assert!(after.contains("lossless by construction"), "the held waiver was removed:\n{after}");
+    assert!(
+        !after.contains("FIELD_REPORTS"),
+        "the outlived waiver survived:\n{after}"
+    );
+    assert!(
+        after.contains("lossless by construction"),
+        "the held waiver was removed:\n{after}"
+    );
 
     // audit's digest no longer counts it among the below-threshold ones.
     let out = ur().args(["--root", root, "audit"]).output().unwrap();
-    let audit = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-    assert!(audit.contains("1 suppressing only below audit's thresholds"), "{audit}");
+    let audit = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        audit.contains("1 suppressing only below audit's thresholds"),
+        "{audit}"
+    );
 }
 
 /// FIELD_REPORTS 2026-12-07 #43: a waiver whose finding is gone was called
@@ -12986,14 +15147,34 @@ fn a_finding_another_waiver_claims_does_not_make_a_dead_waiver_mis_keyed() {
     .unwrap();
     let root = dir.to_str().unwrap();
     let out = ur()
-        .args(["--root", root, "--all-stdout", "waivers", "--orphaned", "--remove", "--write", "--today", TODAY])
+        .args([
+            "--root",
+            root,
+            "--all-stdout",
+            "waivers",
+            "--orphaned",
+            "--remove",
+            "--write",
+            "--today",
+            TODAY,
+        ])
         .output()
         .unwrap();
-    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
     assert!(!text.contains("key matches nothing"), "{text}");
     let after = std::fs::read_to_string(dir.join("src/lib.rs")).unwrap();
-    assert!(!after.contains("error-swallows/.ok"), "the dead waiver survived:\n{after}");
-    assert!(after.contains("error-swallows/let-_"), "the live waiver was removed:\n{after}");
+    assert!(
+        !after.contains("error-swallows/.ok"),
+        "the dead waiver survived:\n{after}"
+    );
+    assert!(
+        after.contains("error-swallows/let-_"),
+        "the live waiver was removed:\n{after}"
+    );
 }
 
 // ── field findings, September 2026: the gate is the first thing on screen ──
@@ -13022,19 +15203,31 @@ fn audit_leads_with_the_gating_rows_and_names_them_in_the_summary() {
         .collect();
     assert!(!digest_rows.is_empty(), "no digest rows:\n{text}");
     assert!(
-        digest_rows.iter().all(|r| r.starts_with("dead-code\t") || r.starts_with("enum-coverage\t") || r.starts_with("error-swallows\t")),
+        digest_rows.iter().all(|r| r.starts_with("dead-code\t")
+            || r.starts_with("enum-coverage\t")
+            || r.starts_with("error-swallows\t")),
         "digest rows must lead with their check:\n{text}"
     );
     let marked = lines.iter().filter(|l| l.starts_with("!\t")).count();
-    assert_eq!(marked, digest_rows.len(), "every digest row is marked in its section:\n{text}");
+    assert_eq!(
+        marked,
+        digest_rows.len(),
+        "every digest row is marked in its section:\n{text}"
+    );
     // A waiver line rides under each digest row, without `--suggest-waivers`.
     assert!(
-        lines[1..].iter().take(6).any(|l| l.contains("// unruster: ok(")),
+        lines[1..]
+            .iter()
+            .take(6)
+            .any(|l| l.contains("// unruster: ok(")),
         "the digest should carry the waiver spelling:\n{text}"
     );
     // The summary names the holders and one site each.
     let err = String::from_utf8_lossy(&out.stdout).to_string();
-    let summary = err.lines().find(|l| l.starts_with("(audit:")).expect("summary");
+    let summary = err
+        .lines()
+        .find(|l| l.starts_with("(audit:"))
+        .expect("summary");
     assert!(
         summary.contains("exit 1: ") && summary.contains("dead-code ×") && summary.contains(".rs:"),
         "the summary must name the gate:\n{summary}"
@@ -13053,7 +15246,10 @@ fn audit_leads_with_the_gating_rows_and_names_them_in_the_summary() {
 fn audit_default_is_short_and_full_is_the_long_form() {
     let lean = ur_stdout_allow_findings(&["--root", FIXTURE, "audit"]);
     let full = ur_stdout_allow_findings(&["--root", FIXTURE, "audit", "--full"]);
-    assert!(lean.len() < full.len(), "the default should be the shorter report");
+    assert!(
+        lean.len() < full.len(),
+        "the default should be the shorter report"
+    );
     let lean = String::from_utf8_lossy(&lean).to_string();
     assert!(
         lean.contains("showing 5 of"),
@@ -13068,7 +15264,10 @@ fn audit_default_is_short_and_full_is_the_long_form() {
         .and_then(|n| n.parse().ok())
         .expect("digest count");
     let marked = lean.lines().filter(|l| l.starts_with("!\t")).count();
-    assert_eq!(n, marked, "every gating row survives the default caps:\n{lean}");
+    assert_eq!(
+        n, marked,
+        "every gating row survives the default caps:\n{lean}"
+    );
 }
 
 /// The digest's first line carries the verdict, the changed split, and the
@@ -13085,15 +15284,39 @@ fn the_gating_digest_states_the_verdict_on_its_first_line() {
     let kept = "pub fn kept() -> u8 { 1 }\n";
     std::fs::write(dir.join("src/lib.rs"), kept).unwrap();
     let git = |args: &[&str]| {
-        std::process::Command::new("git").args(args).current_dir(&dir).output().unwrap()
+        std::process::Command::new("git")
+            .args(args)
+            .current_dir(&dir)
+            .output()
+            .unwrap()
     };
     git(&["init", "-q"]);
     git(&["add", "-A"]);
-    git(&["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "init"]);
+    git(&[
+        "-c",
+        "user.email=t@t",
+        "-c",
+        "user.name=t",
+        "commit",
+        "-qm",
+        "init",
+    ]);
     // One gating row that predates the edit...
-    std::fs::write(dir.join("src/lib.rs"), format!("pub fn old_dead() -> u8 {{ 2 }}\n{kept}")).unwrap();
+    std::fs::write(
+        dir.join("src/lib.rs"),
+        format!("pub fn old_dead() -> u8 {{ 2 }}\n{kept}"),
+    )
+    .unwrap();
     git(&["add", "-A"]);
-    git(&["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "two"]);
+    git(&[
+        "-c",
+        "user.email=t@t",
+        "-c",
+        "user.name=t",
+        "commit",
+        "-qm",
+        "two",
+    ]);
     // ...and one the edit introduces.
     std::fs::write(
         dir.join("src/lib.rs"),
@@ -13104,13 +15327,20 @@ fn the_gating_digest_states_the_verdict_on_its_first_line() {
 
     let line1 = |args: &[&str]| -> String {
         let out = ur().args(args).output().unwrap();
-        String::from_utf8_lossy(&out.stdout).lines().next().unwrap_or_default().to_string()
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .next()
+            .unwrap_or_default()
+            .to_string()
     };
 
     // Plain: the verdict, and the caveat that makes `EXIT=$?` after a pipe a lie.
     let plain = line1(&["--root", root, "audit"]);
     assert!(plain.starts_with("## gating —"), "{plain}");
-    assert!(plain.contains("exit 1"), "line 1 must name the exit code:\n{plain}");
+    assert!(
+        plain.contains("exit 1"),
+        "line 1 must name the exit code:\n{plain}"
+    );
     assert!(
         plain.contains("after a pipe `$?` is the pipe's"),
         "line 1 must warn that a pipe replaces the status:\n{plain}"
@@ -13138,7 +15368,14 @@ fn the_gating_digest_states_the_verdict_on_its_first_line() {
 
     // `--fail-on-new` decides the code after the digest prints, so the digest
     // must not claim one — a wrong verdict on line 1 is worse than none.
-    let deferred = line1(&["--root", root, "--changed-since", "HEAD", "audit", "--fail-on-new"]);
+    let deferred = line1(&[
+        "--root",
+        root,
+        "--changed-since",
+        "HEAD",
+        "audit",
+        "--fail-on-new",
+    ]);
     assert!(
         deferred.contains("--fail-on-new") && !deferred.contains("exit 1"),
         "under --fail-on-new the digest must defer, not guess:\n{deferred}"
@@ -13165,31 +15402,69 @@ fn metrics_since_carries_the_previous_value_and_keeps_the_fn_that_improved() {
         b
     };
     let steady = "pub fn steady(x: u8) -> u8 { if x > 1 { 1 } else { 0 } }\n";
-    std::fs::write(dir.join("src/lib.rs"), format!("mod other;\n{}{steady}", branchy(24))).unwrap();
+    std::fs::write(
+        dir.join("src/lib.rs"),
+        format!("mod other;\n{}{steady}", branchy(24)),
+    )
+    .unwrap();
     // A second file the edit never touches, so `--changed-since` has something
     // to hold out of frame.
     std::fs::write(dir.join("src/other.rs"), branchy(30).replace("hot", "cold")).unwrap();
     let git = |args: &[&str]| {
-        std::process::Command::new("git").args(args).current_dir(&dir).output().unwrap()
+        std::process::Command::new("git")
+            .args(args)
+            .current_dir(&dir)
+            .output()
+            .unwrap()
     };
     git(&["init", "-q"]);
     git(&["add", "-A"]);
-    git(&["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "init"]);
+    git(&[
+        "-c",
+        "user.email=t@t",
+        "-c",
+        "user.name=t",
+        "commit",
+        "-qm",
+        "init",
+    ]);
     // Cut it to well under the threshold — the improvement under test.
-    std::fs::write(dir.join("src/lib.rs"), format!("mod other;\n{}{steady}", branchy(2))).unwrap();
+    std::fs::write(
+        dir.join("src/lib.rs"),
+        format!("mod other;\n{}{steady}", branchy(2)),
+    )
+    .unwrap();
     let root = dir.to_str().unwrap();
 
     let out = ur()
-        .args(["--root", root, "metrics", "--since", "HEAD", "--sort", "cyclo", "--threshold", "20"])
+        .args([
+            "--root",
+            root,
+            "metrics",
+            "--since",
+            "HEAD",
+            "--sort",
+            "cyclo",
+            "--threshold",
+            "20",
+        ])
         .output()
         .unwrap();
-    assert_eq!(out.status.code(), Some(0), "{:?}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{:?}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let rows = rows_of(&out.stdout);
     let hot = rows
         .iter()
         .find(|l| l.contains("\thot\t"))
         .unwrap_or_else(|| panic!("the improved fn must stay on the page:\n{rows:?}"));
-    assert!(hot.ends_with("\twas:25"), "the row must carry its previous value:\n{hot}");
+    assert!(
+        hot.ends_with("\twas:25"),
+        "the row must carry its previous value:\n{hot}"
+    );
     assert!(hot.contains("cyclo:3\t"), "and its current one:\n{hot}");
     // `steady` trips the threshold at neither end, so the flag does not turn
     // the ranking into a whole-tree dump.
@@ -13207,8 +15482,17 @@ fn metrics_since_carries_the_previous_value_and_keeps_the_fn_that_improved() {
     // filtered to the changed files, so the `gone` set has to be filtered the
     // same way. It counted every fn in every untouched file as gone.
     let scoped = ur_stderr(&[
-        "--root", root, "--changed-since", "HEAD", "metrics", "--since", "HEAD", "--sort",
-        "cyclo", "--threshold", "20",
+        "--root",
+        root,
+        "--changed-since",
+        "HEAD",
+        "metrics",
+        "--since",
+        "HEAD",
+        "--sort",
+        "cyclo",
+        "--threshold",
+        "20",
     ]);
     assert!(
         scoped.contains("0 gone"),
@@ -13216,7 +15500,15 @@ fn metrics_since_carries_the_previous_value_and_keeps_the_fn_that_improved() {
     );
 
     // Without the flag, the same query keeps exactly the shape it always had.
-    let plain = ur_stdout(&["--root", root, "metrics", "--sort", "cyclo", "--threshold", "20"]);
+    let plain = ur_stdout(&[
+        "--root",
+        root,
+        "metrics",
+        "--sort",
+        "cyclo",
+        "--threshold",
+        "20",
+    ]);
     let plain_rows = rows_of(&plain);
     assert!(
         !plain_rows.iter().any(|l| l.contains("\thot\t")),
@@ -13241,7 +15533,11 @@ fn a_single_file_root_names_items_as_a_directory_scan_would() {
     let body = "pub struct Layout;\nimpl Layout {\n    pub fn build(&self) -> u8 { 1 }\n}\n";
     std::fs::write(krate.join("src/model/layout.rs"), body).unwrap();
     let names = |cwd: &std::path::Path, root: &str| -> Vec<String> {
-        let out = ur().current_dir(cwd).args(["--root", root, "metrics"]).output().unwrap();
+        let out = ur()
+            .current_dir(cwd)
+            .args(["--root", root, "metrics"])
+            .output()
+            .unwrap();
         rows_of(&out.stdout)
             .iter()
             .filter(|r| r.starts_with("fn\t"))
@@ -13258,17 +15554,31 @@ fn a_single_file_root_names_items_as_a_directory_scan_would() {
         names(&elsewhere, file.to_str().unwrap()),
         names(&elsewhere, krate.to_str().unwrap())
     );
-    assert_eq!(names(&elsewhere, file.to_str().unwrap()), ["model::layout::Layout::build"]);
+    assert_eq!(
+        names(&elsewhere, file.to_str().unwrap()),
+        ["model::layout::Layout::build"]
+    );
 
     // In neither — a `git show` copy in a scratch directory: no module to
     // recover, and a line pointing at the comparison that needs no copy.
     let copy = scratch("single-file-root-copy").join("layout_head.rs");
     std::fs::write(&copy, body).unwrap();
-    let out = ur().current_dir(&elsewhere).args(["--root", copy.to_str().unwrap(), "metrics"]).output().unwrap();
+    let out = ur()
+        .current_dir(&elsewhere)
+        .args(["--root", copy.to_str().unwrap(), "metrics"])
+        .output()
+        .unwrap();
     let err = String::from_utf8_lossy(&out.stderr);
-    assert!(err.contains("sits outside the working directory and any crate"), "{err}");
+    assert!(
+        err.contains("sits outside the working directory and any crate"),
+        "{err}"
+    );
     assert!(err.contains("metrics --since <ref>"), "{err}");
-    let inside = ur().current_dir(&ws).args(["--root", "core/src/model/layout.rs", "metrics"]).output().unwrap();
+    let inside = ur()
+        .current_dir(&ws)
+        .args(["--root", "core/src/model/layout.rs", "metrics"])
+        .output()
+        .unwrap();
     assert!(!String::from_utf8_lossy(&inside.stderr).contains("outside the working directory"));
 }
 
@@ -13287,7 +15597,11 @@ fn a_tiered_section_says_which_of_its_rows_reach_the_gate() {
     .unwrap();
     let root = dir.to_str().unwrap();
     let mixed = String::from_utf8_lossy(
-        &ur().args(["--root", root, "audit", "--only", "error-swallows"]).output().unwrap().stdout,
+        &ur()
+            .args(["--root", root, "audit", "--only", "error-swallows"])
+            .output()
+            .unwrap()
+            .stdout,
     )
     .into_owned();
     assert!(
@@ -13298,10 +15612,23 @@ fn a_tiered_section_says_which_of_its_rows_reach_the_gate() {
     // Nothing gating: the section says its tag is not its rows'.
     let none = ur_stdout(&["--root", FIXTURE, "audit", "--only", "near-clones"]);
     let none = String::from_utf8_lossy(&none);
-    assert!(none.contains("none of these 1 row(s) reach this check's gate (score >= 0.75)"), "{none}");
+    assert!(
+        none.contains("none of these 1 row(s) reach this check's gate (score >= 0.75)"),
+        "{none}"
+    );
 
     // `--strict` gates every row, so tag and rows agree and nothing is said.
-    let strict = ur().args(["--root", root, "audit", "--strict", "--only", "error-swallows"]).output().unwrap();
+    let strict = ur()
+        .args([
+            "--root",
+            root,
+            "audit",
+            "--strict",
+            "--only",
+            "error-swallows",
+        ])
+        .output()
+        .unwrap();
     assert!(!String::from_utf8_lossy(&strict.stdout).contains("reach this check's gate"));
 }
 
@@ -13328,12 +15655,25 @@ fn a_scoped_audit_says_what_each_metrics_row_was_at_the_ref() {
     // One fn made worse, one cut under the bar, one new.
     std::fs::write(
         dir.join("src/lib.rs"),
-        format!("{}{}{}", branchy("grows", 22), branchy("shrinks", 5), branchy("fresh", 18)),
+        format!(
+            "{}{}{}",
+            branchy("grows", 22),
+            branchy("shrinks", 5),
+            branchy("fresh", 18)
+        ),
     )
     .unwrap();
     let root = dir.to_str().unwrap();
     let out = ur()
-        .args(["--root", root, "audit", "--changed-since", "HEAD", "--only", "metrics"])
+        .args([
+            "--root",
+            root,
+            "audit",
+            "--changed-since",
+            "HEAD",
+            "--only",
+            "metrics",
+        ])
         .output()
         .unwrap();
     let s = String::from_utf8_lossy(&out.stdout);
@@ -13348,12 +15688,21 @@ fn a_scoped_audit_says_what_each_metrics_row_was_at_the_ref() {
     assert!(row("fresh").ends_with("\twas:new"), "{}", row("fresh"));
     // A fix is not a finding: counted in the summary, never a row.
     assert!(!rows.iter().any(|l| l.contains("\tshrinks\t")), "{s}");
-    assert!(s.contains("1 worse, 0 better, 0 unchanged, 1 new, 0 gone, 1 now under the threshold"), "{s}");
+    assert!(
+        s.contains("1 worse, 0 better, 0 unchanged, 1 new, 0 gone, 1 now under the threshold"),
+        "{s}"
+    );
     // …and the command that reproduces the section carries the ref.
-    assert!(s.contains("metrics --sort cyclo --threshold 15 --since HEAD"), "{s}");
+    assert!(
+        s.contains("metrics --sort cyclo --threshold 15 --since HEAD"),
+        "{s}"
+    );
 
     // Unscoped, nothing to compare against: the rows keep their old shape.
-    let plain = ur().args(["--root", root, "audit", "--only", "metrics"]).output().unwrap();
+    let plain = ur()
+        .args(["--root", root, "audit", "--only", "metrics"])
+        .output()
+        .unwrap();
     assert!(rows_of(&plain.stdout).iter().all(|l| !l.contains("was:")));
 }
 
@@ -13361,10 +15710,18 @@ fn a_scoped_audit_says_what_each_metrics_row_was_at_the_ref() {
 #[test]
 fn audit_only_does_not_accuse_waivers_for_checks_it_did_not_run() {
     let err = String::from_utf8_lossy(&ur_stdout_allow_findings(&[
-        "--root", WV, "audit", "--only", "casts", "--summary",
+        "--root",
+        WV,
+        "audit",
+        "--only",
+        "casts",
+        "--summary",
     ]))
     .into_owned();
-    let summary = err.lines().find(|l| l.starts_with("(audit:")).expect("summary");
+    let summary = err
+        .lines()
+        .find(|l| l.starts_with("(audit:"))
+        .expect("summary");
     assert!(
         summary.contains("waiver(s) for checks not run this pass"),
         "the unasked waivers must be accounted for, not accused:\n{summary}"
@@ -13386,16 +15743,39 @@ fn a_metrics_waiver_is_honoured_and_not_reported_as_unknown() {
     src.push_str("pub fn also_wide(a: u8, b: u8, c: u8, d: u8, e: u8, f: u8, g: u8, h: u8) -> u8 { a * b * c * d * e * f * g * h }\n");
     std::fs::write(dir.join("src/lib.rs"), src).unwrap();
     let root = dir.to_str().unwrap();
-    let out = ur().args(["--root", root, "metrics", "--sort", "params", "--threshold", "7"]).output().unwrap();
+    let out = ur()
+        .args([
+            "--root",
+            root,
+            "metrics",
+            "--sort",
+            "params",
+            "--threshold",
+            "7",
+        ])
+        .output()
+        .unwrap();
     let text = format!(
         "{}{}",
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
-    assert!(text.contains("also_wide"), "the unwaived fn must still list:\n{text}");
-    assert!(!text.contains("\twide\t") && !text.contains("::wide\t"), "the waived fn listed anyway:\n{text}");
-    assert!(text.contains("1 waived"), "the summary must count the waiver:\n{text}");
-    assert!(!text.contains("does not have"), "metrics is a known check now:\n{text}");
+    assert!(
+        text.contains("also_wide"),
+        "the unwaived fn must still list:\n{text}"
+    );
+    assert!(
+        !text.contains("\twide\t") && !text.contains("::wide\t"),
+        "the waived fn listed anyway:\n{text}"
+    );
+    assert!(
+        text.contains("1 waived"),
+        "the summary must count the waiver:\n{text}"
+    );
+    assert!(
+        !text.contains("does not have"),
+        "metrics is a known check now:\n{text}"
+    );
 }
 
 /// Under `--changed-since`, a gating row in a touched file but outside every
@@ -13416,12 +15796,28 @@ fn changed_since_tells_pre_existing_rows_from_the_edit_and_fail_on_new_reuses_th
     let before = "pub fn old_dead() -> u8 { 1 }\n\n\n\n\n\n\n\n\n\npub const TAIL: u8 = 1;\n";
     std::fs::write(dir.join("src/lib.rs"), before).unwrap();
     let git = |args: &[&str]| {
-        std::process::Command::new("git").args(args).current_dir(&dir).output().unwrap()
+        std::process::Command::new("git")
+            .args(args)
+            .current_dir(&dir)
+            .output()
+            .unwrap()
     };
     git(&["init", "-q"]);
     git(&["add", "-A"]);
-    git(&["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "init"]);
-    std::fs::write(dir.join("src/lib.rs"), before.replace("TAIL: u8 = 1", "TAIL: u8 = 2")).unwrap();
+    git(&[
+        "-c",
+        "user.email=t@t",
+        "-c",
+        "user.name=t",
+        "commit",
+        "-qm",
+        "init",
+    ]);
+    std::fs::write(
+        dir.join("src/lib.rs"),
+        before.replace("TAIL: u8 = 1", "TAIL: u8 = 2"),
+    )
+    .unwrap();
     let root = dir.to_str().unwrap();
 
     let out = ur()
@@ -13439,7 +15835,10 @@ fn changed_since_tells_pre_existing_rows_from_the_edit_and_fail_on_new_reuses_th
         .lines()
         .find(|l| l.starts_with("dead-code\t") && l.contains("old_dead"))
         .unwrap_or_else(|| panic!("no digest row for old_dead:\n{text}"));
-    assert!(digest_row.ends_with("\tpre-existing"), "the row must say it predates the edit:\n{digest_row}");
+    assert!(
+        digest_row.ends_with("\tpre-existing"),
+        "the row must say it predates the edit:\n{digest_row}"
+    );
     // Counted and printed, not hidden: only the *verdict* changed.
     assert!(
         text.contains("0 in changed lines, 1 pre-existing in changed files"),
@@ -13452,7 +15851,14 @@ fn changed_since_tells_pre_existing_rows_from_the_edit_and_fail_on_new_reuses_th
 
     // The old verdict is one flag away.
     let out_gated = ur()
-        .args(["--root", root, "--changed-since", "HEAD", "audit", "--gate-pre-existing"])
+        .args([
+            "--root",
+            root,
+            "--changed-since",
+            "HEAD",
+            "audit",
+            "--gate-pre-existing",
+        ])
         .output()
         .unwrap();
     assert_eq!(
@@ -13464,25 +15870,52 @@ fn changed_since_tells_pre_existing_rows_from_the_edit_and_fail_on_new_reuses_th
 
     // `--fail-on-new` with only `--changed-since`: the ref is the baseline.
     let out = ur()
-        .args(["--root", root, "--changed-since", "HEAD", "audit", "--fail-on-new"])
+        .args([
+            "--root",
+            root,
+            "--changed-since",
+            "HEAD",
+            "audit",
+            "--fail-on-new",
+        ])
         .output()
         .unwrap();
-    assert_eq!(out.status.code(), Some(0), "nothing new was introduced:\n{}", String::from_utf8_lossy(&out.stdout));
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "nothing new was introduced:\n{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
 
     // A dead fn added inside the edit flips both verdicts.
     std::fs::write(
         dir.join("src/lib.rs"),
-        before.replace("TAIL: u8 = 1", "TAIL: u8 = 2;\npub fn new_dead() -> u8 { 3 }\npub const T2: u8 = 1"),
+        before.replace(
+            "TAIL: u8 = 1",
+            "TAIL: u8 = 2;\npub fn new_dead() -> u8 { 3 }\npub const T2: u8 = 1",
+        ),
     )
     .unwrap();
     let out = ur()
-        .args(["--root", root, "--changed-since", "HEAD", "audit", "--fail-on-new"])
+        .args([
+            "--root",
+            root,
+            "--changed-since",
+            "HEAD",
+            "audit",
+            "--fail-on-new",
+        ])
         .output()
         .unwrap();
-    assert_eq!(out.status.code(), Some(1), "a new dead fn must fail --fail-on-new");
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "a new dead fn must fail --fail-on-new"
+    );
     let text = String::from_utf8_lossy(&out.stdout).to_string();
     assert!(
-        text.lines().any(|l| l.contains("new_dead") && l.ends_with("\tchanged")),
+        text.lines()
+            .any(|l| l.contains("new_dead") && l.ends_with("\tchanged")),
         "the new row must be tagged changed:\n{text}"
     );
 }
@@ -13490,17 +15923,31 @@ fn changed_since_tells_pre_existing_rows_from_the_edit_and_fail_on_new_reuses_th
 /// A type and its own `impl` blocks are one name, not an ambiguity.
 #[test]
 fn show_of_a_type_prints_the_type_and_points_at_its_impl_blocks() {
-    let out = ur().args(["--root", FIXTURE, "show", "Document"]).output().unwrap();
+    let out = ur()
+        .args(["--root", FIXTURE, "show", "Document"])
+        .output()
+        .unwrap();
     assert!(out.status.success());
     let s = String::from_utf8_lossy(&out.stdout);
-    assert!(s.contains("pub struct Document {"), "the struct should print:\n{s}");
-    assert!(!s.contains("names 4 items"), "listed instead of printing:\n{s}");
     assert!(
-        s.contains("3 impl block(s) for `Document`") && s.contains("impl Document") && s.contains("--kind impl"),
+        s.contains("pub struct Document {"),
+        "the struct should print:\n{s}"
+    );
+    assert!(
+        !s.contains("names 4 items"),
+        "listed instead of printing:\n{s}"
+    );
+    assert!(
+        s.contains("3 impl block(s) for `Document`")
+            && s.contains("impl Document")
+            && s.contains("--kind impl"),
         "the impls must be named under the type:\n{s}"
     );
     // A genuine collision still lists.
-    let out = ur().args(["--root", FIXTURE, "show", "render"]).output().unwrap();
+    let out = ur()
+        .args(["--root", FIXTURE, "show", "render"])
+        .output()
+        .unwrap();
     assert!(String::from_utf8_lossy(&out.stdout).contains("names 2 items"));
     // And a single item prints no `(1 item(s) from 1 name(s))` trailer.
     let e = ur_all(&["--root", FIXTURE, "show", "Document::new"]);
@@ -13520,21 +15967,46 @@ fn show_announces_a_cut_only_when_it_will_cut_and_sketches_the_tail() {
         }
         body.push_str(&format!("    let _v{} = x + {};\n", i, i));
     }
-    std::fs::write(dir.join("src/lib.rs"), format!("pub fn big(mut x: u32) -> u32 {{\n{}    x\n}}\n", body)).unwrap();
+    std::fs::write(
+        dir.join("src/lib.rs"),
+        format!("pub fn big(mut x: u32) -> u32 {{\n{}    x\n}}\n", body),
+    )
+    .unwrap();
     let root = dir.to_str().unwrap();
 
     let out = ur().args(["--root", root, "show", "big"]).output().unwrap();
     let s = String::from_utf8_lossy(&out.stdout);
-    assert!(s.contains("printing the first 240"), "no honest pre-announcement:\n{s}");
-    assert!(!s.contains("bounds itself"), "the old wording is back:\n{s}");
-    assert!(s.contains("(sketch of lines"), "no sketch after the cut:\n{s}");
-    assert!(s.contains("// ---- stage 5"), "the sketch should carry the dropped landmarks:\n{s}");
+    assert!(
+        s.contains("printing the first 240"),
+        "no honest pre-announcement:\n{s}"
+    );
+    assert!(
+        !s.contains("bounds itself"),
+        "the old wording is back:\n{s}"
+    );
+    assert!(
+        s.contains("(sketch of lines"),
+        "no sketch after the cut:\n{s}"
+    );
+    assert!(
+        s.contains("// ---- stage 5"),
+        "the sketch should carry the dropped landmarks:\n{s}"
+    );
 
-    let out = ur().args(["--root", root, "show", "big", "--max-lines", "0"]).output().unwrap();
+    let out = ur()
+        .args(["--root", root, "show", "big", "--max-lines", "0"])
+        .output()
+        .unwrap();
     let e = all_output(&out);
     let s = String::from_utf8_lossy(&out.stdout);
-    assert!(!e.contains("line(s) —") && !e.contains("bounds itself"), "warned about a cut that will not happen:\n{e}");
-    assert!(!s.contains("(sketch of lines"), "sketched an uncut body:\n{s}");
+    assert!(
+        !e.contains("line(s) —") && !e.contains("bounds itself"),
+        "warned about a cut that will not happen:\n{e}"
+    );
+    assert!(
+        !s.contains("(sketch of lines"),
+        "sketched an uncut body:\n{s}"
+    );
 }
 
 /// `outline --sig` answers "what is in this file and what do these take" in
@@ -13543,14 +16015,30 @@ fn show_announces_a_cut_only_when_it_will_cut_and_sketches_the_tail() {
 fn outline_sig_prints_each_items_signature_under_its_row() {
     let out = ur_stdout(&["--root", FIXTURE, "outline", "src/main.rs", "--sig"]);
     let s = String::from_utf8_lossy(&out);
-    assert!(s.contains("pub fn new(name: String) -> Self {"), "fn signatures missing:\n{s}");
-    assert!(s.contains("pub struct Document {"), "declaration lines missing:\n{s}");
+    assert!(
+        s.contains("pub fn new(name: String) -> Self {"),
+        "fn signatures missing:\n{s}"
+    );
+    assert!(
+        s.contains("pub struct Document {"),
+        "declaration lines missing:\n{s}"
+    );
     // The rows keep their shape: signature lines are indented past any column.
     for l in s.lines().filter(|l| !l.starts_with(' ') && !is_note(l)) {
         assert_eq!(l.split('\t').count(), 5, "row shape changed: {l:?}");
     }
-    let json = ur_stdout(&["--root", FIXTURE, "outline", "src/main.rs", "--sig", "--json"]);
-    assert!(String::from_utf8_lossy(&json).contains("\"sig\": ["), "JSON should carry it on the row");
+    let json = ur_stdout(&[
+        "--root",
+        FIXTURE,
+        "outline",
+        "src/main.rs",
+        "--sig",
+        "--json",
+    ]);
+    assert!(
+        String::from_utf8_lossy(&json).contains("\"sig\": ["),
+        "JSON should carry it on the row"
+    );
 }
 
 /// The usage queries default to `--scope all` and say so once.
@@ -13558,14 +16046,31 @@ fn outline_sig_prints_each_items_signature_under_its_row() {
 fn usage_queries_default_to_the_whole_tree() {
     let dir = scratch("usage-scope-default");
     std::fs::create_dir_all(dir.join("tests")).unwrap();
-    std::fs::write(dir.join("src/lib.rs"), "pub fn target() -> u8 { 1 }\npub fn a() -> u8 { target() }\n").unwrap();
-    std::fs::write(dir.join("tests/it.rs"), "#[test]\nfn t() { assert_eq!(demo::target(), 1); }\n").unwrap();
+    std::fs::write(
+        dir.join("src/lib.rs"),
+        "pub fn target() -> u8 { 1 }\npub fn a() -> u8 { target() }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("tests/it.rs"),
+        "#[test]\nfn t() { assert_eq!(demo::target(), 1); }\n",
+    )
+    .unwrap();
     let root = dir.to_str().unwrap();
-    let out = ur().args(["--root", root, "callers", "target"]).output().unwrap();
+    let out = ur()
+        .args(["--root", root, "callers", "target"])
+        .output()
+        .unwrap();
     let s = String::from_utf8_lossy(&out.stdout);
-    assert!(s.contains("tests/it.rs"), "the test caller must be in the default answer:\n{s}");
+    assert!(
+        s.contains("tests/it.rs"),
+        "the test caller must be in the default answer:\n{s}"
+    );
     // Said, but as advice: nothing was left out, so it stays out of the pipe.
-    assert!(!s.contains("tests included by default"), "not on stdout:\n{s}");
+    assert!(
+        !s.contains("tests included by default"),
+        "not on stdout:\n{s}"
+    );
     assert!(
         String::from_utf8_lossy(&out.stderr).contains("tests included by default"),
         "the default should be said once"
@@ -13619,7 +16124,10 @@ pub mod dag {
     );
     // The bare name has always worked and must keep working.
     let bare = ur_all(&["--root", root, "show", "Dag", "--kind", "impl"]);
-    assert!(bare.contains("impl Dag"), "the bare form regressed:\n{bare}");
+    assert!(
+        bare.contains("impl Dag"),
+        "the bare form regressed:\n{bare}"
+    );
 }
 
 /// A miss whose last segment names a real item is a *module* mistake, and the
@@ -13663,7 +16171,10 @@ pub mod tess { pub fn inside() -> bool { true } }
     // A genuine typo still gets near-spellings: the rule only fires on an
     // exact leaf-name match.
     let typo = ur_all(&["--root", dir.to_str().unwrap(), "show", "insrt"]);
-    assert!(typo.contains("Did you mean"), "a real typo lost its list:\n{typo}");
+    assert!(
+        typo.contains("Did you mean"),
+        "a real typo lost its list:\n{typo}"
+    );
 }
 
 /// An ABI export has no in-tree caller by construction, so `dead-code` must
@@ -13692,7 +16203,10 @@ pub fn never_called_anywhere() {}
     .unwrap();
     let out = ur_all(&["--root", dir.to_str().unwrap(), "dead-code"]);
     for exported in ["fab_session_open", "fab_session_close", "fab_hit_test"] {
-        assert!(!out.contains(exported), "an ABI export was reported: {exported}\n{out}");
+        assert!(
+            !out.contains(exported),
+            "an ABI export was reported: {exported}\n{out}"
+        );
     }
     assert!(
         out.contains("never_called_anywhere"),
@@ -13766,10 +16280,7 @@ fn audit_gating_only_prints_the_digest_and_the_verdict() {
     let s = String::from_utf8_lossy(&out);
     assert!(s.contains("## gating"), "the digest must survive:\n{s}");
     assert!(s.contains("(audit:"), "the verdict must survive:\n{s}");
-    assert!(
-        !s.contains("## [high]"),
-        "the sections must not:\n{s}"
-    );
+    assert!(!s.contains("## [high]"), "the sections must not:\n{s}");
     // The counts are the whole battery's — the flag narrows the rendering, not
     // the analysis.
     let full = String::from_utf8_lossy(&ur_stdout_allow_findings(&["--root", FIXTURE, "audit"]))
@@ -13783,7 +16294,11 @@ fn audit_gating_only_prints_the_digest_and_the_verdict() {
             .unwrap()
             .to_string()
     };
-    assert_eq!(counts(&s), counts(&full), "--gating-only changed what was counted");
+    assert_eq!(
+        counts(&s),
+        counts(&full),
+        "--gating-only changed what was counted"
+    );
 }
 
 /// The "use `--name` instead of `| grep`" advice goes to stderr, because on
@@ -13793,7 +16308,10 @@ fn audit_gating_only_prints_the_digest_and_the_verdict() {
 /// reader on none of them: all 13 were the very pipe it was warning about.
 #[test]
 fn the_narrowing_advice_survives_the_pipe_it_warns_about() {
-    let out = ur().args(["--root", FIXTURE, "inventory"]).output().unwrap();
+    let out = ur()
+        .args(["--root", FIXTURE, "inventory"])
+        .output()
+        .unwrap();
     let e = String::from_utf8_lossy(&out.stderr);
     assert!(
         e.contains("`--name <glob>` narrows by name"),
@@ -13814,7 +16332,11 @@ fn the_narrowing_advice_survives_the_pipe_it_warns_about() {
 #[test]
 fn inventory_name_glob_narrows_by_module_prefix() {
     let rows = rows_of(&ur_stdout(&[
-        "--root", FIXTURE, "inventory", "--name", "inference::*",
+        "--root",
+        FIXTURE,
+        "inventory",
+        "--name",
+        "inference::*",
     ]));
     assert!(!rows.is_empty(), "the module prefix matched nothing");
     // Every row belongs to that module. Checked by file rather than by the
@@ -13827,7 +16349,10 @@ fn inventory_name_glob_narrows_by_module_prefix() {
     // It is a prefix, not a substring: a module that merely *contains* the
     // pattern later in its path is not selected by a leading glob.
     let all = rows_of(&ur_stdout(&["--root", FIXTURE, "inventory"]));
-    assert!(all.len() > rows.len(), "the filter narrowed nothing:\n{rows:?}");
+    assert!(
+        all.len() > rows.len(),
+        "the filter narrowed nothing:\n{rows:?}"
+    );
     // And it reaches `impl` headers, whose qpath is the rendered
     // `impl Trait for Type` line rather than a path. Without that they were
     // dropped in silence: on a 23-crate workspace a crate-prefixed `--name`
@@ -13835,7 +16360,11 @@ fn inventory_name_glob_narrows_by_module_prefix() {
     // ten of the difference were impl blocks — so the flag looked broken and
     // the reader went back to the grep it exists to replace.
     let mods = rows_of(&ur_stdout(&[
-        "--root", FIXTURE, "inventory", "--name", "inference::*",
+        "--root",
+        FIXTURE,
+        "inventory",
+        "--name",
+        "inference::*",
     ]));
     assert!(
         mods.iter().any(|r| r.starts_with("impl\t")),
@@ -13848,7 +16377,10 @@ fn inventory_name_glob_narrows_by_module_prefix() {
 /// project's sessions — and `blind-spots` was run zero times.
 #[test]
 fn the_blind_spot_caveat_names_what_it_could_not_read() {
-    let out = ur().args(["--root", FIXTURE, "inventory"]).output().unwrap();
+    let out = ur()
+        .args(["--root", FIXTURE, "inventory"])
+        .output()
+        .unwrap();
     let s = format!(
         "{}{}",
         String::from_utf8_lossy(&out.stdout),
@@ -13879,12 +16411,28 @@ fn summary_mode_agrees_with_the_full_run_on_the_verdict() {
     let before = "pub fn old_dead() -> u8 { 1 }\n\n\n\n\n\n\n\n\n\npub const TAIL: u8 = 1;\n";
     std::fs::write(dir.join("src/lib.rs"), before).unwrap();
     let git = |args: &[&str]| {
-        std::process::Command::new("git").args(args).current_dir(&dir).output().unwrap()
+        std::process::Command::new("git")
+            .args(args)
+            .current_dir(&dir)
+            .output()
+            .unwrap()
     };
     git(&["init", "-q"]);
     git(&["add", "-A"]);
-    git(&["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "init"]);
-    std::fs::write(dir.join("src/lib.rs"), before.replace("TAIL: u8 = 1", "TAIL: u8 = 2")).unwrap();
+    git(&[
+        "-c",
+        "user.email=t@t",
+        "-c",
+        "user.name=t",
+        "commit",
+        "-qm",
+        "init",
+    ]);
+    std::fs::write(
+        dir.join("src/lib.rs"),
+        before.replace("TAIL: u8 = 1", "TAIL: u8 = 2"),
+    )
+    .unwrap();
     let root = dir.to_str().unwrap();
 
     let run = |extra: &[&str]| {
@@ -13954,7 +16502,10 @@ fn uuid_not_v7_names_the_destination_and_version() {
 
 #[test]
 fn uuid_not_v7_gates_the_audit() {
-    let out = ur().args(["--root", UUID_FIXTURE, "audit", "--only", "uuid-not-v7"]).output().unwrap();
+    let out = ur()
+        .args(["--root", UUID_FIXTURE, "audit", "--only", "uuid-not-v7"])
+        .output()
+        .unwrap();
     assert_eq!(out.status.code(), Some(1), "{}", all_output(&out));
     assert!(all_output(&out).contains("uuid-not-v7"));
 }
@@ -13971,7 +16522,11 @@ fn uuid_not_v7_waiver_is_keyed_by_generator() {
     let root = std::env::temp_dir().join("unruster_uuid_waiver");
     std::fs::remove_dir_all(&root).ok();
     std::fs::create_dir_all(root.join("src")).unwrap();
-    std::fs::write(root.join("Cargo.toml"), "[package]\nname = \"w\"\nversion = \"0.0.0\"\n").unwrap();
+    std::fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname = \"w\"\nversion = \"0.0.0\"\n",
+    )
+    .unwrap();
     std::fs::write(
         root.join("src/lib.rs"),
         "pub fn a() -> uuid::Uuid {\n    // unruster: ok(uuid-not-v7/new_v4) 2026-12-04 — a log correlation id, never stored\n    let id = uuid::Uuid::new_v4();\n    id\n}\n\
@@ -13981,7 +16536,11 @@ fn uuid_not_v7_waiver_is_keyed_by_generator() {
     let out = ur_stdout_allow_findings(&["--root", root.to_str().unwrap(), "uuid-not-v7"]);
     let rows = rows_of(&out);
     assert_eq!(rows.len(), 1, "{:?}", rows);
-    assert!(rows[0].contains("\tb\t") || rows[0].contains("::b\t") || rows[0].contains(":8"), "{:?}", rows);
+    assert!(
+        rows[0].contains("\tb\t") || rows[0].contains("::b\t") || rows[0].contains(":8"),
+        "{:?}",
+        rows
+    );
 }
 
 // ── markup macro bodies: Leptos `view!` and `json!` ────────────────────────
@@ -13999,21 +16558,24 @@ fn view_and_json_bodies_are_no_longer_blind_spots() {
     // Read, but best-effort — and the listing says so rather than passing
     // them off as plain parsed code. 4 `view!` (one nested) and 1 `json!`.
     let out = ur_all(&["--root", LEPTOS_FIXTURE, "blind-spots"]);
-    assert!(out.contains("5 `view!`/`json!` body(ies) read BEST-EFFORT"), "{out}");
+    assert!(
+        out.contains("5 `view!`/`json!` body(ies) read BEST-EFFORT"),
+        "{out}"
+    );
 }
 
 #[test]
 fn calls_inside_view_and_json_reach_callers() {
     for (name, line) in [
-        ("shown_label", 44),  // a `{…}` child
-        ("on_press", 51),     // a bare `on:click=` closure with a block body
-        ("is_current", 51),   // a `class:here=` closure after it
-        ("row_key", 52),      // `key=|r| …`, `=` joint with the `|`
-        ("dollars", 56),      // `prop:value=` before a namespaced attribute
-        ("RowCard", 53),      // a component tag, inside a nested `view!`
-        ("Confirm", 57),      // a self-closing component with a punned prop
-        ("json_only", 68),    // a `json!` value
-        ("nested_json", 69),  // a value in an object in an array
+        ("shown_label", 44), // a `{…}` child
+        ("on_press", 51),    // a bare `on:click=` closure with a block body
+        ("is_current", 51),  // a `class:here=` closure after it
+        ("row_key", 52),     // `key=|r| …`, `=` joint with the `|`
+        ("dollars", 56),     // `prop:value=` before a namespaced attribute
+        ("RowCard", 53),     // a component tag, inside a nested `view!`
+        ("Confirm", 57),     // a self-closing component with a punned prop
+        ("json_only", 68),   // a `json!` value
+        ("nested_json", 69), // a value in an object in an array
     ] {
         let out = String::from_utf8_lossy(&ur_stdout(&["--root", LEPTOS_FIXTURE, "callers", name]))
             .to_string();
@@ -14028,10 +16590,18 @@ fn calls_inside_view_and_json_reach_callers() {
 #[test]
 fn field_reads_inside_view_reach_field_uses() {
     // `{row.cents}` is written inside `RowCard`'s `view!`.
-    let out = String::from_utf8_lossy(&ur_stdout(&["--root", LEPTOS_FIXTURE, "field-uses", "Row", "cents"]))
-        .to_string();
+    let out = String::from_utf8_lossy(&ur_stdout(&[
+        "--root",
+        LEPTOS_FIXTURE,
+        "field-uses",
+        "Row",
+        "cents",
+    ]))
+    .to_string();
     assert!(
-        rows_of(out.as_bytes()).iter().any(|r| r.contains("src/lib.rs:44")),
+        rows_of(out.as_bytes())
+            .iter()
+            .any(|r| r.contains("src/lib.rs:44")),
         "the read inside `view!` should be a field use:\n{out}"
     );
 }
@@ -14040,8 +16610,18 @@ fn field_reads_inside_view_reach_field_uses() {
 fn callees_of_a_component_include_what_its_view_calls() {
     let out = String::from_utf8_lossy(&ur_stdout(&["--root", LEPTOS_FIXTURE, "callees", "Page"]))
         .to_string();
-    for callee in ["on_press", "is_current", "row_key", "dollars", "RowCard", "Confirm"] {
-        assert!(out.contains(callee), "`callees Page` should list {callee}:\n{out}");
+    for callee in [
+        "on_press",
+        "is_current",
+        "row_key",
+        "dollars",
+        "RowCard",
+        "Confirm",
+    ] {
+        assert!(
+            out.contains(callee),
+            "`callees Page` should list {callee}:\n{out}"
+        );
     }
 }
 
@@ -14101,7 +16681,12 @@ fn reported_option_defaults_and_propagations_do_not_gate_and_real_swallows_still
     let rows = rows_of(out.as_bytes());
     let gating: Vec<&str> = rows
         .iter()
-        .filter(|r| r.split('\t').nth(1).and_then(|s| s.parse::<f64>().ok()).is_some_and(|s| s >= 0.55))
+        .filter(|r| {
+            r.split('\t')
+                .nth(1)
+                .and_then(|s| s.parse::<f64>().ok())
+                .is_some_and(|s| s >= 0.55)
+        })
         .map(String::as_str)
         .collect();
     // Only the controls: `let _ = remove_file`, `Err(_) => {}` after a write,
@@ -14118,7 +16703,8 @@ fn reported_option_defaults_and_propagations_do_not_gate_and_real_swallows_still
     );
     // #36: a pure workspace fn named `read` is a decode, below the gate.
     assert!(
-        rows.iter().any(|r| r.starts_with("let-else-ok\t0.25\tdecode\tchosen\t")),
+        rows.iter()
+            .any(|r| r.starts_with("let-else-ok\t0.25\tdecode\tchosen\t")),
         "{out}"
     );
     // #40: a map lookup among a sync call's arguments does not change the
@@ -14129,9 +16715,17 @@ fn reported_option_defaults_and_propagations_do_not_gate_and_real_swallows_still
             .map(|r| r.split('\t').take(3).collect::<Vec<_>>().join("\t"))
             .unwrap_or_else(|| format!("no let-else-ok row for {f}"))
     };
-    assert_eq!(let_else("bearer_with_map_get"), let_else("plain_bearer"), "{out}");
+    assert_eq!(
+        let_else("bearer_with_map_get"),
+        let_else("plain_bearer"),
+        "{out}"
+    );
     // #2 is still listed, as the propagating kind, below the gate.
-    assert!(rows.iter().any(|r| r.starts_with("match-err-return\t0.40\t") && r.contains("load_from")), "{out}");
+    assert!(
+        rows.iter()
+            .any(|r| r.starts_with("match-err-return\t0.40\t") && r.contains("load_from")),
+        "{out}"
+    );
     // #5, #6, #12, #13 are benign: Option defaults and a propagated `?`;
     // #16's three fallbacks exit; #40's map lookup default, #41's two closures,
     // #42's two fallbacks built from the error, #46's local `get` closure,
@@ -14140,30 +16734,54 @@ fn reported_option_defaults_and_propagations_do_not_gate_and_real_swallows_still
     assert!(all.contains("23 of these are benign"), "{all}");
     // #29 lock recovery, #30 an accessor, #31 a field after `?`: benign.
     for f in ["\tFound::add\t", "\troute\t", "\tsaid\t"] {
-        assert!(rows.iter().filter(|r| r.contains(f)).all(|r| r.contains("\t0.25\t")), "{f}:\n{out}");
+        assert!(
+            rows.iter()
+                .filter(|r| r.contains(f))
+                .all(|r| r.contains("\t0.25\t")),
+            "{f}:\n{out}"
+        );
     }
     // #17: `.get()` on a `use_params` memo is not I/O.
     assert!(
-        rows.iter().filter(|r| r.contains("\tinvite_token\t")).all(|r| r.contains("\tunknown\t")),
+        rows.iter()
+            .filter(|r| r.contains("\tinvite_token\t"))
+            .all(|r| r.contains("\tunknown\t")),
         "{out}"
     );
 }
 
 #[test]
 fn audit_hides_the_reported_benign_swallows() {
-    let out = ur_all(&["--root", SWALLOWS_FIXTURE, "error-swallows", "--hide-infallible", "--hide-logged"]);
+    let out = ur_all(&[
+        "--root",
+        SWALLOWS_FIXTURE,
+        "error-swallows",
+        "--hide-infallible",
+        "--hide-logged",
+    ]);
     // #41: `stepped_*` resolve their fallback closure in their own fn.
     for fn_name in [
-        "\tparam\t", "\tstepper\t", "\tmint\t", "\tensure\t", "\tConfig::load\t", "\tstartup\t",
-        "\tstepped_local\t", "\tstepped_shadowing\t",
+        "\tparam\t",
+        "\tstepper\t",
+        "\tmint\t",
+        "\tensure\t",
+        "\tConfig::load\t",
+        "\tstartup\t",
+        "\tstepped_local\t",
+        "\tstepped_shadowing\t",
         // #42: the error taken apart in the closure's parameter, or by field.
-        "\tparsed_by_pattern\t", "\tparsed_by_field\t",
+        "\tparsed_by_pattern\t",
+        "\tparsed_by_field\t",
         // #46: a local closure is read by its body, a `find`.
         "\trels\t",
         // #51: an extern fn returns its failure sentinel.
-        "\tsession_open\t", "\tsession_check\t",
+        "\tsession_open\t",
+        "\tsession_check\t",
     ] {
-        assert!(!out.contains(fn_name), "{fn_name} should be hidden as benign:\n{out}");
+        assert!(
+            !out.contains(fn_name),
+            "{fn_name} should be hidden as benign:\n{out}"
+        );
     }
 }
 
@@ -14173,8 +16791,12 @@ const DEADCODE_FIXTURE: &str = "tests/fixtures/deadcode";
 
 #[test]
 fn server_fns_live_through_their_struct_and_orphaned_methods_are_dead() {
-    let out = String::from_utf8_lossy(&ur_stdout_allow_findings(&["--root", DEADCODE_FIXTURE, "dead-code"]))
-        .to_string();
+    let out = String::from_utf8_lossy(&ur_stdout_allow_findings(&[
+        "--root",
+        DEADCODE_FIXTURE,
+        "dead-code",
+    ]))
+    .to_string();
     let dead: Vec<String> = rows_of(out.as_bytes())
         .iter()
         .filter_map(|r| r.split('\t').nth(2).map(str::to_string))
@@ -14182,7 +16804,10 @@ fn server_fns_live_through_their_struct_and_orphaned_methods_are_dead() {
     // #8: used through `ServerAction::<OpenVisit>`, `SaveAll {}` (positional
     // name) and `Ping {}` (`name = Ping`).
     for live in ["open_visit", "save_everything", "ping_server"] {
-        assert!(!dead.iter().any(|d| d == live), "{live} is used through its struct:\n{out}");
+        assert!(
+            !dead.iter().any(|d| d == live),
+            "{live} is used through its struct:\n{out}"
+        );
     }
     // A local `check_in` inside a fully read `view!` is not a use of the fn.
     assert!(dead.iter().any(|d| d == "check_in"), "{out}");
@@ -14191,12 +16816,22 @@ fn server_fns_live_through_their_struct_and_orphaned_methods_are_dead() {
     assert!(dead.iter().any(|d| d == "other::open_visit"), "{out}");
     // #9: nothing names `UserDomain`, so `Repo::new().get_user()` does not keep
     // its `new` and `get_user` alive; `Repo`'s own stay alive.
-    for gone in ["UserDomain::new", "UserDomain::get_user", "UserDomain::only_here"] {
-        assert!(dead.iter().any(|d| d == gone), "{gone} should be dead:\n{out}");
+    for gone in [
+        "UserDomain::new",
+        "UserDomain::get_user",
+        "UserDomain::only_here",
+    ] {
+        assert!(
+            dead.iter().any(|d| d == gone),
+            "{gone} should be dead:\n{out}"
+        );
     }
     assert!(!dead.iter().any(|d| d.starts_with("Repo::")), "{out}");
     let all = ur_all(&["--root", DEADCODE_FIXTURE, "dead-code"]);
-    assert!(all.contains("2 a method of a type nothing in the tree names"), "{all}");
+    assert!(
+        all.contains("2 a method of a type nothing in the tree names"),
+        "{all}"
+    );
 }
 
 // ── validation-drift: field reports 2026-12-06 #10 and #11 ─────────────────
@@ -14225,8 +16860,12 @@ fn only_a_write_that_skips_its_siblings_check_drifts() {
 
 #[test]
 fn a_none_that_is_the_fns_answer_is_still_a_guard() {
-    let out = String::from_utf8_lossy(&ur_stdout(&["--root", VALIDATION_FIXTURE, "asserts"])).to_string();
-    let none: Vec<String> = rows_of(out.as_bytes()).into_iter().filter(|r| r.starts_with("guard-return-none")).collect();
+    let out =
+        String::from_utf8_lossy(&ur_stdout(&["--root", VALIDATION_FIXTURE, "asserts"])).to_string();
+    let none: Vec<String> = rows_of(out.as_bytes())
+        .into_iter()
+        .filter(|r| r.starts_with("guard-return-none"))
+        .collect();
     assert_eq!(none.len(), 1, "{out}");
     assert!(none[0].contains("Discovery::sponsor_at"), "{out}");
 }
@@ -14248,9 +16887,15 @@ fn a_type_name_two_crates_declare_is_two_types() {
     assert!(!rows.iter().any(|r| r.starts_with("newtype\t")), "{out}");
     // #3: `grant::KeyId` is not `seal::KeyId`, so `PublicKey::id` leaves the
     // cluster; the two `seal` keys still share one, below the gate.
-    let sig: Vec<&String> = rows.iter().filter(|r| r.starts_with("signature\t") && r.contains("KeyId")).collect();
+    let sig: Vec<&String> = rows
+        .iter()
+        .filter(|r| r.starts_with("signature\t") && r.contains("KeyId"))
+        .collect();
     assert_eq!(sig.len(), 1, "{out}");
-    assert!(sig[0].contains("\t2\t") && !sig[0].contains("grant/"), "{out}");
+    assert!(
+        sig[0].contains("\t2\t") && !sig[0].contains("grant/"),
+        "{out}"
+    );
     let score: f64 = sig[0].split('\t').nth(1).unwrap().parse().unwrap();
     assert!(score < 0.70, "{out}");
 }
@@ -14293,15 +16938,34 @@ fn getters_encoders_app_entries_and_integer_records_are_not_concepts() {
     // `{i32, i32, i32, i64}`: none cluster. Left: #3's in-crate pair, and #24's
     // pair — two members, `internal_id_by_public_id` counted once.
     assert_eq!(rows.len(), 2, "{out}");
-    assert!(rows.iter().any(|r| r.contains("\tid\t") && r.contains("seal/")), "{out}");
-    let pair = rows.iter().find(|r| r.contains("u128")).unwrap_or_else(|| panic!("{out}"));
-    assert!(pair.contains("\t2\t") && pair.matches("internal_id_by_public_id").count() == 1, "{out}");
+    assert!(
+        rows.iter()
+            .any(|r| r.contains("\tid\t") && r.contains("seal/")),
+        "{out}"
+    );
+    let pair = rows
+        .iter()
+        .find(|r| r.contains("u128"))
+        .unwrap_or_else(|| panic!("{out}"));
+    assert!(
+        pair.contains("\t2\t") && pair.matches("internal_id_by_public_id").count() == 1,
+        "{out}"
+    );
 }
 
 #[test]
 fn portal_shells_differing_only_in_their_own_crate_name_rank_below_the_gate() {
-    let out = ur_all(&["--root", "tests/fixtures/concepts", "near-clones", "--min-tokens", "10"]);
-    let shell = out.lines().find(|l| l.starts_with("shell\t")).unwrap_or_else(|| panic!("{out}"));
+    let out = ur_all(&[
+        "--root",
+        "tests/fixtures/concepts",
+        "near-clones",
+        "--min-tokens",
+        "10",
+    ]);
+    let shell = out
+        .lines()
+        .find(|l| l.starts_with("shell\t"))
+        .unwrap_or_else(|| panic!("{out}"));
     let score: f64 = shell.split('\t').nth(1).unwrap().parse().unwrap();
     assert!(score < 0.75, "{out}");
 }
@@ -14316,10 +16980,22 @@ fn files_no_mod_reaches_are_reported_once_and_left_out_of_other_checks() {
     assert!(files.iter().all(|l| l.contains("packs/old_")), "{out}");
     // Reached through `#[cfg(windows)] mod`, `cfg_if! { mod … }`, `#[path]`
     // and a bin's own `mod`: none of them is an orphan.
-    for reached in ["platform/mod.rs", "unix_only.rs", "elsewhere_named.rs", "bin/gen/pack.rs", "packs/live.rs"] {
-        assert!(!files.iter().any(|l| l.contains(reached)), "{reached}:\n{out}");
+    for reached in [
+        "platform/mod.rs",
+        "unix_only.rs",
+        "elsewhere_named.rs",
+        "bin/gen/pack.rs",
+        "packs/live.rs",
+    ] {
+        assert!(
+            !files.iter().any(|l| l.contains(reached)),
+            "{reached}:\n{out}"
+        );
     }
-    assert!(out.contains("2 a file no `mod` declaration reaches"), "{out}");
+    assert!(
+        out.contains("2 a file no `mod` declaration reaches"),
+        "{out}"
+    );
     // The two orphans are copies of each other; `clones` no longer sees them.
     let clones = ur_all(&["--root", "tests/fixtures/orphans", "clones"]);
     assert!(!clones.contains("emit_quiz"), "{clones}");
@@ -14329,7 +17005,13 @@ fn files_no_mod_reaches_are_reported_once_and_left_out_of_other_checks() {
 fn a_crate_whose_roots_are_out_of_scope_is_not_judged() {
     // Under `--scope tests` the library root is not scanned, so nothing can be
     // called unreachable from it.
-    let out = ur_all(&["--root", "tests/fixtures/orphans", "--scope", "tests", "dead-code"]);
+    let out = ur_all(&[
+        "--root",
+        "tests/fixtures/orphans",
+        "--scope",
+        "tests",
+        "dead-code",
+    ]);
     assert!(!out.lines().any(|l| l.starts_with("file\t")), "{out}");
 }
 
@@ -14337,8 +17019,17 @@ fn a_crate_whose_roots_are_out_of_scope_is_not_judged() {
 
 #[test]
 fn validation_drift_names_both_audit_thresholds() {
-    let out = ur_all(&["--root", VALIDATION_FIXTURE, "validation-drift", "--min-score", "0.70"]);
-    assert!(out.contains("(audit lists from 0.55 and gates at 0.70)"), "{out}");
+    let out = ur_all(&[
+        "--root",
+        VALIDATION_FIXTURE,
+        "validation-drift",
+        "--min-score",
+        "0.70",
+    ]);
+    assert!(
+        out.contains("(audit lists from 0.55 and gates at 0.70)"),
+        "{out}"
+    );
     assert!(!out.contains("(audit gates at 0.55)"), "{out}");
 }
 
@@ -14346,15 +17037,30 @@ fn validation_drift_names_both_audit_thresholds() {
 
 #[test]
 fn chains_pipelines_per_trait_services_and_generic_id_pairs_do_not_gate() {
-    let out = ur_all(&["--root", "tests/fixtures/concepts2", "concepts", "--top", "0"]);
-    let rows: Vec<&str> = out.lines().filter(|l| !l.starts_with('(') && !l.trim().is_empty()).collect();
+    let out = ur_all(&[
+        "--root",
+        "tests/fixtures/concepts2",
+        "concepts",
+        "--top",
+        "0",
+    ]);
+    let rows: Vec<&str> = out
+        .lines()
+        .filter(|l| !l.starts_with('(') && !l.trim().is_empty())
+        .collect();
     // #23 the three documented layers (doc and signature), #28 the three
     // dev-accounts steps, #32 the per-trait service structs: no cluster.
     assert!(!rows.iter().any(|r| r.starts_with("doc\t")), "{out}");
-    assert!(!rows.iter().any(|r| r.starts_with("struct-shape\t")), "{out}");
+    assert!(
+        !rows.iter().any(|r| r.starts_with("struct-shape\t")),
+        "{out}"
+    );
     assert!(!rows.iter().any(|r| r.starts_with("signature\t")), "{out}");
     // #33: `NodeId`/`RequestId` share only `Id` — listed, below the gate.
-    let ids = rows.iter().find(|r| r.starts_with("newtype\t")).unwrap_or_else(|| panic!("{out}"));
+    let ids = rows
+        .iter()
+        .find(|r| r.starts_with("newtype\t"))
+        .unwrap_or_else(|| panic!("{out}"));
     let score: f64 = ids.split('\t').nth(1).unwrap().parse().unwrap();
     assert!(score < 0.70, "{out}");
 }
@@ -14363,8 +17069,12 @@ fn chains_pipelines_per_trait_services_and_generic_id_pairs_do_not_gate() {
 
 #[test]
 fn v4s_that_feed_a_secret_a_jti_or_a_short_prefix_are_left_alone() {
-    let out = String::from_utf8_lossy(&ur_stdout_allow_findings(&["--root", "tests/fixtures/uuid2", "uuid-not-v7"]))
-        .to_string();
+    let out = String::from_utf8_lossy(&ur_stdout_allow_findings(&[
+        "--root",
+        "tests/fixtures/uuid2",
+        "uuid-not-v7",
+    ]))
+    .to_string();
     let rows = rows_of(out.as_bytes());
     assert_eq!(rows.len(), 1, "{out}");
     assert!(rows[0].contains("\tcreate_order\t"), "{out}");
@@ -14386,7 +17096,15 @@ fn a_guarded_one_variant_matches_is_a_predicate_not_a_dispatch() {
 /// sharing their fields stay a duplicate.
 #[test]
 fn concept_families_never_gate_and_strip_is_api_vocabulary() {
-    let out = ur_all(&["--root", "tests/fixtures/concepts3", "concepts", "--top", "0", "--min-score", "0"]);
+    let out = ur_all(&[
+        "--root",
+        "tests/fixtures/concepts3",
+        "concepts",
+        "--top",
+        "0",
+        "--min-score",
+        "0",
+    ]);
     let rows = rows_of(out.as_bytes());
     assert!(!rows.iter().any(|r| r.starts_with("signature\t")), "{out}");
     let row = |concept: &str| {
@@ -14412,7 +17130,10 @@ fn concept_families_never_gate_and_strip_is_api_vocabulary() {
 fn a_nested_fn_is_named_through_its_fn_and_show_resolves_it() {
     let root = "tests/fixtures/nestedfn";
     let out = ur_all(&["--root", root, "error-swallows"]);
-    assert!(out.contains("\tsecrets::DirStore::names_under::walk\t"), "{out}");
+    assert!(
+        out.contains("\tsecrets::DirStore::names_under::walk\t"),
+        "{out}"
+    );
     let shown = String::from_utf8_lossy(&ur_stdout(&[
         "--root",
         root,
@@ -14421,5 +17142,174 @@ fn a_nested_fn_is_named_through_its_fn_and_show_resolves_it() {
     ]))
     .into_owned();
     assert!(shown.contains("fn walk(dir: &Path"), "{shown}");
-    assert!(shown.contains("secrets::DirStore::names_under::walk\t"), "{shown}");
+    assert!(
+        shown.contains("secrets::DirStore::names_under::walk\t"),
+        "{shown}"
+    );
+}
+
+/// FIELD_REPORTS 2026-12-07 #53: a one-variant `matches!` that is the whole
+/// body of a `-> bool` fn is a predicate named for its variant, not a dispatch
+/// a sibling's variant set can show to be missing an arm. The same `matches!`
+/// inside a longer body still pairs.
+#[test]
+fn a_whole_body_one_variant_matches_is_a_predicate() {
+    let (dir, cache) = scratch_cached("div-whole-body-predicate");
+    std::fs::write(
+        dir.join("src/lib.rs"),
+        r#"
+pub enum Node { Str(String), Star, Int(i64) }
+
+pub fn is_str(n: &Option<Node>) -> bool {
+    matches!(n, Some(Node::Str(_)))
+}
+
+pub fn name_of(n: &Option<Node>) -> String {
+    match n {
+        Some(Node::Str(s)) => s.clone(),
+        Some(Node::Star) => "*".into(),
+        _ => String::new(),
+    }
+}
+
+pub fn weight(n: &Option<Node>) -> usize {
+    let named = matches!(n, Some(Node::Str(_)));
+    if named { 2 } else { 1 }
+}
+"#,
+    )
+    .unwrap();
+    let out = run_in(&dir, &cache, &["divergence", "Node", "--min-score", "0"]);
+    assert!(!out.contains("\tis_str\t"), "{out}");
+    assert!(
+        out.contains("\tweight\t"),
+        "the matches! in a longer body still pairs:\n{out}"
+    );
+}
+
+/// FIELD_REPORTS 2026-12-07 #54: a match whose catch-all fails with an error
+/// that names the value it caught turns the other variants away on purpose;
+/// it is not the side of a divergence that forgot them. A catch-all whose
+/// error names nothing it caught still is.
+#[test]
+fn a_catch_all_that_fails_naming_the_value_is_not_the_lean_side() {
+    let (dir, cache) = scratch_cached("div-rejecting-catch-all");
+    std::fs::write(
+        dir.join("src/lib.rs"),
+        r#"
+pub enum Ty { Node, Str, List, Embedded }
+
+pub fn null_test(t: &Ty) -> Result<&'static str, String> {
+    match t {
+        Ty::List => Ok("is_empty"),
+        Ty::Node | Ty::Str => Ok("is_none"),
+        other => Err(format!("{} compared with NULL", other.name())),
+    }
+}
+
+pub fn is_a(t: &Ty) -> Result<&'static str, String> {
+    match t {
+        Ty::Node => Ok("node"),
+        Ty::List => Ok("list"),
+        t => return Err(format!("IsA of {}", t.name())),
+    }
+}
+
+pub fn cast(from: &Ty, to: &Ty) -> Result<&'static str, String> {
+    match (from, to) {
+        (Ty::Node, Ty::Embedded) => Ok("cast"),
+        _ => unreachable!("cast to {}", to.name()),
+    }
+}
+
+pub fn passed_as(t: &Ty) -> Result<&'static str, String> {
+    match t {
+        Ty::Node => Ok("&mut"),
+        _ => Err("unsupported".to_string()),
+    }
+}
+"#,
+    )
+    .unwrap();
+    let out = run_in(&dir, &cache, &["divergence", "Ty", "--min-score", "0"]);
+    let rows: Vec<&str> = out.lines().filter(|l| l.contains('\t')).collect();
+    let lean = |f: &str| rows.iter().any(|r| r.split('\t').nth(3) == Some(f));
+    assert!(!lean("is_a"), "{out}");
+    assert!(!lean("cast"), "{out}");
+    assert!(
+        lean("passed_as"),
+        "an error naming nothing it caught is still an omission:\n{out}"
+    );
+}
+
+/// FIELD_REPORTS 2026-12-07 #55: a file whose leading comments say
+/// `@generated` is never edited, so two of its bodies alike are no finding for
+/// `clones` or `near-clones`. The same bodies in a hand-written file are, and
+/// so is a hand-written copy of a generated body.
+#[test]
+fn bodies_alike_only_inside_generated_files_are_not_replication() {
+    let body = |table: &str, name: &str| {
+        format!(
+            "pub fn {name}(d: &D, n: usize) -> Result<usize, E> {{\n    \
+             let rows = d.query(\"DELETE FROM {table} WHERE age > ?\", n)?;\n    \
+             let logged = d.audit(\"purge\", rows)?;\n    \
+             Ok(rows + logged)\n}}\n"
+        )
+    };
+    let (dir, cache) = scratch_cached("generated-replication");
+    std::fs::write(dir.join("src/lib.rs"), "mod gen;\nmod hand;\n").unwrap();
+    std::fs::write(
+        dir.join("src/gen.rs"),
+        format!(
+            "// @generated by a test generator.\n// Do not edit.\n\n{}{}{}",
+            body("users", "purge_users"),
+            body("orders", "purge_orders"),
+            body("carts", "drop_carts").replace("drop_carts", "drop_carts_a")
+                + &body("carts", "drop_carts_b"),
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/hand.rs"),
+        format!(
+            "{}{}",
+            body("people", "purge_people"),
+            body("teams", "purge_teams")
+        ),
+    )
+    .unwrap();
+    let near = run_in(&dir, &cache, &["near-clones", "--min-score", "0"]);
+    let rows: Vec<&str> = near.lines().filter(|l| l.contains('\t')).collect();
+    assert!(
+        !rows
+            .iter()
+            .any(|r| r.contains("src/gen.rs:") && !r.contains("src/hand.rs:")),
+        "a pair inside the generated file:\n{near}"
+    );
+    for at in ["src/hand.rs:1\t", "src/hand.rs:6\t"] {
+        assert!(
+            rows.iter().any(|r| r.contains(at)),
+            "the hand-written copy at {at} stays:\n{near}"
+        );
+    }
+    let clones = run_in(&dir, &cache, &["clones", "--min-score", "0"]);
+    assert!(
+        !clones.contains("drop_carts"),
+        "a group inside the generated file:\n{clones}"
+    );
+    // A marker further down is not a header.
+    std::fs::write(
+        dir.join("src/gen.rs"),
+        format!(
+            "{}// This file is not @generated.\n{}",
+            body("users", "purge_users"),
+            body("orders", "purge_orders")
+        ),
+    )
+    .unwrap();
+    let near = run_in(&dir, &cache, &["near-clones", "--min-score", "0"]);
+    assert!(
+        near.lines().any(|r| r.matches("src/gen.rs:").count() == 2),
+        "a marker below the first line of code does not make a file generated:\n{near}"
+    );
 }

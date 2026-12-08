@@ -116,7 +116,8 @@ impl StopToks {
         let t = &self.0;
         let mut out: Vec<Call> = Vec::new();
         for i in 0..t.len().saturating_sub(1) {
-            let (StopTok::Ident(name, _), StopTok::Open(Delimiter::Parenthesis)) = (&t[i], &t[i + 1])
+            let (StopTok::Ident(name, _), StopTok::Open(Delimiter::Parenthesis)) =
+                (&t[i], &t[i + 1])
             else {
                 continue;
             };
@@ -210,8 +211,18 @@ fn flatten_into(ts: TokenStream, out: &mut Vec<StopTok>) {
 fn is_keyword(s: &str) -> bool {
     matches!(
         s,
-        "if" | "match" | "while" | "for" | "in" | "return" | "loop" | "let" | "move" | "fn"
-            | "where" | "as" | "else"
+        "if" | "match"
+            | "while"
+            | "for"
+            | "in"
+            | "return"
+            | "loop"
+            | "let"
+            | "move"
+            | "fn"
+            | "where"
+            | "as"
+            | "else"
     )
 }
 
@@ -241,7 +252,10 @@ const OBSERVER_WORDS: &[&str] = &[
 fn is_observer(ident: &str) -> bool {
     // `changed`: a `watch::Receiver<bool>` stop flag is read with
     // `.changed()` whatever the binding is called (`sd`, `rx`).
-    if matches!(ident, "take_until" | "changed" | "ctrl_c" | "SIGTERM" | "SIGINT") {
+    if matches!(
+        ident,
+        "take_until" | "changed" | "ctrl_c" | "SIGTERM" | "SIGINT"
+    ) {
         return true;
     }
     words_of(ident.trim_start_matches("r#"))
@@ -465,12 +479,16 @@ impl FnWalker<'_> {
 
         let mut loops = LoopVisitor::default();
         loops.visit_block(block);
-        let observing: Vec<bool> = loops.loops.iter().map(|l| StopToks::of(&l.body).observes()).collect();
+        let observing: Vec<bool> = loops
+            .loops
+            .iter()
+            .map(|l| StopToks::of(&l.body).observes())
+            .collect();
         for l in &loops.loops {
             // An inner loop is covered when a loop around it checks the stop
             // signal every pass: a batch drain inside a select-on-stop loop.
-            let covered = std::iter::successors(l.outer, |&o| loops.loops[o].outer)
-                .any(|o| observing[o]);
+            let covered =
+                std::iter::successors(l.outer, |&o| loops.loops[o].outer).any(|o| observing[o]);
             if covered {
                 continue;
             }
@@ -543,14 +561,16 @@ impl<'ast> Visit<'ast> for FnWalker<'_> {
     }
 
     fn visit_item_fn(&mut self, i: &'ast syn::ItemFn) {
-        self.scope.enter_fn(i.sig.ident.to_string(), fn_span(&i.sig, &i.block));
+        self.scope
+            .enter_fn(i.sig.ident.to_string(), fn_span(&i.sig, &i.block));
         self.fn_body(i, &i.sig, &i.block);
         visit::visit_item_fn(self, i);
         self.scope.leave_fn();
     }
 
     fn visit_impl_item_fn(&mut self, i: &'ast syn::ImplItemFn) {
-        self.scope.enter_fn(i.sig.ident.to_string(), fn_span(&i.sig, &i.block));
+        self.scope
+            .enter_fn(i.sig.ident.to_string(), fn_span(&i.sig, &i.block));
         self.fn_body(i, &i.sig, &i.block);
         visit::visit_impl_item_fn(self, i);
         self.scope.leave_fn();
@@ -558,7 +578,8 @@ impl<'ast> Visit<'ast> for FnWalker<'_> {
 
     fn visit_trait_item_fn(&mut self, i: &'ast syn::TraitItemFn) {
         if let Some(block) = &i.default {
-            self.scope.enter_fn(i.sig.ident.to_string(), trait_fn_span(i));
+            self.scope
+                .enter_fn(i.sig.ident.to_string(), trait_fn_span(i));
             self.fn_body(i, &i.sig, block);
             visit::visit_trait_item_fn(self, i);
             self.scope.leave_fn();
@@ -650,7 +671,11 @@ impl Manifests {
     fn package_of(&mut self, file: &Path) -> usize {
         let mut dir = file.parent();
         while let Some(d) = dir {
-            let probe = if d.as_os_str().is_empty() { Path::new(".") } else { d };
+            let probe = if d.as_os_str().is_empty() {
+                Path::new(".")
+            } else {
+                d
+            };
             if probe.join("Cargo.toml").is_file() {
                 return self.intern(probe.to_path_buf());
             }
@@ -703,12 +728,19 @@ impl<'f> CallGraph<'f> {
         let mut by_key: HashMap<String, Vec<usize>> = HashMap::new();
         let mut methods: HashMap<String, Vec<usize>> = HashMap::new();
         for (i, f) in fns.iter().enumerate() {
-            by_key.entry(call_key(f.owner.as_deref(), &f.name)).or_default().push(i);
+            by_key
+                .entry(call_key(f.owner.as_deref(), &f.name))
+                .or_default()
+                .push(i);
             if f.owner.is_some() {
                 methods.entry(f.name.clone()).or_default().push(i);
             }
         }
-        CallGraph { fns, by_key, methods }
+        CallGraph {
+            fns,
+            by_key,
+            methods,
+        }
     }
 
     fn targets(&self, caller: usize, call: &Call) -> &[usize] {
@@ -783,9 +815,9 @@ fn signal_hazards(graph: &CallGraph<'_>, pkgs: &Manifests) -> Vec<Hazard> {
         else {
             continue;
         };
-        let handles_term = reach.iter().any(|f| {
-            f.term.is_some() || f.actix || (f.ctrlc && pkgs.ctrlc_terminates(f.pkg))
-        });
+        let handles_term = reach
+            .iter()
+            .any(|f| f.term.is_some() || f.actix || (f.ctrlc && pkgs.ctrlc_terminates(f.pkg)));
         if handles_term {
             continue;
         }
@@ -839,7 +871,11 @@ fn stream_hazards(graph: &CallGraph<'_>, producers: &[Producer]) -> Vec<Hazard> 
         // The graceful shutdown that would wait: the same package's if there
         // is one, else the first in the tree (the service may be a library the
         // binary serves).
-        let g = graceful.iter().copied().find(|g| g.pkg == f.pkg).unwrap_or(first);
+        let g = graceful
+            .iter()
+            .copied()
+            .find(|g| g.pkg == f.pkg)
+            .unwrap_or(first);
         out.push(Hazard {
             kind: "stream-holds-shutdown",
             score: if g.deadline { 0.6 } else { 0.9 },
@@ -996,7 +1032,10 @@ mod tests {
         let t = toks("tokio::net::TcpListener::bind(a)");
         assert!(t.path_pair("TcpListener", "bind").is_some());
         assert!(t.path_pair("UnixListener", "bind").is_none());
-        assert_eq!(t.calls(), [Call::Assoc("TcpListener".into(), "bind".into())]);
+        assert_eq!(
+            t.calls(),
+            [Call::Assoc("TcpListener".into(), "bind".into())]
+        );
     }
 
     /// `syn` cannot see into `tokio::select!`, which is where a stop signal is

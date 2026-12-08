@@ -150,11 +150,7 @@ pub fn run(ctx: &AnalysisCtx, min_tokens: usize) -> anyhow::Result<usize> {
 /// `min_score` drops groups below a floor. This check ranks its rows and gates
 /// on the top tier, and — like `error-swallows`, and unlike the three drift
 /// checks it sits next to — used to offer no way to ask for that tier.
-pub fn run_counted(
-    ctx: &AnalysisCtx,
-    min_tokens: usize,
-    min_score: f64,
-) -> anyhow::Result<Counts> {
+pub fn run_counted(ctx: &AnalysisCtx, min_tokens: usize, min_score: f64) -> anyhow::Result<Counts> {
     let corpus: &Corpus = ctx.corpus;
     let bodies: Vec<&BodyFact> = corpus
         .bodies
@@ -187,6 +183,10 @@ pub fn run_counted(
             }
         })
         .collect();
+
+    // Every copy in a generated file: no copy can be removed by hand (#55).
+    let generated = ctx.generated_files();
+    groups.retain(|g| !g.members.iter().all(|m| generated.contains(&m.file)));
 
     // `--changed-since` keeps a group when *any* copy is in the changed set:
     // the finding is the duplication, and you can act on it from either end.
@@ -348,7 +348,10 @@ mod tests {
     /// not a gate.
     #[test]
     fn an_incidental_pair_does_not_gate() {
-        let bodies = [body("encode", "src/a/x.rs", 24), body("write_tag", "src/b/y.rs", 24)];
+        let bodies = [
+            body("encode", "src/a/x.rs", 24),
+            body("write_tag", "src/b/y.rs", 24),
+        ];
         let g = group(&bodies);
         assert!(
             g.score() < GATING_SCORE,
@@ -391,9 +394,15 @@ mod tests {
 
     #[test]
     fn label_names_the_helper_when_every_copy_agrees() {
-        let same = [body("parse_uuid", "src/a.rs", 30), body("parse_uuid", "src/b.rs", 30)];
+        let same = [
+            body("parse_uuid", "src/a.rs", 30),
+            body("parse_uuid", "src/b.rs", 30),
+        ];
         assert_eq!(group(&same).label, "parse_uuid");
-        let differing = [body("to_pb", "src/a.rs", 30), body("into_proto", "src/b.rs", 30)];
+        let differing = [
+            body("to_pb", "src/a.rs", 30),
+            body("into_proto", "src/b.rs", 30),
+        ];
         assert_eq!(group(&differing).label, "into_proto/to_pb");
     }
 }

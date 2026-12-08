@@ -347,7 +347,14 @@ impl FactVisitor<'_> {
         vis: &str,
     ) {
         let ext = extent_of(sig, attrs, line_of(&sig.ident));
-        self.push_item(kind, sig.ident.to_string(), vis, attrs, ext, Self::fn_shape(sig));
+        self.push_item(
+            kind,
+            sig.ident.to_string(),
+            vis,
+            attrs,
+            ext,
+            Self::fn_shape(sig),
+        );
     }
 
     fn fn_shape(sig: &syn::Signature) -> Shape {
@@ -398,7 +405,10 @@ impl<'ast> Visit<'ast> for FactVisitor<'_> {
                     .iter()
                     .map(|f| {
                         (
-                            f.ident.as_ref().map(ToString::to_string).unwrap_or_default(),
+                            f.ident
+                                .as_ref()
+                                .map(ToString::to_string)
+                                .unwrap_or_default(),
                             type_to_string(&f.ty),
                         )
                     })
@@ -754,9 +764,7 @@ pub fn decode(text: &str) -> Option<FileFacts> {
                     vis: unesc(c[8]),
                     in_trait_impl: c[9] == "1",
                     local: c[10] == "1",
-                    concept: c[11]
-                        .strip_prefix('1')
-                        .map(unesc),
+                    concept: c[11].strip_prefix('1').map(unesc),
                     doc: (!doc.is_empty()).then_some(doc),
                     shape: Shape::decode(c[13].chars().next()?, &unesc(c[14])),
                 });
@@ -967,7 +975,10 @@ mod tests {
         let outer = f.items.iter().find(|i| i.name == "Outer").expect("outer");
         assert!(!outer.local);
         let inner = f.items.iter().find(|i| i.name == "Finding").expect("inner");
-        assert!(inner.local, "a fn-local struct must not read as a declaration");
+        assert!(
+            inner.local,
+            "a fn-local struct must not read as a declaration"
+        );
     }
 
     /// The other half: a fn-local `impl` block's methods must still be

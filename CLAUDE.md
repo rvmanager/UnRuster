@@ -1,5 +1,13 @@
 # UnRuster — collaboration notes for Claude
 
+## Gate: `buildtools/check.sh`
+
+Run `buildtools/check.sh` before every commit; its exit code is the gate. It
+runs `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D
+warnings`, `unruster audit --gating-only` and `cargo test --workspace`, whole
+tree, in that order. All four apply, not clippy alone: run `cargo fmt --all`
+after editing, so the tree stays formatted.
+
 ## Lint workflow
 
 After every compile (`cargo build`, `cargo build --release`, or `cargo check`),
