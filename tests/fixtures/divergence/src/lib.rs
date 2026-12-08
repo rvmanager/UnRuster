@@ -116,3 +116,26 @@ pub mod casting {
         n as u32
     }
 }
+
+/// FIELD_REPORTS 2026-12-07 #45: `deliver_votes` asks one question of one
+/// variant with a guard and delivers every message whatever the answer; its
+/// sibling sorts several variants. No `Resp` arm is missing from a question.
+pub mod votes {
+    pub struct Req {
+        pub term: u64,
+    }
+
+    pub enum Msg {
+        Req(Req),
+        Resp,
+        Beat,
+    }
+
+    pub fn send_votes(m: &Msg) -> bool {
+        matches!(m, Msg::Req(_) | Msg::Resp)
+    }
+
+    pub fn deliver_votes(m: &Msg, now: u64) -> bool {
+        matches!(m, Msg::Req(r) if r.term < now)
+    }
+}

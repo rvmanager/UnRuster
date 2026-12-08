@@ -319,6 +319,8 @@ struct DocVisitor<'a> {
     scope: ScopeTracker,
     idx: &'a crate::index::NameIndex,
     check_names: bool,
+    /// Crate fns that can panic, or say they do. See [`panicking_fns`].
+    panicking: &'a std::collections::HashSet<String>,
     hits: Vec<Hit>,
 }
 
@@ -335,7 +337,10 @@ impl DocVisitor<'_> {
         let line = line_of(&sig.ident);
         let can_panic = body.map(panics).unwrap_or(Panic::None);
 
-        if has_section(&docs, "Panics") && body.is_some() && can_panic == Panic::None {
+        if has_section(&docs, "Panics")
+            && body.is_some_and(|b| !calls_any(b, self.panicking))
+            && can_panic == Panic::None
+        {
             self.hits.push(Hit {
                 kind: "panics-doc-unbacked",
                 item: item.clone(),
@@ -450,12 +455,14 @@ pub fn run(ctx: &AnalysisCtx, opts: &Opts) -> anyhow::Result<usize> {
 
 pub fn run_counted(ctx: &AnalysisCtx, opts: &Opts) -> anyhow::Result<Counts> {
     let mut hits: Vec<Hit> = Vec::new();
+    let panicking = panicking_fns(ctx.files);
     for f in ctx.files {
         let mut v = DocVisitor {
             file: &display_path(&f.path),
             scope: ScopeTracker::new(f.module.as_str()).with_spans(ctx.spans),
             idx: ctx.idx,
             check_names: opts.names,
+            panicking: &panicking,
             hits: Vec::new(),
         };
         v.visit_file(&f.ast);
@@ -546,6 +553,62 @@ pub fn run_counted(ctx: &AnalysisCtx, opts: &Opts) -> anyhow::Result<Counts> {
 /// How many fns carry a doc comment — the denominator this check works over.
 /// Reported so a zero result reads as "nothing disagreed" rather than
 /// "nothing was looked at".
+/// The crate's fns, by last name, that can panic or document that they do:
+/// every declaration of the name has a panic site in its body or a `# Panics`
+/// section. A `# Panics` section over a body that calls one is backed: `new`
+/// whose whole body is `Node::with_snapshot(..)`, which asserts, panics as its
+/// section says (FIELD_REPORTS 2026-12-07 #49). A name some declaration of
+/// which cannot panic is left out, so a call is evidence only when the name
+/// means one thing.
+fn panicking_fns(files: &[ParsedFile]) -> std::collections::HashSet<String> {
+    struct V(std::collections::HashMap<String, bool>);
+    impl V {
+        fn note(&mut self, attrs: &[syn::Attribute], sig: &syn::Signature, body: Option<&syn::Block>, _is_pub: bool) {
+            let panics_here = body.is_some_and(|b| panics(b) != Panic::None)
+                || has_section(&doc_lines(attrs), "Panics");
+            self.0
+                .entry(sig.ident.to_string())
+                .and_modify(|p| *p &= panics_here)
+                .or_insert(panics_here);
+        }
+    }
+    impl<'ast> Visit<'ast> for V {
+        fn_visits!(before note; item_fn, impl_item_fn, trait_item_fn);
+    }
+    let mut v = V(std::collections::HashMap::new());
+    for f in files {
+        v.visit_file(&f.ast);
+    }
+    v.0.into_iter().filter(|(_, p)| *p).map(|(n, _)| n).collect()
+}
+
+/// Does this body call (as a fn or a method) any of `names`?
+fn calls_any(body: &syn::Block, names: &std::collections::HashSet<String>) -> bool {
+    struct V<'a>(&'a std::collections::HashSet<String>, bool);
+    impl<'ast> Visit<'ast> for V<'_> {
+        fn visit_expr_call(&mut self, c: &'ast syn::ExprCall) {
+            if let syn::Expr::Path(p) = &*c.func {
+                if p.path.segments.last().is_some_and(|s| self.0.contains(&s.ident.to_string())) {
+                    self.1 = true;
+                }
+            }
+            visit::visit_expr_call(self, c);
+        }
+        fn visit_expr_method_call(&mut self, c: &'ast syn::ExprMethodCall) {
+            if self.0.contains(&c.method.to_string()) {
+                self.1 = true;
+            }
+            visit::visit_expr_method_call(self, c);
+        }
+    }
+    if names.is_empty() {
+        return false;
+    }
+    let mut v = V(names, false);
+    v.visit_block(body);
+    v.1
+}
+
 fn documented_fns(files: &[ParsedFile]) -> usize {
     struct V(usize);
     impl V {
@@ -583,11 +646,13 @@ mod tests {
         };
         let files = vec![pf];
         let idx = crate::index::NameIndex::build(&files);
+        let panicking = panicking_fns(&files);
         let mut v = DocVisitor {
             file: "src/t.rs",
             scope: ScopeTracker::new("t"),
             idx: &idx,
             check_names: names,
+            panicking: &panicking,
             hits: Vec::new(),
         };
         v.visit_file(&files[0].ast);
@@ -609,6 +674,29 @@ mod tests {
             ),
             ["panics-doc-unbacked"]
         );
+    }
+
+    /// FIELD_REPORTS 2026-12-07 #49: a body that is one call of a sibling
+    /// that asserts is backed; a call of a name that cannot panic is not.
+    #[test]
+    fn a_panics_section_over_a_call_of_a_panicking_sibling_is_backed() {
+        let src = "pub struct Node;\n\
+             impl Node {\n\
+             /// A node as it starts.\n///\n/// # Panics\n///\n/// On a term after the stored one.\n\
+             pub fn new(t: u64) -> Node { Node::with_snapshot(t, None) }\n\
+             /// A node with its snapshot.\n///\n/// # Panics\n///\n/// On a term after the stored one.\n\
+             pub fn with_snapshot(t: u64, s: Option<u64>) -> Node { assert!(s.is_none_or(|s| s <= t)); Node }\n\
+             /// A node that never fails.\n///\n/// # Panics\n///\n/// Never, actually.\n\
+             pub fn quiet(t: u64) -> Node { Node::plain(t) }\n\
+             pub fn plain(_t: u64) -> Node { Node }\n\
+             }";
+        let hits = hits_of(src, false);
+        let unbacked: Vec<&str> = hits
+            .iter()
+            .filter(|h| h.kind == "panics-doc-unbacked")
+            .map(|h| h.item.as_str())
+            .collect();
+        assert_eq!(unbacked, ["t::Node::quiet"], "{unbacked:?}");
     }
 
     #[test]

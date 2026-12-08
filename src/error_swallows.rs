@@ -640,12 +640,20 @@ impl OptionOracle<'_> {
             // success value, and defaulting it is defaulting an `Option`.
             syn::Expr::Try(_) => true,
             syn::Expr::Await(a) => self.is_option_at(&a.base, d),
-            syn::Expr::Call(c) => match peel_grouping(&c.func) {
-                syn::Expr::Path(p) => p.path.segments.last().is_some_and(|s| {
+            syn::Expr::Call(c) => {
+                let syn::Expr::Path(p) = peel_grouping(&c.func) else {
+                    return false;
+                };
+                // A local closure answers by its body: `let get = |n|
+                // attrs.iter().find(..)` yields an `Option`, whatever its name
+                // (FIELD_REPORTS 2026-12-07 #46).
+                if let Some(body) = self.local_closure(p) {
+                    return self.is_option_at(body, d);
+                }
+                p.path.segments.last().is_some_and(|s| {
                     s.ident == "Some" || self.sigs.return_type(&s.ident.to_string()) == Some("Option")
-                }),
-                _ => false,
-            },
+                })
+            }
             syn::Expr::Path(p) => p
                 .path
                 .get_ident()
@@ -671,6 +679,14 @@ impl OptionOracle<'_> {
             syn::Expr::Match(m) => !m.arms.is_empty() && m.arms.iter().all(|a| self.is_option_at(&a.body, d)),
             _ => false,
         }
+    }
+
+    /// The body of the local closure a one-segment path names, where it is
+    /// used.
+    fn local_closure(&self, p: &syn::ExprPath) -> Option<&syn::Expr> {
+        let i = p.path.get_ident()?;
+        let at = i.span().start();
+        self.nullary_locals.closure_body_at(&i.to_string(), (at.line, at.column))
     }
 
     fn block_is_option(&self, b: &syn::Block, depth: usize) -> bool {
@@ -723,6 +739,13 @@ struct LocalBindings {
     fns: Vec<(Pos, Pos)>,
     /// `(name, position, index into fns, is a nullary closure)`.
     bindings: Vec<(String, Pos, usize, bool)>,
+    /// Per entry of `fns`: is it an `extern "…"` fn, whose return value is
+    /// the only channel its failures have (FIELD_REPORTS 2026-12-07 #51)?
+    externs: Vec<bool>,
+    /// The body of each binding that is a closure, by its index in
+    /// `bindings`: a call of the name is read by what the body returns, not by
+    /// what the name sounds like (FIELD_REPORTS 2026-12-07 #46).
+    closure_bodies: std::collections::HashMap<usize, syn::Expr>,
 }
 
 impl LocalBindings {
@@ -736,40 +759,44 @@ impl LocalBindings {
             (s.start().line, s.start().column)
         }
         impl V {
-            fn enter(&mut self, span: proc_macro2::Span) {
+            fn enter(&mut self, span: proc_macro2::Span, sig: &syn::Signature) {
                 self.out.fns.push((pos(span), (span.end().line, span.end().column)));
+                self.out.externs.push(sig.abi.is_some());
                 self.stack.push(self.out.fns.len() - 1);
             }
-            fn bind(&mut self, pat: &syn::Pat, nullary: bool) {
+            fn bind(&mut self, pat: &syn::Pat, nullary: bool, body: Option<&syn::Expr>) {
                 let Some(&f) = self.stack.last() else {
                     return;
                 };
                 let mut idents = Vec::new();
                 collect_pat_idents(pat, &mut idents);
                 for i in idents {
+                    if let Some(b) = body {
+                        self.out.closure_bodies.insert(self.out.bindings.len(), b.clone());
+                    }
                     self.out.bindings.push((i.to_string(), pos(i.span()), f, nullary));
                 }
             }
         }
         impl<'ast> Visit<'ast> for V {
             fn visit_item_fn(&mut self, f: &'ast syn::ItemFn) {
-                self.enter(f.span());
+                self.enter(f.span(), &f.sig);
                 visit::visit_item_fn(self, f);
                 self.stack.pop();
             }
             fn visit_impl_item_fn(&mut self, f: &'ast syn::ImplItemFn) {
-                self.enter(f.span());
+                self.enter(f.span(), &f.sig);
                 visit::visit_impl_item_fn(self, f);
                 self.stack.pop();
             }
             fn visit_trait_item_fn(&mut self, f: &'ast syn::TraitItemFn) {
-                self.enter(f.span());
+                self.enter(f.span(), &f.sig);
                 visit::visit_trait_item_fn(self, f);
                 self.stack.pop();
             }
             fn visit_fn_arg(&mut self, a: &'ast syn::FnArg) {
                 if let syn::FnArg::Typed(pt) = a {
-                    self.bind(&pt.pat, false);
+                    self.bind(&pt.pat, false, None);
                 }
                 visit::visit_fn_arg(self, a);
             }
@@ -782,12 +809,12 @@ impl LocalBindings {
                         self.visit_expr(els);
                     }
                 }
-                let nullary = matches!(&l.pat, syn::Pat::Ident(_))
-                    && matches!(
-                        l.init.as_ref().map(|i| peel_grouping(&i.expr)),
-                        Some(syn::Expr::Closure(c)) if c.inputs.is_empty()
-                    );
-                self.bind(&l.pat, nullary);
+                let closure = match (&l.pat, l.init.as_ref().map(|i| peel_grouping(&i.expr))) {
+                    (syn::Pat::Ident(_), Some(syn::Expr::Closure(c))) => Some(c),
+                    _ => None,
+                };
+                let nullary = closure.is_some_and(|c| c.inputs.is_empty());
+                self.bind(&l.pat, nullary, closure.map(|c| &*c.body));
             }
         }
         let mut v = V { out: LocalBindings::default(), stack: Vec::new() };
@@ -798,17 +825,40 @@ impl LocalBindings {
     /// Is `name`, used at `at`, a nullary local closure? `None` when no
     /// binding of the enclosing fn precedes the use: the name is not a local.
     fn nullary_at(&self, name: &str, at: Pos) -> Option<bool> {
-        let (f, _) = self
-            .fns
+        self.binding_at(name, at).map(|i| self.bindings[i].3)
+    }
+
+    /// The body of the local closure `name` names at `at`, if the binding in
+    /// scope there is one.
+    fn closure_body_at(&self, name: &str, at: Pos) -> Option<&syn::Expr> {
+        self.binding_at(name, at).and_then(|i| self.closure_bodies.get(&i))
+    }
+
+    /// Is the innermost fn around `at` an `extern "…"` fn?
+    fn in_extern_fn(&self, at: Pos) -> bool {
+        self.fn_at(at).is_some_and(|f| self.externs[f])
+    }
+
+    /// The innermost fn whose span holds `at`, as an index into `fns`.
+    fn fn_at(&self, at: Pos) -> Option<usize> {
+        self.fns
             .iter()
             .enumerate()
             .filter(|(_, (start, end))| *start <= at && at <= *end)
-            .max_by_key(|(_, (start, _))| *start)?;
+            .max_by_key(|(_, (start, _))| *start)
+            .map(|(f, _)| f)
+    }
+
+    /// The index of the binding of `name` in scope at `at`: the latest one
+    /// before it in the innermost enclosing fn.
+    fn binding_at(&self, name: &str, at: Pos) -> Option<usize> {
+        let f = self.fn_at(at)?;
         self.bindings
             .iter()
-            .filter(|(n, p, bf, _)| n == name && *bf == f && *p < at)
-            .max_by_key(|(_, p, _, _)| *p)
-            .map(|(_, _, _, nullary)| *nullary)
+            .enumerate()
+            .filter(|(_, (n, p, bf, _))| n == name && *bf == f && *p < at)
+            .max_by_key(|(_, (_, p, _, _))| *p)
+            .map(|(i, _)| i)
     }
 }
 
@@ -1415,10 +1465,18 @@ impl<'ast, 'a> Visit<'ast> for SwallowVisitor<'a> {
                     // notes, records a refusal — has made the failure
                     // observable; a bare `else { continue }` has not.
                     let handled = matches!(&**els, syn::Expr::Block(b) if b.block.stmts.len() > 1);
+                    let at = l.let_token.span.start();
                     let benign = if crate::ast::mentions_logging(els) {
                         Some("logged-fallback")
                     } else if handled {
                         Some("handled-else")
+                    } else if returns_a_sentinel(els)
+                        && self.options.nullary_locals.in_extern_fn((at.line, at.column))
+                    {
+                        // An `extern "C"` fn can only say it failed by what it
+                        // returns: a null pointer or a status constant is the
+                        // failure passed on, not dropped (#51).
+                        Some("returns-sentinel")
                     } else {
                         None
                     };
@@ -1466,6 +1524,38 @@ impl<'ast, 'a> Visit<'ast> for SwallowVisitor<'a> {
 /// reproduce the unranked list this score exists to replace.
 pub const GATING_SCORE: f64 = 0.55;
 
+/// Is this `else` a bare `return` of a failure sentinel: a null pointer
+/// (`ptr::null_mut()`, `ptr::null()`), a literal, or a constant
+/// (`FAB_ERR_NULL_ARGUMENT`)?
+fn returns_a_sentinel(els: &syn::Expr) -> bool {
+    let syn::Expr::Block(b) = els else {
+        return false;
+    };
+    let ret = match b.block.stmts.as_slice() {
+        [syn::Stmt::Expr(syn::Expr::Return(r), _)] => r,
+        _ => return false,
+    };
+    let Some(value) = ret.expr.as_deref().map(peel_grouping) else {
+        return false;
+    };
+    fn sentinel(e: &syn::Expr) -> bool {
+        match peel_grouping(e) {
+            syn::Expr::Lit(_) => true,
+            syn::Expr::Unary(u) => sentinel(&u.expr),
+            syn::Expr::Cast(c) => sentinel(&c.expr),
+            syn::Expr::Call(c) if c.args.is_empty() => matches!(peel_grouping(&c.func),
+                syn::Expr::Path(p) if p.path.segments.last().is_some_and(|s| s.ident == "null_mut" || s.ident == "null")),
+            syn::Expr::Path(p) => p.path.segments.last().is_some_and(|s| {
+                let n = s.ident.to_string();
+                n.chars().any(|c| c.is_ascii_uppercase())
+                    && n.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+            }),
+            _ => false,
+        }
+    }
+    sentinel(value)
+}
+
 /// Does a hit survive the `--include-*` filters for its benign family?
 ///
 /// One policy, read twice — by the waiver retain (which must agree with it, or
@@ -1478,7 +1568,7 @@ fn benign_kept(benign: Option<&str>, opts: SwallowOpts) -> bool {
         Some("infallible-write") => opts.include_infallible,
         Some("logged-fallback") | Some("combinator-ok") | Some("propagated")
         | Some("option-default") | Some("fallthrough-is-handler") | Some("error-used")
-        | Some("diverges") | Some("handled-else") => {
+        | Some("diverges") | Some("handled-else") | Some("returns-sentinel") => {
             opts.include_logged
         }
         _ => true,
@@ -1681,7 +1771,7 @@ pub fn run_counted(
             format!(
                 "; {} of these are benign (Option defaults, propagated `?`, logged \
                  fallbacks, fallbacks built from the error, fallbacks that exit, \
-                 infallible writes) and are \
+                 failure sentinels an extern fn returns, infallible writes) and are \
                  hidden in `audit`",
                 benign_shown
             )

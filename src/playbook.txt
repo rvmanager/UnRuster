@@ -626,9 +626,10 @@ structs should split, or duplicate concepts should merge.
   tree and `parse_user` beside `parse_account` is two of them.
   What is deliberately not reported: methods inside a trait impl (the
   signature was the trait's decision), and `signature` clusters whose only
-  shared word is Rust API vocabulary (`as_str`, `run`, `build`).
-  Two shapes are *demoted* rather than reported, and the `via` column says
-  which fired, so you do not have to waive what the tool already accepted:
+  shared word is Rust API vocabulary (`as_str`, `run`, `build`, `strip`).
+  These shapes are *demoted* rather than reported, and the `via` column
+  says which fired, so you do not have to waive what the tool already
+  accepted (a demoted cluster scores 0.65 at most, under the gate):
     via taxonomy  six or more members. Past that, more copies is evidence
                   of a family — a variant per constraint kind, a fixture
                   per test — not of a duplication. Collapsing it would
@@ -641,6 +642,10 @@ structs should split, or duplicate concepts should merge.
                   `concepts` one. All three conditions matter: exported
                   siblings, siblings across modules, and pairs all stay
                   reported.
+    via roles     a `doc` cluster of same-named structs, one per module,
+                  no two sharing a field (`Seen` in each model of a
+                  checker). The sentence names a role each module fills;
+                  the fields say each is its own.
   A demoted cluster usually falls under `--min-score` too; the summary
   line counts it, and `--min-score 0` lists it. There is no flag to tune
   either rule — a family the tool has not recognised is a waiver.

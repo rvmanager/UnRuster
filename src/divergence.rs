@@ -379,6 +379,9 @@ pub fn run(
             continue;
         }
         let mut sites = collect_sites(ctx.files, name, &variant_names, true, true, ctx.spans);
+        // A guarded one-variant `matches!` asks a question of that variant and
+        // has no arm for another variant to be missing from (#45).
+        sites.retain(|s| !s.predicate);
         ctx.retain_changed(&mut sites, |s| &s.file);
         // Unkeyed pass: `ok(divergence)` retires a dispatch site outright, so
         // it can neither lead nor trail a pair. Variant-keyed waivers are
@@ -930,6 +933,7 @@ mod tests {
             is_macro: false,
             is_if_chain: false,
             trait_routed: false,
+            predicate: false,
         };
         let rich = mk(&["A", "B", "C", "D"]);
         let near = mk(&["A", "B", "C"]);

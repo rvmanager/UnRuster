@@ -252,8 +252,10 @@ enum Cmd {
     /// `--kind` runs one view. Deliberate families are demoted rather than
     /// reported and the `via` column says so: `taxonomy` for six or more
     /// members, `family` for a private single-module set of cognate fns (a
-    /// dispatch table — what splitting a god function produces). Neither is
-    /// tunable by flag; see `explain concept-drift`. (explain: concept-drift)
+    /// dispatch table — what splitting a god function produces), `roles` for
+    /// same-named structs one per module with no field in common. A demoted
+    /// cluster never gates. None is tunable by flag; see `explain
+    /// concept-drift`. (explain: concept-drift)
     Concepts(ConceptsArgs),
     /// Two bodies that were one body until somebody edited one. `clones` is
     /// EXACT and so goes quiet exactly when copies start to diverge — which is

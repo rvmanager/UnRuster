@@ -1391,7 +1391,7 @@ pub fn run(
         holders_from(&live)
     };
     ctx.out.summary(&format!(
-        "(audit: {} gating{} + {} advisory finding(s) across {} check(s){}{}; {}{}{}{})",
+        "(audit: {} gating{} + {} advisory finding(s) across {} check(s){}{}; {}{}{}{}{})",
         gating,
         change_split,
         advisory,
@@ -1563,6 +1563,21 @@ pub fn run(
             format!("; {} waiver(s) for checks not run this pass", not_run)
         } else {
             String::new()
+        },
+        // The crates the production scope left out as test support, by name,
+        // on the line the gate is read from: a gate that passed without
+        // looking at three crates said only "clean" (FIELD_REPORTS 2026-12-07
+        // #50). A crate listed here that is production is a bug report.
+        {
+            let left_out = crate::parse::test_support_crates();
+            if left_out.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    "; not scanned, as test-support crate(s): {} (`--scope all` scans them)",
+                    left_out.join(", ")
+                )
+            }
         }
     ));
     ctx.out.set_summary_stdout(prev_summary_stream);

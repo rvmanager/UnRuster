@@ -358,11 +358,23 @@ pub fn parse_dir(
     if !orphans.is_empty() {
         files.retain(|f| !orphans.contains(&crate::orphans::normalise_path(&f.path)));
     }
+    // Only a production scan leaves these crates out; audit's digest names
+    // them so a clean gate cannot be read as a clean tree (#50). Named from
+    // the files the graph's verdict actually skipped, so a harness under
+    // `tests/`, skipped for its directory, is not news.
+    if scope == Scope::Production {
+        let mut names: Vec<String> = scope_skips
+            .iter()
+            .filter(|(_, r)| *r == Some(TestReason::TestSupportCrate))
+            .filter_map(|(p, _)| crate_name_of(p))
+            .collect();
+        names.sort_unstable();
+        names.dedup();
+        *TEST_SUPPORT_CRATES.lock().unwrap_or_else(|e| e.into_inner()) = names;
+    }
     if scope != Scope::All {
         *SCOPE_SKIPPED.lock().unwrap_or_else(|e| e.into_inner()) =
             Some((root.to_path_buf(), scope_skips));
-        *TEST_SUPPORT_CRATES.lock().unwrap_or_else(|e| e.into_inner()) =
-            ws.test_support_crates().iter().map(|s| s.to_string()).collect();
     }
     let skipped = walk_errs + read_errs + parse_errs;
     if skipped > 0 {
@@ -510,21 +522,31 @@ fn looks_like_test_named(p: &Path) -> bool {
 /// [`crate::workspace`] for the real classification.
 ///
 /// BEST-EFFORT by construction — it is a naming convention, not a fact — so it
-/// is deliberately narrow: `test`, `tests`, `test-*`, `*-test`, `*-tests`,
-/// `*-test-utils`, `*-test-support`, `*-testing`. A crate that supports tests
-/// under some other name is missed *here* and caught by the graph whenever the
-/// scan root is wide enough to contain the dependent.
-fn name_says_test_support(name: &str) -> bool {
+/// is deliberately narrow: a `-`-separated word of the name is `test`,
+/// `tests`, `testing`, `testkit`, `testutil(s)` or `mock(s)` (`test-utils`,
+/// `foo-test`, `foo-test-helpers`, not `attest`, and not `fixture`: every
+/// crate of this repository's own `tests/fixtures/` is a `*-fixture` that is
+/// production to the run rooted at it). A crate that supports tests under some other name is missed
+/// *here* and caught by the graph whenever the scan root is wide enough to
+/// contain the dependent. The graph asks it too, for a crate reached only
+/// through scaffolding's normal edges (see [`crate::workspace`]).
+pub(crate) fn name_says_test_support(name: &str) -> bool {
     // Compare on `-`; Cargo lets either spelling name the same package.
-    let n = name.replace('_', "-");
-    n == "test"
-        || n == "tests"
-        || n.starts_with("test-")
-        || n.ends_with("-test")
-        || n.ends_with("-tests")
-        || n.ends_with("-testing")
-        || n.ends_with("-test-utils")
-        || n.ends_with("-test-support")
+    name.replace('_', "-")
+        .split('-')
+        .any(|w| {
+            matches!(
+                w,
+                "test"
+                    | "tests"
+                    | "testing"
+                    | "testkit"
+                    | "testutil"
+                    | "testutils"
+                    | "mock"
+                    | "mocks"
+            )
+        })
 }
 
 /// Where a file scanned on its own takes its module path from, with the file

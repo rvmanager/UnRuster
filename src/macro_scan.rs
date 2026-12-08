@@ -438,6 +438,16 @@ fn parse_matches(m: &syn::Macro) -> Option<(syn::Expr, syn::Pat)> {
     Some((scrutinee, pat))
 }
 
+/// Does this `matches!(e, PAT if guard)` carry an `if` guard?
+pub fn matches_has_guard(m: &syn::Macro) -> bool {
+    let chunks = split_at_top_level(&m.tokens, &[',']);
+    chunks.get(1).is_some_and(|c| {
+        c.clone()
+            .into_iter()
+            .any(|tt| matches!(&tt, TokenTree::Ident(id) if id == "if"))
+    })
+}
+
 fn strip_match_guard(ts: &TokenStream) -> TokenStream {
     let mut acc: Vec<TokenTree> = Vec::new();
     for tt in ts.clone() {

@@ -28,12 +28,14 @@
 //! 2. **Production** is everything reachable from a root by following *normal*
 //!    and *build* dependency edges. Dev edges are not followed — that is the
 //!    entire point.
-//! 3. **Test support** is everything else.
-//!
-//! Step 3 is transitive by construction, which the naming rule this replaced
-//! could not be: a `foo-test-helpers` that only `foo-test` depends on is
-//! test support too, even though its own edge is a normal one and its name says
-//! nothing.
+//! 3. **Test support** is what production does not reach *and* what there is
+//!    evidence about: a crate some `[dev-dependencies]` edge names, or one
+//!    whose name says test support (`foo-test-helpers`, reached only through
+//!    `foo-test`). Anything else production does not reach is still
+//!    production: a crate that only a dev-dependency's *normal* edges reach
+//!    (the store and wire format a simulation harness pulls in) is not test
+//!    code because a test is its only user so far (FIELD_REPORTS 2026-12-07
+//!    #50). Dropping it would silently take it out of every gate.
 //!
 //! ## When the graph declines to answer
 //!
@@ -226,9 +228,22 @@ impl Workspace {
             }
         }
 
+        // What production does not reach is test support only on evidence.
+        // A crate a `[dev-dependencies]` edge names is: that edge is a
+        // statement about it. A crate reached only through such a crate's
+        // *normal* edges is not, unless its name says so too: a simulation
+        // that a test crate dev-depends on pulls in the store and the wire
+        // format it simulates, and those are the riskiest production code in
+        // the tree, not scaffolding (FIELD_REPORTS 2026-12-07 #50).
+        let dev_named: HashSet<&str> = packages
+            .values()
+            .flat_map(|p| p.dev.iter())
+            .map(String::as_str)
+            .collect();
         let test_support: HashSet<String> = packages
             .keys()
             .filter(|n| !production.contains(*n))
+            .filter(|n| dev_named.contains(n.as_str()) || crate::parse::name_says_test_support(n))
             .cloned()
             .collect();
         if test_support.len() == packages.len() {
@@ -269,8 +284,10 @@ impl Workspace {
         Verdict::Unknown
     }
 
-    /// The demoted package names, sorted — for the note that has to say which
-    /// crates a production scan left out.
+    /// The demoted package names, sorted. The run names the crates it left
+    /// out from the files it skipped (`parse::test_support_crates`); this is
+    /// the graph's whole answer, for its tests.
+    #[cfg(test)]
     pub fn test_support_crates(&self) -> Vec<&str> {
         let mut v: Vec<&str> = self.test_support.iter().map(String::as_str).collect();
         v.sort_unstable();
@@ -436,18 +453,34 @@ mod tests {
         assert_eq!(ws.test_support_crates(), vec!["harness"]);
     }
 
-    /// What the name heuristic could not do. `helpers` is a *normal*
-    /// dependency and its name says nothing, but the only crate that reaches it
-    /// is itself scaffolding.
+    /// A crate only scaffolding reaches, through a *normal* edge, is test
+    /// support when its name says so.
     #[test]
-    fn test_support_is_transitive() {
+    fn test_support_is_transitive_for_a_crate_named_so() {
         let ws = classify(vec![
             pkg("app", &["core"], &["harness"]),
             pkg("core", &[], &[]),
-            pkg("harness", &["helpers"], &[]),
-            pkg("helpers", &[], &[]),
+            pkg("harness", &["harness-test-helpers"], &[]),
+            pkg("harness-test-helpers", &[], &[]),
         ]);
-        assert_eq!(ws.test_support_crates(), vec!["harness", "helpers"]);
+        assert_eq!(ws.test_support_crates(), vec!["harness", "harness-test-helpers"]);
+    }
+
+    /// FIELD_REPORTS 2026-12-07 #50: a test crate dev-depends on a
+    /// simulation, which depends normally on the store and the wire format.
+    /// Nothing says those are test code; only the simulation is.
+    #[test]
+    fn what_a_dev_dependency_depends_on_stays_production() {
+        let ws = classify(vec![
+            pkg("differential", &[], &["sim"]),
+            pkg("sim", &["store", "wire"], &[]),
+            pkg("store", &["wire"], &[]),
+            pkg("wire", &[], &[]),
+            pkg("other", &[], &[]),
+        ]);
+        assert_eq!(ws.test_support_crates(), vec!["sim"]);
+        assert_eq!(ws.verdict(Path::new("store/src/lib.rs")), Verdict::Production);
+        assert_eq!(ws.verdict(Path::new("wire/src/lib.rs")), Verdict::Production);
     }
 
     /// A crate that production code also depends on normally is production,

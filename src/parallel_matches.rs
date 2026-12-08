@@ -35,6 +35,11 @@ pub(crate) struct Site {
     /// it would otherwise flag them. Always `false` for `matches!()` (no arm
     /// body to inspect).
     pub(crate) trait_routed: bool,
+    /// A `matches!` on one variant with an `if` guard: a yes-or-no question
+    /// about that variant (`matches!(m, Req(r) if r.term < now)`), not a
+    /// dispatch over the enum. `divergence` does not pair it with a sibling's
+    /// variant set (FIELD_REPORTS 2026-12-07 #45).
+    pub(crate) predicate: bool,
 }
 
 struct ParaVisitor<'a> {
@@ -233,6 +238,7 @@ impl<'a> ParaVisitor<'a> {
             is_macro: false,
             is_if_chain: true,
             trait_routed,
+            predicate: false,
         })
     }
 
@@ -312,6 +318,7 @@ impl<'ast, 'a> Visit<'ast> for ParaVisitor<'a> {
                 is_macro: false,
                 is_if_chain: false,
                 trait_routed,
+                predicate: false,
             });
         }
         visit::visit_expr_match(self, e);
@@ -335,10 +342,12 @@ impl<'ast, 'a> Visit<'ast> for ParaVisitor<'a> {
             // other variant falls through to an implicit `false`. So a partial
             // pattern is a silent-misclassify just like `match { .. => _ }`.
             if let Body::Matches { pat, .. } = macro_body(m) {
+                let guarded = crate::macro_scan::matches_has_guard(m);
                 let mut variants = self.variant_in_pattern(&pat);
                 if !variants.is_empty() {
                     variants.sort();
                     variants.dedup();
+                    let variants_len = variants.len();
                     self.sites.push(Site {
                         file: self.file.to_string(),
                         line: line_of(&m.path),
@@ -348,6 +357,7 @@ impl<'ast, 'a> Visit<'ast> for ParaVisitor<'a> {
                         is_macro: true,
                         is_if_chain: false,
                         trait_routed: false,
+                        predicate: guarded && variants_len == 1,
                     });
                 }
             }

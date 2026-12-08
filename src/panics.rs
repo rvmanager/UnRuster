@@ -211,14 +211,28 @@ const BOUNDING_VERBS: &[&str] = &["clamp", "min", "max"];
 /// `x.try_into()` and `s.parse()` contribute their receiver. Anything else in
 /// the chain is walked through, so `u8::try_from(v.len() - 1)` is asked about
 /// `v.len() - 1` rather than about the `try_from`.
-fn conversion_inputs<'a>(e: &'a syn::Expr, out: &mut Vec<&'a syn::Expr>) {
+///
+/// Each input carries whether the conversion is `usize::try_from`: a field the
+/// program holds fits a `usize` on the targets it runs on, where it may not
+/// fit a `u32` (FIELD_REPORTS 2026-12-07 #44).
+fn conversion_inputs<'a>(e: &'a syn::Expr, out: &mut Vec<(&'a syn::Expr, bool)>) {
     match crate::ast::peel_grouping(e) {
         syn::Expr::Call(c) => {
-            let converts = matches!(&*c.func, syn::Expr::Path(p)
-                if p.path.segments.last().is_some_and(|s|
-                    crate::error_swallows::names_a_decode_verb(&s.ident.to_string())));
+            let syn::Expr::Path(p) = crate::ast::peel_grouping(&c.func) else {
+                for a in &c.args {
+                    conversion_inputs(a, out);
+                }
+                return;
+            };
+            let segs: Vec<String> = p.path.segments.iter().map(|s| s.ident.to_string()).collect();
+            let converts = segs
+                .last()
+                .is_some_and(|s| crate::error_swallows::names_a_decode_verb(s));
             if converts {
-                out.extend(c.args.iter());
+                let to_usize = segs.len() >= 2
+                    && segs[segs.len() - 2] == "usize"
+                    && segs[segs.len() - 1] == "try_from";
+                out.extend(c.args.iter().map(|a| (a, to_usize)));
                 return;
             }
             for a in &c.args {
@@ -227,7 +241,7 @@ fn conversion_inputs<'a>(e: &'a syn::Expr, out: &mut Vec<&'a syn::Expr>) {
         }
         syn::Expr::MethodCall(c) => {
             if crate::error_swallows::names_a_decode_verb(&c.method.to_string()) {
-                out.push(&c.receiver);
+                out.push((&c.receiver, false));
                 return;
             }
             conversion_inputs(&c.receiver, out);
@@ -244,8 +258,10 @@ struct PanicVisitor<'a> {
     /// rule.
     sigs: &'a crate::semantic::FnSigIndex,
     /// One frame per lexical block: the names bound in it to a value the
-    /// process computed.
-    bounded: Vec<std::collections::BTreeSet<String>>,
+    /// process computed, each `true` when the value is in-process by the
+    /// strict rules and `false` when it is a field the program holds, which
+    /// counts only for a conversion to `usize` (#44).
+    bounded: Vec<std::collections::BTreeMap<String, bool>>,
     /// The fn currently being walked has a stub body. Set by the three fn
     /// visits below rather than by `scope_visits!`, which knows about scope
     /// and not about bodies.
@@ -275,16 +291,40 @@ impl PanicVisitor<'_> {
     }
 
     /// Is `name` bound, somewhere up the block stack, to an in-process value?
-    fn bound_in_process(&self, name: &str) -> bool {
-        self.bounded.iter().any(|f| f.contains(name))
+    /// With `fields`, a name bound to a field the program holds counts too.
+    /// The innermost binding answers, so a shadowing rebind is what is asked.
+    fn bound_in_process(&self, name: &str, fields: bool) -> bool {
+        self.bounded
+            .iter()
+            .rev()
+            .find_map(|f| f.get(name))
+            .is_some_and(|strict| *strict || fields)
     }
 
     /// Record `pat` as naming an in-process value in the innermost frame.
-    fn note_bound(&mut self, pat: &syn::Pat) {
+    fn note_bound(&mut self, pat: &syn::Pat, strict: bool) {
         if let syn::Pat::Ident(p) = pat {
             if let Some(f) = self.bounded.last_mut() {
-                f.insert(p.ident.to_string());
+                f.insert(p.ident.to_string(), strict);
             }
+        }
+    }
+
+    /// Is `e` a place the program holds — a local, a parameter, `self`, or a
+    /// field, index or plain-valued local method of one? Asked only of the
+    /// base of a field read under a conversion to `usize`.
+    fn holds(&self, e: &syn::Expr) -> bool {
+        match crate::ast::peel_grouping(e) {
+            syn::Expr::Path(p) => p.path.get_ident().is_some(),
+            syn::Expr::Field(f) => self.holds(&f.base),
+            syn::Expr::Index(i) => self.holds(&i.expr),
+            syn::Expr::Unary(u) => self.holds(&u.expr),
+            syn::Expr::MethodCall(c) => {
+                c.args.is_empty()
+                    && self.holds(&c.receiver)
+                    && self.local_fn_yields_a_plain_value(&c.method.to_string())
+            }
+            _ => false,
         }
     }
 
@@ -295,13 +335,25 @@ impl PanicVisitor<'_> {
     /// over-broad answer here hides the exact crash the check exists to find,
     /// so every rule is one a reader would accept on sight.
     fn in_process(&self, e: &syn::Expr) -> bool {
+        self.in_process_as(e, false)
+    }
+
+    /// [`Self::in_process`], and with `fields` a field read of a place the
+    /// program holds counts as well: `usize::try_from(setup.election_ticks)`,
+    /// `usize::try_from(first.index - 1)`. A struct field is data the process
+    /// already holds; whatever decoded it was its own call (FIELD_REPORTS
+    /// 2026-12-07 #44).
+    fn in_process_as(&self, e: &syn::Expr, fields: bool) -> bool {
         match crate::ast::peel_grouping(e) {
             syn::Expr::Lit(_) => true,
-            syn::Expr::Cast(c) => self.in_process(&c.expr),
-            syn::Expr::Unary(u) => self.in_process(&u.expr),
+            syn::Expr::Cast(c) => self.in_process_as(&c.expr, fields),
+            syn::Expr::Unary(u) => self.in_process_as(&u.expr, fields),
+            syn::Expr::Field(f) => fields && self.holds(&f.base),
             // `vec.len() - 1`, `n * 2`: bounded on both sides means bounded.
             // One unrecognised operand disqualifies the whole expression.
-            syn::Expr::Binary(b) => self.in_process(&b.left) && self.in_process(&b.right),
+            syn::Expr::Binary(b) => {
+                self.in_process_as(&b.left, fields) && self.in_process_as(&b.right, fields)
+            }
             syn::Expr::MethodCall(c) => {
                 let m = c.method.to_string();
                 // A container reporting on itself.
@@ -322,7 +374,7 @@ impl PanicVisitor<'_> {
             syn::Expr::Path(p) => p
                 .path
                 .get_ident()
-                .is_some_and(|i| self.bound_in_process(&i.to_string())),
+                .is_some_and(|i| self.bound_in_process(&i.to_string(), fields)),
             // A call to a fn declared in this tree that hands back a plain
             // value. `fn width(&self) -> u32` produced its answer here;
             // `fn read_header(..) -> Result<Header, E>` did not, and an
@@ -364,9 +416,9 @@ impl PanicVisitor<'_> {
         if effect != Effect::Decode {
             return Provenance::Unknown;
         }
-        let mut inputs: Vec<&syn::Expr> = Vec::new();
+        let mut inputs: Vec<(&syn::Expr, bool)> = Vec::new();
         conversion_inputs(recv, &mut inputs);
-        if !inputs.is_empty() && inputs.iter().all(|a| self.in_process(a)) {
+        if !inputs.is_empty() && inputs.iter().all(|(a, to_usize)| self.in_process_as(a, *to_usize)) {
             Provenance::InProcess
         } else {
             Provenance::Unknown
@@ -398,8 +450,12 @@ impl<'ast> Visit<'ast> for PanicVisitor<'_> {
             visit::visit_stmt(self, s);
             if let syn::Stmt::Local(l) = s {
                 if let Some(init) = &l.init {
-                    if init.diverge.is_none() && self.in_process(&init.expr) {
-                        self.note_bound(&l.pat);
+                    if init.diverge.is_none() {
+                        if self.in_process(&init.expr) {
+                            self.note_bound(&l.pat, true);
+                        } else if self.in_process_as(&init.expr, true) {
+                            self.note_bound(&l.pat, false);
+                        }
                     }
                 }
             }
@@ -420,7 +476,7 @@ impl<'ast> Visit<'ast> for PanicVisitor<'_> {
             _ => false,
         };
         if bounded_range {
-            self.note_bound(&e.pat);
+            self.note_bound(&e.pat, true);
         }
         self.visit_block(&e.body);
         self.bounded.pop();
@@ -785,6 +841,42 @@ mod tests {
                 "for i in 0..v.len() { let _ = u8::try_from(i).unwrap(); } 0"
             )),
             Provenance::InProcess
+        );
+    }
+
+    /// FIELD_REPORTS 2026-12-07 #44: a field the program holds, converted to
+    /// `usize`, is in-process: a parameter's field, an entry's index minus
+    /// one, a difference of two indexes of a store, a local bound to one.
+    /// Converted to a narrower type it is still asked about.
+    #[test]
+    fn a_field_the_program_holds_fits_a_usize() {
+        let src = |body: &str| {
+            format!(
+                "pub struct Setup {{ pub ticks: u64 }}\n\
+                 pub struct Entry {{ pub index: u64 }}\n\
+                 pub struct Index(pub u64);\n\
+                 pub struct Store {{ base: u64 }}\n\
+                 impl Store {{ pub fn base(&self) -> Index {{ Index(self.base) }} }}\n\
+                 pub fn f(setup: &Setup, e: &Entry, s: &Store, before: u64) -> usize {{ {body} }}\n"
+            )
+        };
+        for body in [
+            "usize::try_from(setup.ticks).expect(\"fits\")",
+            "usize::try_from(e.index - 1).expect(\"fits\")",
+            "let b = s.base().0; usize::try_from(b - 1).expect(\"fits\")",
+            "usize::try_from(s.base().0 - 1).expect(\"fits\")",
+        ] {
+            assert_eq!(provenance_of(&src(body)), Provenance::InProcess, "{body}");
+        }
+        // A narrower target can still overflow on what the field holds.
+        assert_eq!(
+            provenance_of(&src("u32::try_from(setup.ticks).expect(\"fits\") as usize")),
+            Provenance::Unknown
+        );
+        // A parameter that is not a field is not shown to be anything.
+        assert_eq!(
+            provenance_of(&src("usize::try_from(before).expect(\"fits\")")),
+            Provenance::Unknown
         );
     }
 

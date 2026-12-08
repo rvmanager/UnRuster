@@ -96,6 +96,9 @@ struct Pair<'a> {
     self_named: bool,
     /// Every differing leaf is a whole SQL statement. See [`sql_only`].
     sql_only: bool,
+    /// A short body whose differing leaves are names it uses once. See
+    /// [`subject_only`].
+    subject_only: bool,
     /// Waiver key and row identity.
     label: String,
 }
@@ -138,7 +141,7 @@ impl Pair<'_> {
         let dictated = if self.dictated { 0.20 } else { 0.0 };
         // Same weight, same reasoning: a per-RPC wrapper surface has one body
         // per method because the generated client has one method per RPC.
-        let self_named = if self.self_named || self.sql_only { 0.20 } else { 0.0 };
+        let self_named = if self.self_named || self.sql_only || self.subject_only { 0.20 } else { 0.0 };
         (raw - dictated - self_named).clamp(0.0, 1.0)
     }
 
@@ -215,6 +218,33 @@ fn sql_only(diffs: &[(&str, &str)]) -> bool {
         matches!(head.as_str(), "SELECT" | "INSERT" | "UPDATE" | "DELETE" | "WITH" | "UPSERT" | "MERGE")
     }
     !diffs.is_empty() && diffs.iter().all(|(a, b)| statement(a) && statement(b))
+}
+
+/// Is this a short body whose every difference is a name it uses once — the
+/// type a constructor builds, the field a one-line lookup searches?
+///
+/// `ActivityDomain::new(repo.clone())` against `DailyLearnDomain::new(..)` in
+/// two services' `new` (FIELD_REPORTS 2026-12-07 #37), `t.uses.iter().any(..)`
+/// against `t.contrasts.iter().any(..)` in two predicates over one table
+/// (#48), `is_zone_member` against `is_zone_admin` in two one-call wrappers
+/// (#25): the name is the whole meaning of each body, and the body is too short
+/// for anything but a generic or a macro to take it out. A drift worth gating
+/// is a fix in a substantial body, or a literal that changed (`max(1)` against
+/// `max(0)`), and neither is this. Ranked down like [`self_named`], still
+/// listed.
+fn subject_only(a: &BodyFact, b: &BodyFact, diffs: &[(&str, &str)]) -> bool {
+    /// Under the token count at which `bulk` saturates: not a substantial body.
+    const SHORT: usize = 40;
+    fn name(leaf: &str) -> bool {
+        leaf.chars().next().is_some_and(|c| c.is_alphabetic() || c == '_')
+            && leaf.chars().all(|c| c.is_alphanumeric() || c == '_')
+    }
+    let once = |leaves: &[String], leaf: &str| leaves.iter().filter(|l| l.as_str() == leaf).count() == 1;
+    a.tokens < SHORT
+        && !diffs.is_empty()
+        && diffs
+            .iter()
+            .all(|(x, y)| name(x) && name(y) && once(&a.leaves, x) && once(&b.leaves, y))
 }
 
 fn dir_of(file: &str) -> &str {
@@ -368,6 +398,7 @@ pub fn run_counted(ctx: &AnalysisCtx, corpus: &Corpus, opts: &Opts) -> anyhow::R
             pairs.push(Pair {
                 self_named: self_named(a, b, &diffs),
                 sql_only: sql_only(&diffs),
+                subject_only: subject_only(a, b, &diffs),
                 diffs,
                 tokens: a.tokens,
                 same_name,
@@ -576,6 +607,7 @@ mod tests {
             dictated: false,
             self_named: false,
             sql_only: false,
+            subject_only: false,
             family: 2,
             label: "l".into(),
         }

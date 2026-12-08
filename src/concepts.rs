@@ -91,8 +91,8 @@ const DOC_MIN_WORDS: usize = 6;
 const GENERIC_API_WORDS: &[&str] = &[
     "and", "as", "at", "build", "by", "default", "err", "fmt", "for", "from", "get", "has", "in",
     "inner", "into", "is", "item", "iter", "key", "len", "map", "new", "next", "not", "of", "ok",
-    "on", "opt", "option", "or", "out", "res", "result", "run", "set", "str", "string", "the",
-    "to", "try", "value", "vec", "visit", "with",
+    "on", "opt", "option", "or", "out", "res", "result", "run", "set", "split", "str", "string",
+    "strip", "the", "to", "trim", "try", "value", "vec", "visit", "with",
 ];
 
 // ──────────────────────────────────────────────────────────────────────────
@@ -259,6 +259,10 @@ const TAXONOMY_SIZE: usize = 6;
 /// added and where a drifted one would show.
 const SHAPE_FAMILY: usize = TAXONOMY_SIZE * 2;
 
+/// The highest score a demoted family can reach: under [`GATING_SCORE`], so a
+/// cluster the tool itself calls a family is listed and never gates.
+const TAXONOMY_CEILING: f64 = 0.65;
+
 /// One reported group: N declarations the tool believes name one concept.
 struct Cluster<'a> {
     kind: &'static str,
@@ -313,6 +317,35 @@ impl Cluster<'_> {
         self.members.len() >= TAXONOMY_SIZE
             || self.family >= SHAPE_FAMILY
             || self.dispatch_family()
+            || self.role_family()
+    }
+
+    /// A `doc` cluster of same-named structs, one per module, no two of which
+    /// share a field: `Seen` in each model of a checker, a record of what a
+    /// step did there. The sentence names the role every module fills; the
+    /// fields, which are what a duplicate would repeat, say each one is its
+    /// own (FIELD_REPORTS 2026-12-07 #52). There is no canonical declaration
+    /// to convert the others to.
+    fn role_family(&self) -> bool {
+        if self.kind != "doc" || self.modules() != self.members.len() {
+            return false;
+        }
+        let name = &self.members[0].name;
+        let mut seen: BTreeSet<&str> = BTreeSet::new();
+        for m in &self.members {
+            let Shape::Fields(fields) = &m.shape else {
+                return false;
+            };
+            if &m.name != name || fields.is_empty() {
+                return false;
+            }
+            for (f, _) in fields {
+                if !seen.insert(f.as_str()) {
+                    return false;
+                }
+            }
+        }
+        true
     }
 
     /// A `signature` cluster that is one module's dispatch table: three or more
@@ -382,6 +415,11 @@ impl Cluster<'_> {
         // rows (0.87, 0.77, 0.77, 0.89) all fall under the gate while the three
         // real ones (n ≤ 4, so unaffected) stay above it.
         let taxonomy = if self.taxonomy() { 0.25 } else { 0.0 };
+        // And a family never gates, however high it started: an eleven-member
+        // `…Rules` family scored 0.70 after the demotion and held the exit
+        // code open, while the explanation says a demoted cluster needs no
+        // waiver (FIELD_REPORTS 2026-12-07 #52).
+        let ceiling = if self.taxonomy() { TAXONOMY_CEILING } else { 1.0 };
         // Two newtypes sharing only the word every identifier carries, in two
         // modules: `NodeId(u64)` of a Raft group and `RequestId(u64)` of a
         // simulated disk are two counters kept apart on purpose (FIELD_REPORTS
@@ -392,7 +430,7 @@ impl Cluster<'_> {
             && self.modules() > 1
             && matches!(self.word.as_deref(), Some("id" | "key" | "index" | "idx" | "no" | "num" | "number"));
         let generic = if generic_pair { 0.20 } else { 0.0 };
-        (raw - taxonomy - generic).clamp(0.0, 1.0)
+        (raw - taxonomy - generic).clamp(0.0, ceiling)
     }
 
 
@@ -425,12 +463,14 @@ impl Cluster<'_> {
 /// overlap would have under-counted the size route — or, once a third route
 /// existed, filed it under the wrong criterion.
 fn demotion_note(clusters: &[Cluster]) -> String {
-    let (mut by_size, mut by_shape, mut families) = (0usize, 0usize, 0usize);
+    let (mut by_size, mut by_shape, mut families, mut roles) = (0usize, 0usize, 0usize, 0usize);
     for c in clusters.iter().filter(|c| c.taxonomy()) {
         if c.members.len() >= TAXONOMY_SIZE {
             by_size += 1;
         } else if c.family >= SHAPE_FAMILY {
             by_shape += 1;
+        } else if c.role_family() {
+            roles += 1;
         } else {
             families += 1;
         }
@@ -452,6 +492,11 @@ fn demotion_note(clusters: &[Cluster]) -> String {
         parts.push(format!(
             "{} private single-module sibling set(s) (`via family`)",
             families
+        ));
+    }
+    if roles > 0 {
+        parts.push(format!(
+            "{roles} same-named struct(s) one per module with no field in common (`via roles`)"
         ));
     }
     if parts.is_empty() {
@@ -1387,6 +1432,8 @@ pub fn run_counted(ctx: &AnalysisCtx, corpus: &Corpus, opts: &Opts) -> anyhow::R
                 // of three needs the row itself to say which rule fired.
                 "via" => if c.dispatch_family() {
                     "family"
+                } else if c.role_family() && c.members.len() < TAXONOMY_SIZE {
+                    "roles"
                 } else if c.taxonomy() {
                     "taxonomy"
                 } else {

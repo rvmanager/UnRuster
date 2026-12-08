@@ -81,6 +81,11 @@ pub fn qualify(
 /// `toplevel_segment` is true, a missing fn inside a non-empty prefix renders as
 /// a trailing `<top-level>` segment — the `callers` convention, which marks
 /// call sites that sit at module/impl top level rather than inside a fn.
+///
+/// `fn_stack` is the run of fns that encloses the site within its innermost
+/// `mod`/`impl`, outermost first: a fn nested in a method is named through the
+/// method, `secrets::DirStore::names_under::walk`, which is the path `show`
+/// resolves (FIELD_REPORTS 2026-12-07 #38).
 pub fn enclosing(
     module: &str,
     mod_stack: &[String],
@@ -89,8 +94,8 @@ pub fn enclosing(
     toplevel_segment: bool,
 ) -> String {
     let mut path = type_prefix(module, mod_stack, impl_stack, &[]);
-    if let Some(f) = fn_stack.last() {
-        path.push(f.clone());
+    if !fn_stack.is_empty() {
+        path.extend(fn_stack.iter().cloned());
     } else if toplevel_segment {
         if path.is_empty() {
             return "<top-level>".to_string();
@@ -121,6 +126,10 @@ pub struct ScopeTracker {
     /// (start, end) source lines of each fn on the stack; parallel to
     /// `fn_stack`. Rendered as `@start-end` when `spans` is set.
     fn_span_stack: Vec<(usize, usize)>,
+    /// How many `mod`s and `impl`/`trait` blocks were open when each fn on
+    /// `fn_stack` was entered; parallel to it. A fn nested in another is
+    /// named through it only when no `mod` or `impl` opened in between.
+    fn_depth_stack: Vec<(usize, usize)>,
     /// Render the enclosing fn as `name@start-end` (the global `--spans`
     /// flag) so a reader can fetch exactly the relevant body.
     spans: bool,
@@ -161,10 +170,27 @@ impl ScopeTracker {
     pub fn enter_fn(&mut self, name: impl Into<String>, span: (usize, usize)) {
         self.fn_stack.push(name.into());
         self.fn_span_stack.push(span);
+        self.fn_depth_stack
+            .push((self.mod_stack.len(), self.impl_stack.len() + self.trait_stack.len()));
     }
     pub fn leave_fn(&mut self) {
         self.fn_stack.pop();
         self.fn_span_stack.pop();
+        self.fn_depth_stack.pop();
+    }
+
+    /// The fns enclosing the current site inside its innermost `mod`/`impl`,
+    /// outermost first; empty outside any fn.
+    fn fn_run(&self) -> &[String] {
+        let Some(last) = self.fn_depth_stack.last() else {
+            return &[];
+        };
+        let start = self
+            .fn_depth_stack
+            .iter()
+            .rposition(|d| d != last)
+            .map_or(0, |i| i + 1);
+        &self.fn_stack[start..]
     }
 
     /// `module::mods::Type::name` for a defined item in the current scope.
@@ -223,7 +249,7 @@ impl ScopeTracker {
                 &self.module,
                 &self.mod_stack,
                 &self.impl_stack,
-                &self.fn_stack,
+                self.fn_run(),
                 toplevel,
             ),
             self.span_suffix()

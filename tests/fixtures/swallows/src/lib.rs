@@ -289,3 +289,60 @@ pub fn parsed_by_pattern(s: String) -> Res {
 pub fn parsed_by_field(s: String) -> Res {
     try_new(s).unwrap_or_else(|e| e.0)
 }
+
+// #46: a local closure named `get` that is a `find`: an absent attribute is
+// an `Option`'s `None`, not an error, let alone I/O.
+pub struct Attr {
+    pub name: String,
+    pub value: String,
+}
+
+pub fn rels(attrs: &[Attr]) -> Vec<String> {
+    let get = |n: &str| attrs.iter().find(|a| a.name == n);
+    get("rel")
+        .map(|r| r.value.split_ascii_whitespace().map(str::to_string).collect())
+        .unwrap_or_default()
+}
+
+// #51: an `extern "C"` fn can only say it failed by what it returns.
+pub struct Session;
+
+fn read_path(p: *const u8) -> Result<u64, i32> {
+    if p.is_null() {
+        return Err(-1);
+    }
+    match std::fs::metadata("/") {
+        Ok(m) => Ok(m.len()),
+        Err(e) => Err(e.raw_os_error().unwrap_or(-1)),
+    }
+}
+
+/// # Safety
+/// `path` is null or a NUL-terminated string.
+#[no_mangle]
+pub unsafe extern "C" fn session_open(path: *const u8) -> *mut Session {
+    let Ok(_path) = read_path(path) else {
+        return std::ptr::null_mut();
+    };
+    Box::into_raw(Box::new(Session))
+}
+
+pub const ERR_NULL: i32 = -1;
+
+/// # Safety
+/// `path` is null or a NUL-terminated string.
+#[no_mangle]
+pub unsafe extern "C" fn session_check(path: *const u8) -> i32 {
+    let Ok(_path) = read_path(path) else {
+        return ERR_NULL;
+    };
+    0
+}
+
+// The same shape outside an extern fn still drops the error.
+pub fn session_open_rust(path: *const u8) -> Option<Session> {
+    let Ok(_path) = read_path(path) else {
+        return None;
+    };
+    Some(Session)
+}

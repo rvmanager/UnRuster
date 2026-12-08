@@ -7931,7 +7931,7 @@ pub async fn events(State(s): State<AppState>) -> Sse<impl Stream> {
 /// | `prod` | `sample-prod` | none (a root) | production |
 /// | `golden` | `sample-tests` | normal, from `prod` | production |
 /// | `harness` | `sample-test-utils` | dev, from `prod` | test support |
-/// | `fixtures` | `sample-fixtures` | normal, from `harness` | test support |
+/// | `fixtures` | `sample-fixtures` | normal, from `harness` | production (#50) |
 fn testcrate_modules(extra: &[&str]) -> String {
     let mut args = vec!["--root", TEST_CRATE_FIXTURE];
     args.extend_from_slice(extra);
@@ -7954,13 +7954,32 @@ fn a_dev_only_dependency_is_not_production_code() {
 }
 
 #[test]
-fn test_support_is_transitive_through_normal_edges() {
+fn what_only_the_harness_reaches_stays_production_unless_named_so() {
     // `sample-fixtures` is reached only by the harness, over an ordinary
-    // `[dependencies]` edge, and its name says nothing. No naming rule could
-    // ever have caught it; the graph gets it for free.
+    // `[dependencies]` edge, and its name says nothing. That used to demote
+    // it with the harness; but a simulation's store is reached the same way,
+    // and dropping it took production code out of the gate (FIELD_REPORTS
+    // 2026-12-07 #50). Only a dev edge, or the crate's own name, is evidence.
     let prod = testcrate_modules(&[]);
-    assert!(!prod.contains("sample_json"), "{prod}");
-    assert!(testcrate_modules(&["--scope", "all"]).contains("sample_json"));
+    assert!(prod.contains("sample_json"), "{prod}");
+}
+
+/// FIELD_REPORTS 2026-12-07 #50: a test crate dev-depends on a simulation,
+/// which depends normally on a store. The simulation is test support; the
+/// store, which only the simulation reaches so far, is production, and audit's
+/// digest names what it left out.
+#[test]
+fn what_a_dev_dependency_depends_on_stays_in_the_production_scope() {
+    let root = "tests/fixtures/devchain";
+    let inv = String::from_utf8_lossy(&ur_stdout(&["--root", root, "inventory"])).into_owned();
+    assert!(inv.contains("store_fn"), "the store is production:\n{inv}");
+    assert!(inv.contains("other_fn"), "{inv}");
+    assert!(!inv.contains("sim_fn"), "the simulation is test support:\n{inv}");
+    let out = ur_all(&["--root", root, "audit"]);
+    assert!(
+        out.contains("not scanned, as test-support crate(s): sim (`--scope all` scans them)"),
+        "{out}"
+    );
 }
 
 #[test]
@@ -7984,7 +8003,6 @@ fn the_scope_note_names_the_crates_it_removed_and_why() {
     // a bug report, where a bare count is not.
     let err = ur_all(&["--root", TEST_CRATE_FIXTURE, "--scope", "production", "callers", "load"]);
     assert!(err.contains("sample-test-utils"), "{err}");
-    assert!(err.contains("sample-fixtures"), "{err}");
     assert!(err.contains("test-support crates"), "{err}");
     // The one it kept must not be named as removed.
     assert!(!err.contains("sample-tests"), "{err}");
@@ -14088,11 +14106,12 @@ fn reported_option_defaults_and_propagations_do_not_gate_and_real_swallows_still
         .collect();
     // Only the controls: `let _ = remove_file`, `Err(_) => {}` after a write,
     // a substituting fallback on a read, #34's let-else on `Ok`, and #36's
-    // two workspace `read`s that do reach outside (through a helper; async).
-    assert_eq!(gating.len(), 6, "{out}");
+    // two workspace `read`s that do reach outside (through a helper; async),
+    // and #51's let-else outside an extern fn.
+    assert_eq!(gating.len(), 7, "{out}");
     assert!(
         gating.iter().all(|r| r.contains("\tcontrols\t")
-            || ["gather", "shown", "fetched"]
+            || ["gather", "shown", "fetched", "session_open_rust"]
                 .iter()
                 .any(|f| r.starts_with(&format!("let-else-ok\t0.55\tio\t{f}\t")))),
         "{out}"
@@ -14115,9 +14134,10 @@ fn reported_option_defaults_and_propagations_do_not_gate_and_real_swallows_still
     assert!(rows.iter().any(|r| r.starts_with("match-err-return\t0.40\t") && r.contains("load_from")), "{out}");
     // #5, #6, #12, #13 are benign: Option defaults and a propagated `?`;
     // #16's three fallbacks exit; #40's map lookup default, #41's two closures,
-    // #42's two fallbacks built from the error.
+    // #42's two fallbacks built from the error, #46's local `get` closure,
+    // #51's two extern fns returning their failure sentinel.
     let all = ur_all(&["--root", SWALLOWS_FIXTURE, "error-swallows", "--top", "0"]);
-    assert!(all.contains("20 of these are benign"), "{all}");
+    assert!(all.contains("23 of these are benign"), "{all}");
     // #29 lock recovery, #30 an accessor, #31 a field after `?`: benign.
     for f in ["\tFound::add\t", "\troute\t", "\tsaid\t"] {
         assert!(rows.iter().filter(|r| r.contains(f)).all(|r| r.contains("\t0.25\t")), "{f}:\n{out}");
@@ -14138,6 +14158,10 @@ fn audit_hides_the_reported_benign_swallows() {
         "\tstepped_local\t", "\tstepped_shadowing\t",
         // #42: the error taken apart in the closure's parameter, or by field.
         "\tparsed_by_pattern\t", "\tparsed_by_field\t",
+        // #46: a local closure is read by its body, a `find`.
+        "\trels\t",
+        // #51: an extern fn returns its failure sentinel.
+        "\tsession_open\t", "\tsession_check\t",
     ] {
         assert!(!out.contains(fn_name), "{fn_name} should be hidden as benign:\n{out}");
     }
@@ -14245,6 +14269,10 @@ fn a_per_rpc_wrapper_pair_ranks_below_the_gate_and_drift_still_gates() {
     };
     assert!(score("move_job/close_job\t") < 0.75, "{out}");
     assert!(score("clamp_width/clamp_height\t") >= 0.75, "{out}");
+    // FIELD_REPORTS 2026-12-07 #37 and #48: a short body whose one difference
+    // is the type it builds, or the field it searches, is listed, not gated.
+    assert!(score("new\t") < 0.75, "{out}");
+    assert!(score("asks/contrasts\t") < 0.75, "{out}");
     assert!(out.contains("1 at score >= 0.75"), "{out}");
 }
 
@@ -14340,4 +14368,58 @@ fn v4s_that_feed_a_secret_a_jti_or_a_short_prefix_are_left_alone() {
     let rows = rows_of(out.as_bytes());
     assert_eq!(rows.len(), 1, "{out}");
     assert!(rows[0].contains("\tcreate_order\t"), "{out}");
+}
+
+/// FIELD_REPORTS 2026-12-07 #45: a guarded one-variant `matches!` asks a
+/// question of that variant; it is not a dispatch a sibling's variant set can
+/// show to be missing an arm.
+#[test]
+fn a_guarded_one_variant_matches_is_a_predicate_not_a_dispatch() {
+    let out = ur_all(&["--root", DIV, "divergence", "Msg"]);
+    assert!(!out.contains("deliver_votes"), "{out}");
+    assert!(out.contains("0 divergent pair(s) on `Msg`"), "{out}");
+}
+
+/// FIELD_REPORTS 2026-12-07 #47 and #52: `strip` is API vocabulary, a family
+/// the tool calls `taxonomy` never gates, and same-named per-module structs
+/// with no field in common are a family (`via roles`). Two same-named structs
+/// sharing their fields stay a duplicate.
+#[test]
+fn concept_families_never_gate_and_strip_is_api_vocabulary() {
+    let out = ur_all(&["--root", "tests/fixtures/concepts3", "concepts", "--top", "0", "--min-score", "0"]);
+    let rows = rows_of(out.as_bytes());
+    assert!(!rows.iter().any(|r| r.starts_with("signature\t")), "{out}");
+    let row = |concept: &str| {
+        rows.iter()
+            .find(|r| r.starts_with("doc\t") && r.split('\t').nth(3) == Some(concept))
+            .cloned()
+            .unwrap_or_else(|| panic!("no doc row for {concept}:\n{out}"))
+    };
+    assert!(row("rules").starts_with("doc\t0.65\t7\t"), "{out}");
+    assert!(row("rules").contains("\ttaxonomy\t"), "{out}");
+    assert!(row("seen").starts_with("doc\t0.65\t5\t"), "{out}");
+    assert!(row("seen").contains("\troles\t"), "{out}");
+    assert!(
+        rows.iter().any(|r| r.starts_with("struct-shape\t0.75\t2\tpoint\t") && r.contains("\tduplicate\t")),
+        "{out}"
+    );
+    assert!(out.contains("(`via roles`)"), "{out}");
+}
+
+/// FIELD_REPORTS 2026-12-07 #38: a fn nested in a method is named through the
+/// method, and `show` resolves the path a row prints.
+#[test]
+fn a_nested_fn_is_named_through_its_fn_and_show_resolves_it() {
+    let root = "tests/fixtures/nestedfn";
+    let out = ur_all(&["--root", root, "error-swallows"]);
+    assert!(out.contains("\tsecrets::DirStore::names_under::walk\t"), "{out}");
+    let shown = String::from_utf8_lossy(&ur_stdout(&[
+        "--root",
+        root,
+        "show",
+        "secrets::DirStore::names_under::walk",
+    ]))
+    .into_owned();
+    assert!(shown.contains("fn walk(dir: &Path"), "{shown}");
+    assert!(shown.contains("secrets::DirStore::names_under::walk\t"), "{shown}");
 }

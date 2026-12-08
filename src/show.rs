@@ -400,6 +400,80 @@ fn variant_defns(ctx: &AnalysisCtx, query: &str) -> Vec<Defn> {
     out
 }
 
+/// A fn nested in another fn's body, named through it the way rows name it:
+/// `secrets::DirStore::names_under::walk` (FIELD_REPORTS 2026-12-07 #38).
+/// The index holds items, not the fns inside their bodies, so the prefix is
+/// resolved as an item (or, for deeper nesting, as a nested fn itself) and its
+/// body searched for the last segment.
+fn nested_fn_defns(ctx: &AnalysisCtx, query: &str) -> Vec<Defn> {
+    let want = last_segment(query);
+    let outer_path = module_of_path(query);
+    if outer_path.is_empty() {
+        return Vec::new();
+    }
+    let mut outers: Vec<Defn> = ctx
+        .idx
+        .lookup(outer_path)
+        .into_iter()
+        .filter(|d| matches!(d.kind, "fn" | "impl-fn" | "trait-fn"))
+        .cloned()
+        .collect();
+    if outers.is_empty() {
+        outers = nested_fn_defns(ctx, outer_path);
+    }
+
+    /// The fns directly inside one fn's body, closures and nested fns'
+    /// own bodies not entered.
+    struct V<'a> {
+        want: &'a str,
+        within: (usize, usize),
+        found: Vec<&'a syn::ItemFn>,
+    }
+    impl<'a> Visit<'a> for V<'a> {
+        fn visit_item_fn(&mut self, f: &'a syn::ItemFn) {
+            let line = crate::ast::line_of(&f.sig.ident);
+            if f.sig.ident == self.want && self.within.0 < line && line <= self.within.1 {
+                self.found.push(f);
+            }
+            syn::visit::visit_item_fn(self, f);
+        }
+    }
+
+    let mut out = Vec::new();
+    for outer in &outers {
+        let Some(file) = ctx.files.iter().find(|f| crate::parse::display_path(&f.path) == outer.file) else {
+            continue;
+        };
+        let mut v = V { want, within: (outer.line, outer.end), found: Vec::new() };
+        v.visit_file(&file.ast);
+        for f in v.found {
+            let decl = crate::ast::line_of(&f.sig.ident);
+            let ext = crate::ast::extent_of(f, &f.attrs, decl);
+            out.push(Defn {
+                kind: "fn",
+                name: f.sig.ident.to_string(),
+                qpath: format!("{}::{}", outer.qpath, f.sig.ident),
+                file: outer.file.clone(),
+                line: ext.decl,
+                doc_start: ext.doc_start,
+                end: ext.end,
+                sig_end: crate::ast::sig_end(&f.sig, ext.decl),
+                doc: crate::ast::doc_summary(&f.attrs),
+                depth: outer.depth + 1,
+                vis: crate::ast::vis_str(&f.vis),
+                module: outer.module.clone(),
+                owner: None,
+                trait_name: None,
+                in_trait_impl: false,
+                allow_dead: false,
+                is_exported: false,
+                is_test: false,
+            });
+        }
+    }
+    out
+}
+
 /// Resolve `query` to the items it names, in source order.
 ///
 /// Split from the printing because they fail differently: everything here ends
@@ -458,6 +532,9 @@ fn resolve(ctx: &AnalysisCtx, query: &str, opts: &ShowOpts) -> anyhow::Result<Ve
     // gets it, and after the index so no variant can shadow an item.
     if hits.is_empty() && opts.kind.is_none_or(|k| k == "variant") {
         hits = variant_defns(ctx, query);
+    }
+    if hits.is_empty() && opts.kind.is_none_or(|k| k == "fn") {
+        hits = nested_fn_defns(ctx, query);
     }
     if hits.is_empty() {
         return not_found(ctx, query).map(|()| Vec::new());

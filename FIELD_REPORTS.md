@@ -735,7 +735,7 @@ adds the case to its tests (a not-a-finding case for a false positive, a seeded 
 - **Waived meanwhile:** `// unruster: ok(error-swallows/let-else-ok) 2026-12-07 — unruster FIELD_REPORTS 2026-12-07 #36` above `Server/Atelier/src/services/scope/start.rs:39`. The three other `let-else-ok` rows 0.1.102 brought to Merquette (two fetches in `brand.rs`, a `read_dir` in `mq-tsgen`) were real and are fixed there: each now says what failed.
 - **Resolution (0.1.103):** a path call that resolves to a workspace fn is classified by that fn, not by its name. error-swallows builds an index of the workspace fns proved pure (sync, a body, no parameter typed as a path, pool, client, socket…, and nothing in the body that awaits, reaches an I/O root, names an unambiguous I/O or mutation verb, or calls a workspace fn that is not pure in turn), keyed by owner and name (`starts::read`) with `use` lines applied; a call naming only pure declarations is `decode`. Anything not proved pure keeps the name's class, so a workspace `read` that reaches the disk through a helper, or is async, still gates. Tests: `tests/fixtures/swallows` (`chosen` is decode at 0.25; `shown` and `fetched` stay io at 0.55), `pure_fns::tests`.
 
-### 2026-12-07 #37 — near-clones: two service constructors whose only delta is the domain type they build — KnowBr   [open]
+### 2026-12-07 #37 — near-clones: two service constructors whose only delta is the domain type they build — KnowBr   [fixed in 0.1.106]
 
 - **Version:** unruster 0.1.102
 - **Command:** `unruster audit --gating-only`, from `~/projects/KnowBr/Rust-Server`
@@ -754,8 +754,9 @@ adds the case to its tests (a not-a-finding case for a false positive, a seeded 
   ```
 - **Why it is wrong:** two `new` constructors of different structs, each building its own domain type and moving its arguments into `Self`. The delta (`ActivityDomain→DailyLearnDomain`) is the whole point of each body, not drift between copies; there is nothing to extract short of a macro or a generic that would be worse. A constructor that only builds a field and returns `Self { … }` (field-init shorthand) should not count as a clone, or at least a type-name-only delta in such a body should not gate.
 - **Waived meanwhile:** `// unruster: ok(near-clones/new) 2026-12-07 — unruster FIELD_REPORTS 2026-12-07 #37`, above `Rust-Server/src/services/activity_service.rs:40` (KnowBr)
+- **Resolution (0.1.106):** near-clones ranks a short body (under 40 tokens) whose every differing leaf is a name it uses once down by 0.20, like a self-named pair: `ActivityService::new`/`LearnService::new` lists at 0.67, not gated; a changed literal, or drift in a substantial body, still gates. Test: `a_per_rpc_wrapper_pair_ranks_below_the_gate_and_drift_still_gates`.
 
-### 2026-12-07 #38 — audit / show: a row names a nested fn by a path `show` cannot resolve — FleetCptn   [open]
+### 2026-12-07 #38 — audit / show: a row names a nested fn by a path `show` cannot resolve — FleetCptn   [fixed in 0.1.106]
 
 - **Version:** unruster 0.1.102
 - **Command:** `unruster audit --gating-only`, then `unruster show secrets::DirStore::walk`, both from `FleetCptn/vpsmanager`
@@ -775,6 +776,7 @@ adds the case to its tests (a not-a-finding case for a false positive, a seeded 
   ```
 - **Why it is wrong:** the row's item path drops the enclosing method (`walk` lives in `DirStore::names_under`), and the path it prints is not one `show` accepts, so the natural next step after an audit row (`show <the row's item>`) fails. The row should name `secrets::DirStore::names_under::walk` (or similar), and `show` should resolve whatever path audit prints, nested fns included. The row itself was right: the swallow was real and was fixed in vpsmanager.
 - **Waived meanwhile:** nothing (a message defect, not a false positive)
+- **Resolution (0.1.106):** a row names a fn nested in another fn through it (`secrets::DirStore::names_under::walk`), only across fns with no `mod`/`impl` opened in between, and `show` resolves that path by finding the nested fn in the body of the item its prefix names. Test: `a_nested_fn_is_named_through_its_fn_and_show_resolves_it`.
 
 ### 2026-12-07 #39 — waivers --orphaned: a waiver whose field report is fixed is held back as "below audit's thresholds" — Merquette   [fixed in 0.1.104]
 
@@ -870,7 +872,7 @@ adds the case to its tests (a not-a-finding case for a false positive, a seeded 
 - **Waived meanwhile:** nothing; the two dead `signature:` waivers were taken out of KeelRoad by hand.
 - **Resolution (0.1.105):** a finding is recorded as a waiver's near key (the evidence for "mis-keyed") only when no waiver covering its lines matches it by its exact key. A waiver whose finding is gone, sitting beside one that claims the remaining finding, is now plain dead: `--orphaned` lists it and `--remove` takes it. Test: `a_finding_another_waiver_claims_does_not_make_a_dead_waiver_mis_keyed`.
 
-### 2026-12-07 #44 — panics (.expect, decode): a `usize::try_from` of a struct field, or of an entry's index, is not demoted to `decode(in-process)` — fleetpicket   [open]
+### 2026-12-07 #44 — panics (.expect, decode): a `usize::try_from` of a struct field, or of an entry's index, is not demoted to `decode(in-process)` — fleetpicket   [fixed in 0.1.106]
 
 - **Version:** unruster 0.1.104
 - **Command:** `unruster audit --gating-only`, from the fleetpicket repository root
@@ -894,9 +896,10 @@ adds the case to its tests (a not-a-finding case for a false positive, a seeded 
       self.log.truncate(kept);
   ```
 - **Why it is wrong:** none of the three converts data from outside the process. `setup.election_ticks` and `setup.heartbeat_ticks` are `u64` fields of a struct the caller built (the same struct whose method call `setup.timeout_of(id)` three lines above is demoted), and `first.index - 1` is the index of a log entry, used on the next line as the length to truncate a `Vec` to. The demotion rule ("the converted value was a length, an index, a bounded value or a local call") sees a local call and misses a plain field read of a parameter and arithmetic on a field named `index`. Expected: a `try_from` between integer types whose operand is a field path of a parameter or local (no call into a decoder, no bytes, no string) is `decode(in-process)`, and so is one whose result is used as a `Vec` length or index.
-- **Waived meanwhile:** `// unruster: ok(panics/.expect) 2026-12-07 — a number of ticks the test's own setup holds, on a 64-bit target — unruster FIELD_REPORTS 2026-12-07 #44` above `crates/differential/src/oracle.rs:89` and `:90`, and the same with `the index of an entry the oracle just handed over` above `:255` (fleetpicket)
+- **Waived meanwhile:** `// unruster: ok(panics/.expect) 2026-12-07 — a number of ticks the test's own setup holds, on a 64-bit target — unruster FIELD_REPORTS 2026-12-07 #44` above `crates/differential/src/oracle.rs:89` and `:90`, and the same with `the index of an entry the oracle just handed over` above `:255` (fleetpicket). Two more sites of the same kind since (unruster 0.1.105, step 1.7 of fleetpicket), waived the same way: `usize::try_from(self.storage.base().0 - before).expect("a count fits")` in `Oracle::snapshot` (`crates/differential/src/oracle.rs`, a difference of two indexes of the store) and `usize::try_from(index - self.base.0 - 1).expect("an index fits")` in `Held::place` (`crates/differential/src/store.rs`, an index minus a field of `self`)
+- **Resolution (0.1.106):** a `usize::try_from` whose operand is a field of a place the program holds (a parameter, a local, `self`, a plain-valued local method of one), arithmetic over such fields, or a local bound to one, is `decode(in-process)`. A conversion to a narrower type is still asked about. Test: `panics::tests::a_field_the_program_holds_fits_a_usize`.
 
-### 2026-12-07 #45 — divergence (Message): a `matches!` with a guard that asks one question of one variant is paired with a sibling that sorts several variants — fleetpicket   [open]
+### 2026-12-07 #45 — divergence (Message): a `matches!` with a guard that asks one question of one variant is paired with a sibling that sorts several variants — fleetpicket   [fixed in 0.1.106]
 
 - **Version:** unruster 0.1.104
 - **Command:** `unruster audit --gating-only`, from the fleetpicket repository root
@@ -922,8 +925,39 @@ adds the case to its tests (a not-a-finding case for a false positive, a seeded 
   ```
 - **Why it is wrong:** `deliver_ours` does not dispatch on `Message`: it asks one yes-or-no question, "is this a request for a vote of a term that is over", and hands every message to `node.receive` whatever the answer. A `VoteResponse` cannot be such a request, so there is no arm for it to be missing from. The sibling sorts what a node *sent* into "vote traffic" and the rest, which is another question. Expected: a `matches!` (or `if let`) on a single variant **with a guard**, whose result is a `bool` and whose non-matching case falls through to the same code, is a predicate and not one of a family of dispatches; it should not be compared with a sibling's variant set, or at most as advisory.
 - **Waived meanwhile:** `// unruster: ok(divergence/Message::VoteResponse) 2026-12-07 — it asks only whether a message is a request for a vote of a term that is over, and delivers every message — unruster FIELD_REPORTS 2026-12-07 #45`, above `crates/differential/src/pair.rs:436` (fleetpicket)
+- **Resolution (0.1.106):** a `matches!` on one variant with an `if` guard is a predicate: `divergence` does not pair it with a sibling's variant set. Test: `a_guarded_one_variant_matches_is_a_predicate_not_a_dispatch`.
 
-### 2026-12-07 #48 — near-clones: two one-line lookups whose one differing leaf is the field they search — Merquette   [open]
+### 2026-12-07 #46 — error-swallows (.unwrap_or_default): an `Option` from a local closure named `get` is classified `io` — typescripter   [fixed in 0.1.106]
+
+- **Version:** unruster 0.1.104
+- **Command:** `unruster audit --gating-only`, from the typescripter repository root
+- **Row:** `error-swallows	.unwrap_or_default	0.60	io	remote::html_loads	src/remote.rs:334`
+- **Code:** `src/remote.rs:334` (typescripter). Reproduced in a fresh crate:
+  ```rust
+  struct Attr { name: String, value: String }
+  fn rels(attrs: &[Attr]) -> Vec<String> {
+      let get = |n: &str| attrs.iter().find(|a| a.name == n);
+      get("rel")
+          .map(|r| r.value.split_ascii_whitespace().map(str::to_string).collect())
+          .unwrap_or_default() // error-swallows .unwrap_or_default 0.60 io
+  }
+  ```
+  Renaming the closure `get` → `found` makes the row go away, so the class comes from the name alone.
+- **Why it is wrong:** `get` is a local closure whose body is `Iterator::find`: it returns an `Option`, and `None` (the tag has no `rel` attribute) is an ordinary answer, not a swallowed error, let alone I/O. Expected: a callee that resolves to a local closure (or whose body is visible) is classified by that body, not by its name; `.unwrap_or_default()` on an `Option` from `find` is not an error swallow. Kin of #40 (a `HashMap::get` making a call `io`).
+- **Waived meanwhile:** `// unruster: ok(error-swallows/.unwrap_or_default) 2026-12-07 — an absent rel attribute is no rel, not an error: get is a local find over the tag's attributes — unruster FIELD_REPORTS 2026-12-07 #46`, above `src/remote.rs:334` (typescripter)
+- **Resolution (0.1.106):** a call of a local closure is read by the closure's body when deciding whether the value is an `Option`, so `get("rel").map(…).unwrap_or_default()` over a `find` is a benign Option default (0.25, hidden in audit). Test: the swallows fixture's `rels`.
+
+### 2026-12-07 #47 — concepts (signature): `strip` as the only shared word clusters four unrelated `(&str) -> String` functions across three modules — typescripter   [fixed in 0.1.106]
+
+- **Version:** unruster 0.1.104
+- **Command:** `unruster audit --gating-only`, from the typescripter repository root
+- **Row:** `concepts	signature	0.73	4	strip	(&str) -> String	src/findings.rs:135	findings::strip_digits	duplicate	remote::strip_css_comments src/remote.rs:184  tsconfig::strip_jsonc src/tsconfig.rs:65  tsconfig::strip_trailing_commas src/tsconfig.rs:125`
+- **Code:** `findings::strip_digits` (drops digits from a message for a line-free fingerprint), `tsconfig::strip_jsonc` (blanks `//` and `/* */` comments and trailing commas of JSONC, `"` strings only), `tsconfig::strip_trailing_commas` (its helper), `remote::strip_css_comments` (blanks CSS `/* */` comments; `'` and `"` strings end at a newline; `//` is not a comment in CSS, `url(//cdn…)` is a URL). The row appeared when the fourth was added; with three it was below the gating tier.
+- **Why it is wrong:** the only shared word is the verb `strip`, which is Rust API vocabulary (`str::strip_prefix`, `strip_suffix`), the same way `as_str`/`run`/`build` are, and the explain text says such clusters are not reported. The functions are three different jobs over three grammars in three modules; the JSONC and CSS comment blankers cannot share one implementation (`//` is a comment in one and a URL in the other). Expected: `strip` (like `trim`, `split`) is API vocabulary for `signature` clusters, or a cluster whose members span modules and share only a verb is demoted.
+- **Waived meanwhile:** the line `--suggest-waivers` prints, reason naming this report, above `src/findings.rs:135` (typescripter)
+- **Resolution (0.1.106):** `strip`, `trim` and `split` are API vocabulary for the `signature` view. Test: `concept_families_never_gate_and_strip_is_api_vocabulary`.
+
+### 2026-12-07 #48 — near-clones: two one-line lookups whose one differing leaf is the field they search — Merquette   [fixed in 0.1.106]
 
 - **Version:** unruster 0.1.105
 - **Command:** `unruster audit --gating-only`, from `~/projects/Merquette` (the gate's step)
@@ -942,3 +976,118 @@ adds the case to its tests (a not-a-finding case for a false positive, a seeded 
   ```
 - **Why it is wrong:** each is a one-expression predicate over a different field of the same table (`uses`, `contrasts`, two distinct key sets the server validates apart). The delta is the whole meaning of each body, not drift between copies, and the body is one line: extracting it (a function taking a field accessor, `fn(&Tool) -> impl Iterator<Item = &str>`) is longer and less readable than the two lines. Same family as #37 (a type-name-only delta) and #25's `is_member/is_admin`: a one-statement body whose only difference is the field or callee it names should not gate, or at least not at 0.75.
 - **Waived meanwhile:** the line `--suggest-waivers` prints, above `Server/Etabli/mq-estimate/src/bills.rs:446` (Merquette), its reason naming this report.
+- **Resolution (0.1.106):** same rule as #37: `asks`/`contrasts` lists at 0.55, not gated. Test: `a_per_rpc_wrapper_pair_ranks_below_the_gate_and_drift_still_gates`.
+
+### 2026-12-07 #49 — doc-drift (panics-doc-unbacked): a `# Panics` section over a body that is one call of a sibling whose body makes the assertion — fleetpicket   [fixed in 0.1.106]
+
+- **Version:** unruster 0.1.105
+- **Command:** `unruster audit --gating-only`, from the fleetpicket repository root
+- **Row:** `doc-drift	panics-doc-unbacked	0.80	crates/raft/src/node.rs:417	crates::raft::node::Node::new	documents a `# Panics` section over a body with no panic, index, or assertion site`
+- **Code:** `crates/raft/src/node.rs`:
+  ```rust
+  impl Node {
+      /// A node as it starts …
+      ///
+      /// # Panics
+      ///
+      /// When the log holds an entry of a term after the stored one. …
+      pub fn new(config: Config, durable: HardState, log: Log, now: Monotonic, draw: u64) -> Result<Node, ConfigError> {
+          Node::with_snapshot(config, durable, log, None, now, draw)
+      }
+
+      /// A node as it starts, with the snapshot its disk holds …
+      ///
+      /// # Panics
+      ///
+      /// When the log holds an entry of a term after the stored one, …
+      pub fn with_snapshot(config: Config, durable: HardState, log: Log, snapshot: Option<Snapshot>, now: Monotonic, draw: u64) -> Result<Node, ConfigError> {
+          …
+          assert!(log.last().term <= durable.term, "…");
+          …
+      }
+  }
+  ```
+  The row appeared when step 1.7 moved the body of `new` into `with_snapshot` and left `new` as the call with no snapshot.
+- **Why it is wrong:** `Node::new` panics exactly as its section says: its whole body is a call of `Node::with_snapshot`, in the same `impl`, whose body holds the `assert!` and which documents the same panic. The doc has not drifted; removing the section from `new` would make the documentation wrong for the constructor most callers use. Expected: a `# Panics` section is backed when the body calls a function of the same crate that has a panic site (or its own backed `# Panics` section), at least for a direct call that the body returns.
+- **Waived meanwhile:** `// unruster: ok(doc-drift/Panics) 2026-12-07 — the body is one call of Node::with_snapshot, which makes the assertion this section names — unruster FIELD_REPORTS 2026-12-07 #49`, above `crates/raft/src/node.rs:417` (fleetpicket)
+- **Resolution (0.1.106):** a `# Panics` section is backed when the body calls a crate fn every declaration of whose name has a panic site or a `# Panics` section. Test: `doc_drift::tests::a_panics_section_over_a_call_of_a_panicking_sibling_is_backed`.
+
+### 2026-12-07 #50 — scope (production): a workspace crate that another crate names under `[dev-dependencies]`, and every crate reached only through it, is left out of the production scope — fleetpicket   [fixed in 0.1.106]
+
+- **Version:** unruster 0.1.105
+- **Command:** `unruster audit --gating-only`, `unruster inventory`, `unruster outline crates/store/src/start.rs`, from the fleetpicket repository root
+- **Row:** no row, which is the defect. `unruster inventory` lists no item of `crates/core`, `crates/store`, `crates/wire` or `crates/sim` (0 of 185, 182, 259 and 361 items that `--scope all` lists), `unruster metrics` names no function of them, and the gate's audit says `clean` without having looked at them. `outline` on one of their files says:
+  ```
+  note: `crates/store/src/start.rs` exists but was not scanned (it is out of --scope, excluded, or gitignored) — try --scope all
+  (this run exits 2 because the target did not resolve — the scan itself succeeded. The lines above are the answer.)
+  ```
+- **Code:** a workspace of four library crates, each `pub fn <name>_fn() -> u32 { 1 }`:
+  ```toml
+  # crates/inner/Cargo.toml   — no dependencies
+  # crates/helper/Cargo.toml
+  [dependencies]
+  inner = { path = "../inner" }
+  # crates/user/Cargo.toml
+  [dev-dependencies]
+  helper = { path = "../helper" }
+  # crates/other/Cargo.toml   — no dependencies
+  ```
+  `unruster inventory` prints `other_fn` and `user_fn` only; `--scope all` prints all four. In fleetpicket: `fleetpicket-differential` has `fleetpicket-sim` under `[dev-dependencies]`; `sim` depends on `core`, `store` and `wire`, which nothing else depends on yet (the binary crate gains them in stage 2).
+- **Why it is wrong:** `core`, `store` and `wire` are production crates: the member, what is on disk and the messages as bytes, the riskiest code of the repository. That a simulation crate uses them, and a test crate uses the simulation, does not make them test code. The gate step has passed without auditing them, and nothing in its output says that three crates were classed as tests: the summary line counts findings, not what was scanned. Expected: a crate is test support only when it is itself only ever a dev-dependency *and* says so (or is named so in a configuration); a crate's own `[dependencies]` are not pulled out of production with it. At the least the audit's summary should name the crates it left out of the scope, so that a clean gate cannot be read as a clean tree. `--scope all` is no substitute in the gate: it adds every test function's rows (99 gating rows here, most of them `.expect` in tests).
+- **Waived meanwhile:** nothing, and nothing changed in the repository: the gate step stays as it is and the three crates wait for the fix.
+- **Resolution (0.1.106):** a crate production does not reach is test support only when a `[dev-dependencies]` edge names it or a word of its name is `test`, `tests`, `testing`, `testkit`, `testutil(s)` or `mock(s)`; the crates it reaches through normal edges stay production. Audit's digest ends `not scanned, as test-support crate(s): … (`--scope all` scans them)` when the graph left any crate's files out. Tests: `what_a_dev_dependency_depends_on_stays_in_the_production_scope`, `workspace::tests::what_a_dev_dependency_depends_on_stays_production`.
+
+### 2026-12-07 #51 — error-swallows (let-else-ok): a let-else over a callee whose every `Err` was built by a function that records the error, in an `extern "C"` fn whose else returns its failure sentinel — Fabbaro   [fixed in 0.1.106]
+
+- **Version:** unruster 0.1.105
+- **Command:** `unruster audit --gating-only`, from the Fabbaro repository root
+- **Row:** `error-swallows	let-else-ok	0.55	io	crates::fab-ffi::fab_session_open	crates/fab-ffi/src/lib.rs:201`
+- **Code:**
+  ```rust
+  fn fail(status: FabStatus, message: impl Into<String>) -> FabStatus {
+      set_last_error(message); // thread-local last-error slot
+      status
+  }
+  unsafe fn read_str<'a>(text: *const c_char, what: &str) -> Result<&'a str, FabStatus> {
+      if text.is_null() {
+          return Err(fail(FAB_ERR_NULL_ARGUMENT, format!("{what} is null")));
+      }
+      unsafe { CStr::from_ptr(text) }.to_str().map_err(|_| fail(FAB_ERR_INVALID_UTF8, format!("{what} is not valid UTF-8")))
+  }
+  /// Open a project. Returns null on failure; call `fab_last_error` for why.
+  pub unsafe extern "C" fn fab_session_open(path: *const c_char) -> *mut FabSession {
+      let Ok(path) = (unsafe { read_str(path, "project path") }) else {
+          return std::ptr::null_mut(); // flagged
+      };
+      …
+  }
+  ```
+- **Why it is wrong:** nothing is dropped. Every `Err` that `read_str` returns was made by `fail()`, which has already written the message to the crate's last-error slot; the `Err` only carries the status code. A constructor that returns a pointer can only signal failure by returning null, which is the FFI's documented convention ("Returns null on failure; call fab_last_error for why"). Rewriting it as `match … { Err(_) => return null }` would dodge the row without changing anything. Expected: a let-else is reported when every `Err` path of the callee goes through a function that records the error (writes a thread-local/global slot or logs, and returns its status argument); at the least, a let-else whose else returns `std::ptr::null_mut()` (or a status constant) inside an `extern "C"` fn should rank below the gating threshold.
+- **Waived meanwhile:** the line `--suggest-waivers` prints, reason naming this report, above `crates/fab-ffi/src/lib.rs:201` (Fabbaro)
+- **Resolution (0.1.106):** a let-else inside an `extern "…"` fn whose else is a bare `return` of a null pointer, a literal or a constant is benign (`returns-sentinel`): the failure is passed on through the only channel the ABI has. Outside an extern fn the same shape still gates. Test: the swallows fixture's `session_open`, `session_check`, `session_open_rust`.
+
+### 2026-12-07 #52 — concepts (doc): a cluster the tool itself calls `taxonomy` still gates, and a per-module record struct of one name and one doc sentence is a `duplicate` at five members — fleetpicket   [fixed in 0.1.106]
+
+- **Version:** unruster 0.1.105
+- **Command:** `unruster audit --gating-only`, from the fleetpicket repository root
+- **Row:** two rows, both gating:
+  `concepts	doc	0.70	11	rules	"the rules each of which a test can take out"	crates/model/src/election.rs:48	crates::model::election::ElectionRules	taxonomy	crates::model::failsafe::FailsafeRules … crates::model::views::ViewsRules crates/model/src/views.rs:93`
+  `concepts	doc	0.95	5	seen	"what happened that the properties are stated ove"	crates/model/src/handover.rs:144	crates::model::handover::Seen	duplicate	crates::model::role::Seen crates/model/src/role.rs:92  crates::model::syncset::Seen crates/model/src/syncset.rs:182  crates::model::takeover::Seen crates/model/src/takeover.rs:69  crates::model::views::Seen crates/model/src/views.rs:161`
+- **Code:** `crates/model/src/*.rs`: one module per model of the exhaustive checker, each with its own switches and its own record of what a step did:
+  ```rust
+  // election.rs
+  /// The rules, each of which a test can take out.
+  pub struct ElectionRules { pub restart_keeps_vote: bool, pub restart_keeps_term: bool, /* … */ }
+  // handover.rs
+  /// The rules, each of which a test can take out.
+  pub struct HandoverRules { pub release_after_stop: bool, pub order_of_giving_up: bool, /* … */ }
+  /// What happened that the properties are stated over.
+  pub struct Seen { pub out_of_order: bool, pub released_running: bool, /* … */ }
+  // role.rs
+  /// What happened that the properties are stated over.
+  pub struct Seen { pub promoted_without_lease: bool, pub promoted_twice: bool, /* … */ }
+  ```
+  Eleven `…Rules` structs and five `Seen` structs; no two share a field.
+- **Why it is wrong:** (1) The `rules` cluster has eleven members and the row says `via taxonomy`. `unruster explain concepts` says such a cluster is "*demoted* rather than reported … so you do not have to waive what the tool already accepted", yet at 0.70 it still holds the exit code open, and the only way past it is the waiver the text says is not needed. Expected: a `taxonomy` cluster does not gate (or the explanation says that it can). (2) The `seen` cluster is the same family one size smaller: a struct of flags per model, one per module, the same name by design, and not one field in common, so there is no canonical declaration to convert the others to. Five members is under the threshold of six and it is called `duplicate` at 0.95. Expected: for the `doc` view, same-named structs in sibling modules whose field sets are disjoint count as a family as `taxonomy` does, or rank under the gate; the doc sentence alone says less than the fields do.
+- **Waived meanwhile:** `// unruster: ok(concepts/doc:the_rules_each_of_which_a_test_can_take_out) 2026-12-07 — one struct of switches per model, with no field in common — unruster FIELD_REPORTS 2026-12-07 #52` above `crates/model/src/election.rs:48`, and `// unruster: ok(concepts/doc:what_happened_that_the_properties_are_stated_ove) 2026-12-07 — one record of flags per model, with no field in common — unruster FIELD_REPORTS 2026-12-07 #52` above `crates/model/src/handover.rs:144` (fleetpicket)
+- **Resolution (0.1.106):** a cluster the tool calls a family (`taxonomy`, `shape`, `family`, `roles`) scores 0.65 at most and never gates; a `doc` cluster of same-named structs, one per module, no two sharing a field, is a family `via roles`. Two same-named structs sharing their fields stay a duplicate. Test: `concept_families_never_gate_and_strip_is_api_vocabulary`.

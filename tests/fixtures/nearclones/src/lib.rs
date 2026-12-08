@@ -60,3 +60,79 @@ pub fn clamp_height(v: u32, scale: u32) -> u32 {
     let scaled = base.saturating_mul(scale).saturating_add(scale / 2);
     if scaled > 2048 { 4096 } else { scaled.max(1) }
 }
+
+/// #48: two one-line lookups over one table, each searching its own field.
+pub mod bills {
+    pub struct Key {
+        pub key: &'static str,
+    }
+
+    pub struct Tool {
+        pub uses: Vec<Key>,
+        pub contrasts: Vec<Key>,
+    }
+
+    pub static TOOLS: Vec<Tool> = Vec::new();
+
+    /// Whether `key` is a question a tool raises.
+    pub fn asks(key: &str) -> bool {
+        TOOLS.iter().any(|t| t.uses.iter().any(|u| u.key == key))
+    }
+
+    /// Whether `key` is a contrast a tool draws.
+    pub fn contrasts(key: &str) -> bool {
+        TOOLS.iter().any(|t| t.contrasts.iter().any(|c| c.key == key))
+    }
+}
+
+/// #37: two services' constructors, each building its own domain type.
+pub mod services {
+    use std::sync::Arc;
+
+    #[derive(Clone)]
+    pub struct Repo;
+    pub struct Settings;
+    pub struct Blocklist;
+
+    pub struct ActivityDomain(Repo);
+    impl ActivityDomain {
+        pub fn new(r: Repo) -> Self {
+            ActivityDomain(r)
+        }
+    }
+
+    pub struct LearnDomain(Repo);
+    impl LearnDomain {
+        pub fn new(r: Repo) -> Self {
+            LearnDomain(r)
+        }
+    }
+
+    pub struct ActivityService {
+        pub settings: Arc<Settings>,
+        pub repo: Repo,
+        pub blocklist: Arc<Blocklist>,
+        pub activity_domain: ActivityDomain,
+    }
+
+    impl ActivityService {
+        pub fn new(settings: Arc<Settings>, repo: Repo, blocklist: Arc<Blocklist>) -> Self {
+            let activity_domain = ActivityDomain::new(repo.clone());
+            Self { settings, repo, blocklist, activity_domain, }
+        }
+    }
+
+    pub struct LearnService {
+        pub settings: Arc<Settings>,
+        pub repo: Repo,
+        pub blocklist: Arc<Blocklist>,
+        pub domain: LearnDomain,
+    }
+
+    impl LearnService {
+        pub fn new(settings: Arc<Settings>, repo: Repo, blocklist: Arc<Blocklist>) -> Self {
+            let domain = LearnDomain::new(repo.clone());
+            Self { settings, repo, blocklist, domain, }
+        }
+    }
+}
