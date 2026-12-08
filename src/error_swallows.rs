@@ -1307,6 +1307,11 @@ fn fallback_substitutes(kind: &str, e: &syn::ExprMethodCall) -> bool {
     let expr = match kind {
         ".unwrap_or" => e.args.first(),
         ".unwrap_or_else" => match e.args.first() {
+            Some(syn::Expr::Closure(c)) if fallback_yields_err(&c.body) => {
+                // A failure handed on as another `Err` replaces nothing a
+                // caller will take for success (#62).
+                return false;
+            }
             Some(syn::Expr::Closure(c)) => {
                 // A fallback built *out of the error* is not a substitution:
                 // it is the "inspects" tier of the `divergence --handling`
@@ -1450,6 +1455,25 @@ fn map_err_discards(e: &syn::ExprMethodCall) -> bool {
 /// Does this match arm's value carry an error onward: `return Err(…)`,
 /// `Err(…)` as the arm's value, `bail!(…)`, or a block ending in one of them?
 /// Such an arm drops the cause, not the failure.
+/// Is a fallback closure's value an `Err(…)`, or `Some(Err(…))`: the failure
+/// handed on in the value rather than replaced by a success?
+fn fallback_yields_err(body: &syn::Expr) -> bool {
+    match peel_grouping(body) {
+        syn::Expr::Call(c)
+            if c.args.len() == 1
+                && matches!(peel_grouping(&c.func), syn::Expr::Path(p)
+                    if p.path.segments.last().is_some_and(|s| s.ident == "Some")) =>
+        {
+            arm_yields_err(&c.args[0])
+        }
+        syn::Expr::Block(b) => match b.block.stmts.last() {
+            Some(syn::Stmt::Expr(tail, None)) => fallback_yields_err(tail),
+            _ => false,
+        },
+        other => arm_yields_err(other),
+    }
+}
+
 fn arm_yields_err(body: &syn::Expr) -> bool {
     fn is_err_call(e: &syn::Expr) -> bool {
         matches!(peel_grouping(e), syn::Expr::Call(c)
@@ -1543,6 +1567,14 @@ impl<'ast, 'a> Visit<'ast> for SwallowVisitor<'a> {
                 Some("diverges")
             } else if k == ".unwrap_or_else" && fallback_is_logged(e) {
                 Some("logged-fallback")
+            } else if k == ".unwrap_or_else"
+                && matches!(e.args.first(), Some(syn::Expr::Closure(c)) if fallback_yields_err(&c.body))
+            {
+                // `.unwrap_or_else(|_| Err(io::Error::from(TimedOut)))` turns
+                // the outer failure into the inner one: the error is still in
+                // the value, where the caller matches and logs it. A
+                // conversion, as `map_err` is (FIELD_REPORTS 2026-12-08 #62).
+                Some("converts-to-err")
             } else if k == ".unwrap_or_else"
                 && (matches!(e.args.first(), Some(syn::Expr::Closure(c)) if closure_uses_its_error(c))
                     // `.unwrap_or_else(PoisonError::into_inner)` — the same
@@ -1778,7 +1810,8 @@ fn benign_kept(benign: Option<&str>, opts: SwallowOpts) -> bool {
         | Some("error-used")
         | Some("diverges")
         | Some("handled-else")
-        | Some("returns-sentinel") => opts.include_logged,
+        | Some("returns-sentinel")
+        | Some("converts-to-err") => opts.include_logged,
         _ => true,
     }
 }
@@ -1975,7 +2008,8 @@ pub fn run_counted(ctx: &AnalysisCtx, opts: SwallowOpts) -> anyhow::Result<Count
             format!(
                 "; {} of these are benign (Option defaults, propagated `?`, logged \
                  fallbacks, fallbacks built from the error, fallbacks that exit, \
-                 failure sentinels an extern fn returns, infallible writes) and are \
+                 failure sentinels an extern fn returns, fallbacks that are an `Err`, \
+                 infallible writes) and are \
                  hidden in `audit`",
                 benign_shown
             )

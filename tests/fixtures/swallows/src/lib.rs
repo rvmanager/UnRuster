@@ -346,3 +346,23 @@ pub fn session_open_rust(path: *const u8) -> Option<Session> {
     };
     Some(Session)
 }
+
+// #62: a fallback whose body is `Err(…)` turns the timeout into the error the
+// next line logs; the failure is converted, not swallowed.
+pub struct Elapsed;
+
+pub fn timeout(r: std::io::Result<()>) -> Result<std::io::Result<()>, Elapsed> {
+    Ok(r)
+}
+
+pub fn cancel(r: std::io::Result<()>) {
+    if let Err(e) = timeout(r).unwrap_or_else(|_| Err(std::io::Error::from(std::io::ErrorKind::TimedOut))) {
+        eprintln!("a cancel request did not arrive: {e}");
+    }
+}
+
+pub fn next_reply(
+    r: Result<Option<std::io::Result<u8>>, Elapsed>,
+) -> Option<std::io::Result<u8>> {
+    r.unwrap_or_else(|_| Some(Err(std::io::Error::other("late"))))
+}

@@ -1222,3 +1222,171 @@ adds the case to its tests (a not-a-finding case for a false positive, a seeded 
 - **Why it is wrong:** #33's resolution says of this cluster "if those three are unrelated too, the generic-word rule needs to go further". They are, and with `ProposalId` (which 0.1.106 sees since #50 put `crates/core` into the production scope) there are four: a request a process makes of its disk or host, a proposal somebody puts to a member, a write of the Raft node, a member of the group. None is converted into another, no function takes two of them in one role, `WriteId` is numbered by the node in order and private while the others are chosen by their owner, and the reason each is a type is that a request's number must not be passed for a proposal's. The only shared word is `Id`. More members of a generic-word cluster are not more evidence: a code base that names its counters carefully has many. Expected: a cluster whose only shared word is a generic identifier word gates on evidence that members stand for one thing (a conversion between two of them, a function generic over them, the same doc sentence), not on its size.
 - **The waiver's key** is still `concepts/newtype:id:u64` (#33's second point): it hides a fifth `SomethingId(u64)` that really would duplicate one of these.
 - **Waived meanwhile:** `// unruster: ok(concepts/newtype:id:u64) 2026-12-07 — four numbers of unrelated things (a request of a process, a proposal, a write, a member), each a type of its own so that none is passed for another — unruster FIELD_REPORTS 2026-12-07 #57`, above `crates/core/src/world.rs:24`.
+
+### 2026-12-07 #58 — doc-drift (errors-doc-unbacked): a function that returns the crate's own alias of `Result` is said to return no `Result` — pg_vitess   [open]
+
+- **Version:** `unruster 0.1.107`
+- **Command:** `unruster audit --gating-only`, from the repository root
+- **Row:** `doc-drift	errors-doc-unbacked	0.85	crates/sql/src/printer/quote.rs:21	crates::sql::printer::quote::name	documents an `# Errors` section, but returns Res<String>` (six rows, one per public function of the file)
+- **Code:** a crate of one file reproduces it:
+
+  ```rust
+  pub struct Refused;
+
+  /// What this crate's functions return.
+  pub type Res<T = ()> = Result<T, Refused>;
+
+  /// A name in double quotes.
+  ///
+  /// # Errors
+  ///
+  /// When the name is empty.
+  pub fn name(name: &str) -> Res<String> {
+      if name.is_empty() {
+          return Err(Refused);
+      }
+      Ok(format!("\"{name}\""))
+  }
+  ```
+
+- **Why it is wrong:** `Res<T>` is a type alias of `Result<T, Refused>` declared in the same crate (in pg_vitess: `pub(crate) type Res<T = ()> = Result<T, Unprintable>` in `crates/sql/src/printer.rs`), so the function does return a `Result` and its `# Errors` section is backed. The check reads the return type by its last path segment and does not look the alias up, though the alias is an item of the tree it parsed. An alias whose name ends in `Result` (`io::Result`) presumably passes by its name alone; one with another name does not.
+- **Waived meanwhile:** nothing. The six functions are the public ones of `pgv_sql::printer::quote`; their signatures now spell `Result<_, Unprintable>` out, as `printer::print` already did, because the alias is private to the crate and rustdoc would show a name the reader cannot follow. Crate-private functions that return `Res` carry no `# Errors` section, so no row is left.
+
+### 2026-12-08 #59 — divergence (Node): in a printer over an AST enum of 223 variants, a match that rejects through a helper and matches that share one common word of their functions' names are paired as twins — pg_vitess   [open]
+
+- **Version:** unruster 0.1.107
+- **Command:** `unruster audit --gating-only`, from the pg_vitess repository root
+- **Rows:**
+  ```
+  divergence	Node	0.67	name+scope	String	crates::sql::printer::session::Writer::copy_option_in_words	crates/sql/src/printer/session.rs:900	crates::sql::printer::session::Writer::copy_options [3/223]	crates/sql/src/printer/session.rs:949
+  divergence	Node	0.50	name+scope	ReturnStmt	crates::sql::printer::functions::Writer::create_event_trigger	crates/sql/src/printer/functions.rs:361	crates::sql::printer::functions::Writer::create_function [2/223]	crates/sql/src/printer/functions.rs:164
+  divergence	Node	0.50	name+scope	TypeName	crates::sql::printer::objects::Writer::alter_object_depends	crates/sql/src/printer/objects.rs:582	crates::sql::printer::objects::Writer::object [2/223] (+1 more sibling(s))	crates/sql/src/printer/objects.rs:262
+  divergence	Node	0.50	name+scope	TypeName	crates::sql::printer::objects::Writer::alter_object_depends	crates/sql/src/printer/objects.rs:599	crates::sql::printer::objects::Writer::object [2/223] (+1 more sibling(s))	crates/sql/src/printer/objects.rs:262
+  ```
+  (line numbers before the waivers were added)
+- **Code:** `crates/sql/src/printer/`, where `impl Writer` (one type, spread over 18 files) holds one function per statement of PostgreSQL's grammar, and `Node` is the raw parse tree's enum of 223 variants. Two shapes:
+
+  (a) A catch-all arm that rejects through a helper, with the arm's binding:
+  ```rust
+  pub(crate) fn unsupported<T>(node: &Node, place: &'static str) -> Result<T, Unprintable> {
+      Err(Unprintable::Unsupported { node: node.name(), place })
+  }
+
+  // copy_option_in_words: the columns of FORCE QUOTE, in COPY's older syntax
+  match columns {
+      Node::A_Star(_) => self.word("*"),
+      Node::List(columns) if !columns.is_empty() => self.name_list(columns, "column")?,
+      other => return unsupported(other, "columns of a COPY option"),
+  }
+  // copy_options: the value of any option, in the syntax with parentheses
+  match &option.arg {
+      None => Ok(()),
+      Some(Node::String(text)) => w.string(text),
+      Some(Node::A_Star(_)) => { w.word("*"); Ok(()) }
+      Some(Node::List(items)) => { … }
+      …
+  }
+  ```
+
+  (b) Matches that ask unrelated questions, in functions whose names share a word every other function of the `impl` has too:
+  ```rust
+  // create_event_trigger: the values of one filter, WHEN tag IN ('a', 'b')
+  match &filter.arg {
+      Some(Node::List(values)) if !values.is_empty() => { … }
+      _ => return invalid("a filter of an event trigger without values"),
+  }
+  // create_function: the body of a function in SQL
+  match sql_body {
+      None => Ok(()),
+      Some(Node::ReturnStmt(returns)) => self.return_stmt(returns),
+      Some(Node::List(body)) => …,
+      …
+  }
+  // alter_object_depends: the extension's name
+  match extname {
+      Some(Node::String(extension)) => self.name(extension),
+      _ => invalid("an extension without a name"),
+  }
+  // object: how each kind of object is named (a type by a TypeName, a function by an
+  // ObjectWithArgs, an operator class by a List, …)
+  match (kind, object) {
+      (OBJECT_TYPE | OBJECT_DOMAIN, Node::TypeName(name)) => self.type_name(name),
+      …
+  }
+  ```
+- **Why it is wrong:** (a) #54's resolution made a match whose catch-all fails "with an error naming the arm's binding" a rejecting site, never the lean side. `other => return unsupported(other, …)` is that: the helper's whole body is `Err(…)` built from the node it is given, and its return type is the crate's `Result`. Only the literal `Err(…)` is recognised; a function of the tree whose body is one `Err(…)` (or `-> Result` and called with the binding as the last expression of the arm) is not looked up. Besides, the columns of `FORCE QUOTE` are a list of names or `*` in the grammar; a string is no column list. (b) The filter values of an event trigger and the body of a function have nothing in common but `create_`, which 40 functions of this `impl` start with; an extension's name and the way an object of each kind is named share `object`. The rich sides name 2 of 223 variants: on an enum this wide every match names a handful, each place of the grammar its own, so "the sibling names one more variant" is what any two sites look like and not the "forgot one" shape. Expected: (1) a catch-all arm that returns a call passing its binding to a function whose body is a single `Err(…)` is rejecting; (2) a pairing whose only kin is a word shared by most functions of the scope (`create`, `alter`, `object` here) is no `name+scope` pairing, or the score accounts for how few of the enum's variants either side names (2 and 1 of 223).
+- **Not reported here:** two more rows of the same run pair `copy_options` with `copy_option_in_words` on `Node::Boolean`. Those two functions are real siblings (the two syntaxes of `COPY`'s options) and the difference is meant (the lean sites read the items of an option's list, which are strings; a truth value is never an item), so they carry plain waivers.
+- **Waived meanwhile:** in pg_vitess, each with reason `— unruster FIELD_REPORTS 2026-12-08 #59`: `ok(divergence/Node::String)` above the columns match in `copy_option_in_words` (`crates/sql/src/printer/session.rs`); `ok(divergence/Node::ReturnStmt)` above the filter match in `create_event_trigger` (`crates/sql/src/printer/functions.rs`); `ok(divergence/Node::TypeName)` above both matches in `alter_object_depends` (`crates/sql/src/printer/objects.rs`).
+
+### 2026-12-08 #60 — error-swallows (effect): a trait method named `read` on an in-memory cursor is ranked an `io` effect, so `.ok()` on a decode of bytes in hand gates at 0.55 — pg_vitess   [open]
+
+- **Version:** `unruster 0.1.107`
+- **Command:** `unruster audit --gating-only`, from the root of pg_vitess
+- **Row:** `error-swallows	.ok	0.55	io	crates::wire::seq::Iter::next	crates/wire/src/seq.rs:168`
+- **Code:** `crates/wire/src/seq.rs:168`, reduced:
+  ```rust
+  pub struct Cursor<'a> { rest: &'a [u8], message: &'static str }   // a slice, no I/O
+  pub trait Item<'a>: Copy {
+      fn read(c: &mut Cursor<'a>) -> Result<Self, ProtocolError>;   // parses bytes in hand
+  }
+  impl<'a, T: Item<'a>> Iterator for Iter<'a, T> {
+      type Item = T;
+      fn next(&mut self) -> Option<T> {
+          // … the bytes were read once already, with every error propagated, when the
+          // message was decoded; this second pass over them cannot fail
+          T::read(c).ok()
+      }
+  }
+  ```
+- **Why it is wrong:** the callee is a trait method whose receiver is a `&mut Cursor<'a>` over a `&[u8]` and whose error type is a decoding error; nothing in it reaches a file, socket or process. The `io` effect seems to come from the name `read` alone. By the check's own scale this is `decode` ("a parse or convert of data already in hand"), which does not gate. Expected: the effect of a call follows the callee's signature (receiver and argument types that are in-memory slices or cursors, an error type that is not `std::io::Error` or a known I/O error), and a method named `read` that is resolved to a trait of the workspace is not taken for `std::io::Read::read`.
+- **Waived meanwhile:** in pg_vitess, `ok(error-swallows/.ok)` above `crates/wire/src/seq.rs:168`, reason `— unruster FIELD_REPORTS 2026-12-08 #60`.
+
+### 2026-12-08 #61 — error-swallows (advisory): a workspace method named `expect` is taken for `Option::expect`, and `Err(_) => unreachable!()` is counted as a swallowed error — pg_vitess   [open]
+
+- **Version:** `unruster 0.1.107`
+- **Command:** `unruster audit --changed-since HEAD`, from the root of pg_vitess
+- **Rows:**
+  ```text
+  	.expect	0.35	unknown	crates::auth::client::ClientLogin::prove	crates/auth/src/client.rs:190
+  	.expect	0.35	unknown	crates::auth::server::ServerLogin::last	crates/auth/src/server.rs:166
+  	match-err-wild	0.50	unknown	crates::auth::scram::hmac	crates/auth/src/scram.rs:57
+  ```
+- **Code:**
+  ```rust
+  pub struct Attrs<'a> { rest: &'a [u8] }
+  impl<'a> Attrs<'a> {
+      /// The next attribute, which must be `attr`.
+      pub fn expect(&mut self, attr: u8) -> Result<&'a [u8], Malformed> { … }
+  }
+  let nonce = attrs.expect(b'r').map_err(|_| malformed())?;   // client.rs:190
+
+  let mut mac = match <Hmac<Sha256> as KeyInit>::new_from_slice(key) {
+      Ok(mac) => mac,
+      Err(_) => unreachable!("HMAC takes a key of any length"),   // scram.rs:57
+  };
+  ```
+- **Why it is wrong:** (a) `attrs.expect(b'r')` resolves to `Attrs::expect`, a method of the workspace that returns a `Result` and cannot panic; the `.expect` rows treat it as `Option::expect`/`Result::expect` by name, the same name-only classification as #60. The `.map_err(|_|)` rows on the same lines are right. (b) An `Err(_)` arm whose body diverges with `unreachable!`/`panic!` drops no failure: it turns it into a panic, which `panics-undocumented` already reports (rightly, until a `# Panics` section was added). `match-err-wild` should not score such an arm as a swallow.
+- **Waived meanwhile:** nothing; the rows are advisory.
+
+### 2026-12-08 #62 — error-swallows: `.unwrap_or_else(|_| Err(…))` that turns a timeout's `Elapsed` into an `io::Error` which is then logged gates at 0.65 as a swallowed error — pg_vitess   [fixed in 0.1.108]
+
+- **Version:** `unruster 0.1.107`
+- **Command:** `unruster audit --gating-only`, from `~/projects/pg_vitess`
+- **Row:** `error-swallows	.unwrap_or_else	0.65	unknown	crates::pg_vitess::router::cancel	crates/pg_vitess/src/router.rs:436`
+- **Code:**
+  ```rust
+  if let Err(e) = tokio::time::timeout(CANCEL_LIMIT, send)
+      .await
+      .unwrap_or_else(|_| Err(io::Error::from(ErrorKind::TimedOut)))
+  {
+      log::warning(&format!("a cancel request did not reach {server}: {e}"));
+  }
+  ```
+- **Why it is wrong:** the closure ignores the `Elapsed` value but not the error: it maps
+  the outer `Result<io::Result<T>, Elapsed>` to an `io::Result<T>` whose `Err` is the
+  timeout, and that error is logged on the next line. A closure whose body is `Err(…)`
+  (or `Some(Err(…))`) converts the error, it does not swallow it; the check could treat
+  `unwrap_or_else(|_| Err(..))` as a conversion, as it treats `map_err`.
+- **Waived meanwhile:** none: the code became a `match` that names the time limit in its
+  message, which reads better on its own merits; this entry stands for the pattern.
+- **Resolution (0.1.108):** a `.unwrap_or_else` whose closure's value is `Err(…)` or `Some(Err(…))` hands the failure on in the value, as `map_err` does: it is benign (`converts-to-err`, hidden in audit, listed with `--include-logged`) and never counts as a substitution. Test: the swallows fixture's `cancel` and `next_reply`.

@@ -3,6 +3,12 @@
 One line per user-visible change, newest release first. A fix for a field
 report names its entry in `FIELD_REPORTS.md`.
 
+## 0.1.108 — 2026-12-08
+
+- error-swallows: `.unwrap_or_else(|_| Err(…))` (or `Some(Err(…))`) converts
+  the failure rather than swallowing it, so a timeout turned into the
+  `io::Error` the caller logs no longer gates (FIELD_REPORTS 2026-12-08 #62).
+
 ## 0.1.107 — 2026-12-07
 
 - clones, near-clones: a file whose leading comments say `@generated` (or Go's

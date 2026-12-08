@@ -16729,9 +16729,10 @@ fn reported_option_defaults_and_propagations_do_not_gate_and_real_swallows_still
     // #5, #6, #12, #13 are benign: Option defaults and a propagated `?`;
     // #16's three fallbacks exit; #40's map lookup default, #41's two closures,
     // #42's two fallbacks built from the error, #46's local `get` closure,
-    // #51's two extern fns returning their failure sentinel.
+    // #51's two extern fns returning their failure sentinel, #62's two
+    // fallbacks that are an `Err`.
     let all = ur_all(&["--root", SWALLOWS_FIXTURE, "error-swallows", "--top", "0"]);
-    assert!(all.contains("23 of these are benign"), "{all}");
+    assert!(all.contains("25 of these are benign"), "{all}");
     // #29 lock recovery, #30 an accessor, #31 a field after `?`: benign.
     for f in ["\tFound::add\t", "\troute\t", "\tsaid\t"] {
         assert!(
@@ -16777,6 +16778,9 @@ fn audit_hides_the_reported_benign_swallows() {
         // #51: an extern fn returns its failure sentinel.
         "\tsession_open\t",
         "\tsession_check\t",
+        // #62: the fallback hands the failure on as an `Err`.
+        "\tcancel\t",
+        "\tnext_reply\t",
     ] {
         assert!(
             !out.contains(fn_name),
