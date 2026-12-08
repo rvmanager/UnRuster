@@ -3,6 +3,33 @@
 One line per user-visible change, newest release first. A fix for a field
 report names its entry in `FIELD_REPORTS.md`.
 
+## 0.1.106 — 2026-12-07
+
+- scope: a crate only a test crate's dev-dependency reaches through normal
+  edges stays production unless a dev edge names it or its name says test
+  support, so a simulation's store and wire crates are audited again; audit's
+  digest names the crates the production scope left out (FIELD_REPORTS
+  2026-12-07 #50).
+- panics: a `usize::try_from` of a field the program holds (a parameter's
+  field, an entry's index minus one, a local bound to one) is
+  `decode(in-process)` (#44).
+- divergence: a guarded one-variant `matches!` is a predicate, not a dispatch,
+  and is not paired with a sibling's variant set (#45).
+- error-swallows: a call of a local closure is read by its body, so
+  `.unwrap_or_default()` on a closure that is a `find` is an `Option` default
+  (#46); a let-else in an `extern` fn whose else returns a null pointer or a
+  status constant passes the failure on and is benign (#51).
+- concepts: `strip`, `trim` and `split` are API vocabulary for `signature`
+  (#47); a demoted family never gates (0.65 at most), and same-named structs
+  one per module with no field in common are a family, `via roles` (#52).
+- near-clones: a short body whose differences are names it uses once (the type
+  a constructor builds, the field a one-line lookup searches) is ranked down,
+  listed and not gated (#37, #48).
+- rows name a fn nested in another through it (`DirStore::names_under::walk`),
+  and `show` resolves that path (#38).
+- doc-drift: a `# Panics` section over a body that calls a crate fn that
+  panics, or documents that it does, is backed (#49).
+
 ## 0.1.105 — 2026-12-07
 
 - error-swallows: a fallback closure that takes the error apart in its
