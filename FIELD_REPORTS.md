@@ -1181,7 +1181,7 @@ adds the case to its tests (a not-a-finding case for a false positive, a seeded 
 - **Waived meanwhile:** nothing (no waiver can be placed); pg_vitess's gate fails on these 379 rows until this is fixed.
 - **Resolution (0.1.107):** a file whose comment block before the first line of code contains `@generated`, or `Code generated` with `DO NOT EDIT`, is generated (`parse::is_generated_source`, kept on the parsed file). `clones` drops a group whose every copy is in generated files; `near-clones` drops an edge whose two bodies are, before families are built, so a generated pair can neither be a row nor chain a family. A hand-written copy of a generated body is still reported. Not done: `dead-code` still reports items in generated files (the dead `Yv::into_aind` was a real defect of the generator, fixed there), and a waiver above a `mod` declaration still does not reach a `#[path]` file. Test: `bodies_alike_only_inside_generated_files_are_not_replication`. pg_vitess's audit: 379 gating rows to 0.
 
-### 2026-12-07 #56 — dead-code: the functions prost-build writes for every enum are gated in a generated file — fleetpicket   [open]
+### 2026-12-07 #56 — dead-code: the functions prost-build writes for every enum are gated in a generated file — fleetpicket   [fixed in 0.1.109]
 
 - **Version:** unruster 0.1.106
 - **Command:** `unruster audit --gating-only`, from the fleetpicket repository root
@@ -1200,8 +1200,9 @@ adds the case to its tests (a not-a-finding case for a false positive, a seeded 
   ```
 - **Why it is wrong:** the same defect as #55, seen from a second repository and a third-party generator: the functions are dead, and there is no edit to make. The file is never edited, `prost-build` has no switch that leaves them out, and nothing in fleetpicket spells a value's name. Expected: a file that says it is generated (`// @generated`, which the header now begins with) is not held to `dead-code`, or is reported once as "generated, not analysed" in the advisory part.
 - **Waived meanwhile:** unlike in #55 a waiver can be placed here, because the generator is the repository's own: `fleetpicket-wire-gen` writes `// unruster: ok(dead-code/as_str_name) 2026-12-07 — prost-build writes it for every enum, and no code of fleetpicket spells a value's name — unruster FIELD_REPORTS 2026-12-07 #56` (and the same for `from_str_name`) above each of the eight functions (`waived` in `crates/wire-gen/src/main.rs`). When this is fixed, `unruster waivers --orphaned` lists them and that function goes.
+- **Resolution (0.1.109):** dead-code leaves out items in files whose leading comments say `@generated` and counts them in its summary ("N in generated file(s) not listed"). Test: `dead_fns_in_a_generated_file_are_counted_not_listed`.
 
-### 2026-12-07 #57 — concepts (newtype): four numbers of unrelated things over `u64` gate at 0.98, as #33's resolution foresaw — fleetpicket   [open]
+### 2026-12-07 #57 — concepts (newtype): four numbers of unrelated things over `u64` gate at 0.98, as #33's resolution foresaw — fleetpicket   [fixed in 0.1.109]
 
 - **Version:** unruster 0.1.106
 - **Command:** `unruster audit --gating-only`, from the fleetpicket repository root
@@ -1222,8 +1223,9 @@ adds the case to its tests (a not-a-finding case for a false positive, a seeded 
 - **Why it is wrong:** #33's resolution says of this cluster "if those three are unrelated too, the generic-word rule needs to go further". They are, and with `ProposalId` (which 0.1.106 sees since #50 put `crates/core` into the production scope) there are four: a request a process makes of its disk or host, a proposal somebody puts to a member, a write of the Raft node, a member of the group. None is converted into another, no function takes two of them in one role, `WriteId` is numbered by the node in order and private while the others are chosen by their owner, and the reason each is a type is that a request's number must not be passed for a proposal's. The only shared word is `Id`. More members of a generic-word cluster are not more evidence: a code base that names its counters carefully has many. Expected: a cluster whose only shared word is a generic identifier word gates on evidence that members stand for one thing (a conversion between two of them, a function generic over them, the same doc sentence), not on its size.
 - **The waiver's key** is still `concepts/newtype:id:u64` (#33's second point): it hides a fifth `SomethingId(u64)` that really would duplicate one of these.
 - **Waived meanwhile:** `// unruster: ok(concepts/newtype:id:u64) 2026-12-07 — four numbers of unrelated things (a request of a process, a proposal, a write, a member), each a type of its own so that none is passed for another — unruster FIELD_REPORTS 2026-12-07 #57`, above `crates/core/src/world.rs:24`.
+- **Resolution (0.1.109):** a newtype cluster whose only shared word is a generic identifier word (`id`, `key`, `index`, `no`, `num`) is capped below the gate, whatever its size or module count, when every member has a name of its own and no two share a doc sentence. It shows as `via generic`. A repeated name or a shared sentence keeps it gating. Tests: `differently_named_ids_need_evidence_to_gate`, plus the updated `three_id_newtypes_over_one_primitive_cluster`.
 
-### 2026-12-07 #58 — doc-drift (errors-doc-unbacked): a function that returns the crate's own alias of `Result` is said to return no `Result` — pg_vitess   [open]
+### 2026-12-07 #58 — doc-drift (errors-doc-unbacked): a function that returns the crate's own alias of `Result` is said to return no `Result` — pg_vitess   [fixed in 0.1.109]
 
 - **Version:** `unruster 0.1.107`
 - **Command:** `unruster audit --gating-only`, from the repository root
@@ -1251,8 +1253,9 @@ adds the case to its tests (a not-a-finding case for a false positive, a seeded 
 
 - **Why it is wrong:** `Res<T>` is a type alias of `Result<T, Refused>` declared in the same crate (in pg_vitess: `pub(crate) type Res<T = ()> = Result<T, Unprintable>` in `crates/sql/src/printer.rs`), so the function does return a `Result` and its `# Errors` section is backed. The check reads the return type by its last path segment and does not look the alias up, though the alias is an item of the tree it parsed. An alias whose name ends in `Result` (`io::Result`) presumably passes by its name alone; one with another name does not.
 - **Waived meanwhile:** nothing. The six functions are the public ones of `pgv_sql::printer::quote`; their signatures now spell `Result<_, Unprintable>` out, as `printer::print` already did, because the alias is private to the crate and rustdoc would show a name the reader cannot follow. Crate-private functions that return `Res` carry no `# Errors` section, so no row is left.
+- **Resolution (0.1.109):** errors-doc-unbacked resolves the tree's type aliases of `Result`/`Option` (`type Res<T = ()> = Result<T, Refused>`), aliases of aliases included. Test: `an_errors_section_over_an_alias_of_result_is_backed`.
 
-### 2026-12-08 #59 — divergence (Node): in a printer over an AST enum of 223 variants, a match that rejects through a helper and matches that share one common word of their functions' names are paired as twins — pg_vitess   [open]
+### 2026-12-08 #59 — divergence (Node): in a printer over an AST enum of 223 variants, a match that rejects through a helper and matches that share one common word of their functions' names are paired as twins — pg_vitess   [fixed in 0.1.109]
 
 - **Version:** unruster 0.1.107
 - **Command:** `unruster audit --gating-only`, from the pg_vitess repository root
@@ -1317,8 +1320,9 @@ adds the case to its tests (a not-a-finding case for a false positive, a seeded 
 - **Why it is wrong:** (a) #54's resolution made a match whose catch-all fails "with an error naming the arm's binding" a rejecting site, never the lean side. `other => return unsupported(other, …)` is that: the helper's whole body is `Err(…)` built from the node it is given, and its return type is the crate's `Result`. Only the literal `Err(…)` is recognised; a function of the tree whose body is one `Err(…)` (or `-> Result` and called with the binding as the last expression of the arm) is not looked up. Besides, the columns of `FORCE QUOTE` are a list of names or `*` in the grammar; a string is no column list. (b) The filter values of an event trigger and the body of a function have nothing in common but `create_`, which 40 functions of this `impl` start with; an extension's name and the way an object of each kind is named share `object`. The rich sides name 2 of 223 variants: on an enum this wide every match names a handful, each place of the grammar its own, so "the sibling names one more variant" is what any two sites look like and not the "forgot one" shape. Expected: (1) a catch-all arm that returns a call passing its binding to a function whose body is a single `Err(…)` is rejecting; (2) a pairing whose only kin is a word shared by most functions of the scope (`create`, `alter`, `object` here) is no `name+scope` pairing, or the score accounts for how few of the enum's variants either side names (2 and 1 of 223).
 - **Not reported here:** two more rows of the same run pair `copy_options` with `copy_option_in_words` on `Node::Boolean`. Those two functions are real siblings (the two syntaxes of `COPY`'s options) and the difference is meant (the lean sites read the items of an option's list, which are strings; a truth value is never an item), so they carry plain waivers.
 - **Waived meanwhile:** in pg_vitess, each with reason `— unruster FIELD_REPORTS 2026-12-08 #59`: `ok(divergence/Node::String)` above the columns match in `copy_option_in_words` (`crates/sql/src/printer/session.rs`); `ok(divergence/Node::ReturnStmt)` above the filter match in `create_event_trigger` (`crates/sql/src/printer/functions.rs`); `ok(divergence/Node::TypeName)` above both matches in `alter_object_depends` (`crates/sql/src/printer/objects.rs`).
+- **Resolution (0.1.109):** (1) a catch-all arm that calls a fn of the tree whose whole body is one `Err(…)`, passing its own binding, is rejecting, as #54's `Err(…)` naming the value is. (2) A name word carried by at least five fns, and at least a tenth, of one scope (`create_` in a printer) no longer counts toward name kinship between two of them. Test: `a_rejecting_helper_and_a_scope_wide_word_are_no_divergence`.
 
-### 2026-12-08 #60 — error-swallows (effect): a trait method named `read` on an in-memory cursor is ranked an `io` effect, so `.ok()` on a decode of bytes in hand gates at 0.55 — pg_vitess   [open]
+### 2026-12-08 #60 — error-swallows (effect): a trait method named `read` on an in-memory cursor is ranked an `io` effect, so `.ok()` on a decode of bytes in hand gates at 0.55 — pg_vitess   [fixed in 0.1.109]
 
 - **Version:** `unruster 0.1.107`
 - **Command:** `unruster audit --gating-only`, from the root of pg_vitess
@@ -1340,8 +1344,9 @@ adds the case to its tests (a not-a-finding case for a false positive, a seeded 
   ```
 - **Why it is wrong:** the callee is a trait method whose receiver is a `&mut Cursor<'a>` over a `&[u8]` and whose error type is a decoding error; nothing in it reaches a file, socket or process. The `io` effect seems to come from the name `read` alone. By the check's own scale this is `decode` ("a parse or convert of data already in hand"), which does not gate. Expected: the effect of a call follows the callee's signature (receiver and argument types that are in-memory slices or cursors, an error type that is not `std::io::Error` or a known I/O error), and a method named `read` that is resolved to a trait of the workspace is not taken for `std::io::Read::read`.
 - **Waived meanwhile:** in pg_vitess, `ok(error-swallows/.ok)` above `crates/wire/src/seq.rs:168`, reason `— unruster FIELD_REPORTS 2026-12-08 #60`.
+- **Resolution (0.1.109):** a trait method with no default body is pure when every workspace impl of it is: impls are also declared under the trait's name. A call through a type parameter (`T::read(c)`) resolves to the workspace's trait methods of that name and nothing else, so the `.ok()` is `decode` at 0.25. Tests: `a_trait_method_is_as_pure_as_its_impls`, `a_trait_read_a_workspace_expect_and_a_panicking_err_arm`.
 
-### 2026-12-08 #61 — error-swallows (advisory): a workspace method named `expect` is taken for `Option::expect`, and `Err(_) => unreachable!()` is counted as a swallowed error — pg_vitess   [open]
+### 2026-12-08 #61 — error-swallows (advisory): a workspace method named `expect` is taken for `Option::expect`, and `Err(_) => unreachable!()` is counted as a swallowed error — pg_vitess   [fixed in 0.1.109]
 
 - **Version:** `unruster 0.1.107`
 - **Command:** `unruster audit --changed-since HEAD`, from the root of pg_vitess
@@ -1367,6 +1372,7 @@ adds the case to its tests (a not-a-finding case for a false positive, a seeded 
   ```
 - **Why it is wrong:** (a) `attrs.expect(b'r')` resolves to `Attrs::expect`, a method of the workspace that returns a `Result` and cannot panic; the `.expect` rows treat it as `Option::expect`/`Result::expect` by name, the same name-only classification as #60. The `.map_err(|_|)` rows on the same lines are right. (b) An `Err(_)` arm whose body diverges with `unreachable!`/`panic!` drops no failure: it turns it into a panic, which `panics-undocumented` already reports (rightly, until a `# Panics` section was added). `match-err-wild` should not score such an arm as a swallow.
 - **Waived meanwhile:** nothing; the rows are advisory.
+- **Resolution (0.1.109):** (a) panics reports `.expect(arg)` only when `arg` can be the `&str` message: a non-string literal (`b'r'`) never is, and when the tree declares its own `expect` method only a string, macro or name is. (b) error-swallows does not record an `Err(_)` arm whose body is `panic!`/`unreachable!`/`unimplemented!`/`todo!`; panics reports it. Test: `a_trait_read_a_workspace_expect_and_a_panicking_err_arm`.
 
 ### 2026-12-08 #62 — error-swallows: `.unwrap_or_else(|_| Err(…))` that turns a timeout's `Elapsed` into an `io::Error` which is then logged gates at 0.65 as a swallowed error — pg_vitess   [fixed in 0.1.108]
 

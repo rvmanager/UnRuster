@@ -642,6 +642,11 @@ structs should split, or duplicate concepts should merge.
                   `concepts` one. All three conditions matter: exported
                   siblings, siblings across modules, and pairs all stay
                   reported.
+    via generic   newtypes whose only shared word is `id`, `key`, `index`,
+                  `no` or `num`, each named differently and no two with
+                  one doc sentence: numbers of different things kept
+                  apart on purpose. Two of one name, or one sentence over
+                  two, keep the cluster gating.
     via roles     a `doc` cluster of same-named structs, one per module,
                   no two sharing a field (`Seen` in each model of a
                   checker). The sentence names a role each module fills;

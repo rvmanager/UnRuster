@@ -198,12 +198,49 @@ fn panics(block: &syn::Block) -> Panic {
 }
 
 /// Is `ty` a `Result`/`Option` — something an `# Errors` section can describe?
-fn is_fallible(sig: &syn::Signature) -> bool {
+fn is_fallible(sig: &syn::Signature, aliases: &std::collections::HashSet<String>) -> bool {
     let syn::ReturnType::Type(_, t) = &sig.output else {
         return false;
     };
+    type_is_fallible(t, aliases)
+}
+
+/// `Result<…>`, `Option<…>`, `io::Result<…>`, or the tree's own alias of one
+/// (`type Res<T = ()> = Result<T, Refused>`, FIELD_REPORTS 2026-12-08 #58).
+fn type_is_fallible(t: &syn::Type, aliases: &std::collections::HashSet<String>) -> bool {
     let text = crate::ast::type_to_string(t);
-    text.starts_with("Result") || text.starts_with("Option") || text.contains("Result<")
+    text.starts_with("Result")
+        || text.starts_with("Option")
+        || text.contains("Result<")
+        || matches!(t, syn::Type::Path(p)
+            if p.path.segments.last().is_some_and(|s| aliases.contains(&s.ident.to_string())))
+}
+
+/// The names of the tree's type aliases that stand for a fallible type,
+/// aliases of aliases included.
+fn fallible_aliases(files: &[ParsedFile]) -> std::collections::HashSet<String> {
+    struct V(Vec<(String, syn::Type)>);
+    impl<'ast> Visit<'ast> for V {
+        fn visit_item_type(&mut self, t: &'ast syn::ItemType) {
+            self.0.push((t.ident.to_string(), (*t.ty).clone()));
+        }
+    }
+    let mut v = V(Vec::new());
+    for f in files {
+        v.visit_file(&f.ast);
+    }
+    let mut out = std::collections::HashSet::new();
+    loop {
+        let before = out.len();
+        for (name, ty) in &v.0 {
+            if !out.contains(name) && type_is_fallible(ty, &out) {
+                out.insert(name.clone());
+            }
+        }
+        if out.len() == before {
+            return out;
+        }
+    }
 }
 
 /// Does the doc have a `# <heading>` section?
@@ -331,6 +368,8 @@ struct DocVisitor<'a> {
     check_names: bool,
     /// Crate fns that can panic, or say they do. See [`panicking_fns`].
     panicking: &'a std::collections::HashSet<String>,
+    /// The tree's aliases of a fallible type. See [`fallible_aliases`].
+    aliases: &'a std::collections::HashSet<String>,
     hits: Vec<Hit>,
 }
 
@@ -381,7 +420,7 @@ impl DocVisitor<'_> {
                 score: 0.45,
             });
         }
-        if has_section(&docs, "Errors") && !is_fallible(sig) {
+        if has_section(&docs, "Errors") && !is_fallible(sig, self.aliases) {
             self.hits.push(Hit {
                 kind: "errors-doc-unbacked",
                 item: item.clone(),
@@ -472,6 +511,7 @@ pub fn run(ctx: &AnalysisCtx, opts: &Opts) -> anyhow::Result<usize> {
 pub fn run_counted(ctx: &AnalysisCtx, opts: &Opts) -> anyhow::Result<Counts> {
     let mut hits: Vec<Hit> = Vec::new();
     let panicking = panicking_fns(ctx.files);
+    let aliases = fallible_aliases(ctx.files);
     for f in ctx.files {
         let mut v = DocVisitor {
             file: &display_path(&f.path),
@@ -479,6 +519,7 @@ pub fn run_counted(ctx: &AnalysisCtx, opts: &Opts) -> anyhow::Result<Counts> {
             idx: ctx.idx,
             check_names: opts.names,
             panicking: &panicking,
+            aliases: &aliases,
             hits: Vec::new(),
         };
         v.visit_file(&f.ast);
@@ -676,12 +717,14 @@ mod tests {
         let files = vec![pf];
         let idx = crate::index::NameIndex::build(&files);
         let panicking = panicking_fns(&files);
+        let aliases = fallible_aliases(&files);
         let mut v = DocVisitor {
             file: "src/t.rs",
             scope: ScopeTracker::new("t"),
             idx: &idx,
             check_names: names,
             panicking: &panicking,
+            aliases: &aliases,
             hits: Vec::new(),
         };
         v.visit_file(&files[0].ast);
@@ -820,6 +863,26 @@ mod tests {
     #[test]
     fn an_undocumented_fn_is_not_a_doc_drift_finding() {
         assert!(kinds("pub fn f(v: &[u32]) -> u32 { v[0] }", false).is_empty());
+    }
+
+    /// FIELD_REPORTS 2026-12-08 #58: the crate's own alias of `Result`, and
+    /// an alias of that alias, back an `# Errors` section; an alias of a
+    /// plain type does not.
+    #[test]
+    fn an_errors_section_over_an_alias_of_result_is_backed() {
+        let src = "pub struct Refused;\n\
+             pub type Res<T = ()> = Result<T, Refused>;\n\
+             pub type Again<T> = Res<T>;\n\
+             pub type Count = u32;\n\
+             /// A name.\n///\n/// # Errors\n///\n/// When empty.\npub fn name(n: &str) -> Res<String> { Ok(n.into()) }\n\
+             /// A name.\n///\n/// # Errors\n///\n/// When empty.\npub fn again(n: &str) -> Again<String> { Ok(n.into()) }\n\
+             /// A count.\n///\n/// # Errors\n///\n/// Never.\npub fn count() -> Count { 1 }\n";
+        let unbacked: Vec<String> = hits_of(src, false)
+            .into_iter()
+            .filter(|h| h.kind == "errors-doc-unbacked")
+            .map(|h| h.item)
+            .collect();
+        assert_eq!(unbacked, ["t::count"], "{unbacked:?}");
     }
 
     #[test]

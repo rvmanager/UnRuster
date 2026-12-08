@@ -1474,6 +1474,28 @@ fn fallback_yields_err(body: &syn::Expr) -> bool {
     }
 }
 
+/// Is a match arm's body a `panic!`, `unreachable!`, `unimplemented!` or
+/// `todo!`, alone or as the one statement of a block?
+fn arm_panics(body: &syn::Expr) -> bool {
+    let panics = |m: &syn::Macro| {
+        m.path.segments.last().is_some_and(|s| {
+            matches!(
+                s.ident.to_string().as_str(),
+                "panic" | "unreachable" | "unimplemented" | "todo"
+            )
+        })
+    };
+    match peel_grouping(body) {
+        syn::Expr::Macro(m) => panics(&m.mac),
+        syn::Expr::Block(b) => match b.block.stmts.as_slice() {
+            [syn::Stmt::Macro(m)] => panics(&m.mac),
+            [syn::Stmt::Expr(e, _)] => arm_panics(e),
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
 fn arm_yields_err(body: &syn::Expr) -> bool {
     fn is_err_call(e: &syn::Expr) -> bool {
         matches!(peel_grouping(e), syn::Expr::Call(c)
@@ -1622,6 +1644,12 @@ impl<'ast, 'a> Visit<'ast> for SwallowVisitor<'a> {
     fn visit_expr_match(&mut self, e: &'ast syn::ExprMatch) {
         for arm in &e.arms {
             if pat_is_err_swallow(&arm.pat) {
+                // `Err(_) => unreachable!("HMAC takes a key of any length")`
+                // drops no failure: it turns it into a panic, which `panics`
+                // reports (FIELD_REPORTS 2026-12-08 #61).
+                if arm_panics(&arm.body) {
+                    break;
+                }
                 let line = line_of_span(arm.fat_arrow_token.spans[0]);
                 // `Err(_) => return Err(Unreadable(name))` replaces the cause
                 // and propagates the failure — `.map_err(|_| …)?` spelled as a

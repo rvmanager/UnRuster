@@ -66,6 +66,10 @@ struct ParaVisitor<'a> {
     /// `(line, column)` of the path of every `matches!` that is the whole body
     /// of a `-> bool` fn, with that fn's name. See [`whole_body_matches`].
     whole_body: std::collections::HashMap<(usize, usize), String>,
+    /// The tree's fns whose whole body is one `Err(…)`, computed on first
+    /// need. See [`rejecting_helpers`].
+    helpers: &'a std::cell::OnceCell<HashSet<String>>,
+    all_files: &'a [ParsedFile],
     sites: Vec<Site>,
 }
 
@@ -345,8 +349,8 @@ fn names_its_variant(fn_name: &str, variant: &str) -> bool {
 /// [`Site::rejecting`])? `names` are the arm's own binding and the identifiers
 /// of the scrutinee, `self` left out: an error built from none of them says
 /// nothing about which value was turned away, and stays an omission.
-fn arm_rejects(body: &syn::Expr, names: &HashSet<String>) -> bool {
-    let failure: proc_macro2::TokenStream = match peel_failure(body) {
+fn arm_rejects(body: &syn::Expr, names: &HashSet<String>, helpers: &HashSet<String>) -> bool {
+    let failure: proc_macro2::TokenStream = match peel_failure(body, helpers) {
         Some(ts) => ts,
         None => return false,
     };
@@ -356,19 +360,26 @@ fn arm_rejects(body: &syn::Expr, names: &HashSet<String>) -> bool {
 }
 
 /// The tokens of the error a failing arm body builds: `Err(…)`, possibly
-/// returned and inside a one-statement block, or the arguments of `panic!`,
-/// `unreachable!` or `unimplemented!`. `None` when the body does anything else.
-fn peel_failure(body: &syn::Expr) -> Option<proc_macro2::TokenStream> {
+/// returned and inside a one-statement block, the arguments of `panic!`,
+/// `unreachable!` or `unimplemented!`, or the arguments of a call to one of
+/// the tree's `helpers`, fns whose whole body is one `Err(…)`
+/// (`other => return unsupported(other, "…")`, FIELD_REPORTS 2026-12-08
+/// #59). `None` when the body does anything else.
+fn peel_failure(body: &syn::Expr, helpers: &HashSet<String>) -> Option<proc_macro2::TokenStream> {
     match body {
         syn::Expr::Block(b) => match b.block.stmts.as_slice() {
-            [syn::Stmt::Expr(e, _)] => peel_failure(e),
+            [syn::Stmt::Expr(e, _)] => peel_failure(e, helpers),
             [syn::Stmt::Macro(m)] => failing_macro(&m.mac),
             _ => None,
         },
-        syn::Expr::Return(r) => r.expr.as_deref().and_then(peel_failure),
-        syn::Expr::Paren(p) => peel_failure(&p.expr),
+        syn::Expr::Return(r) => r.expr.as_deref().and_then(|e| peel_failure(e, helpers)),
+        syn::Expr::Paren(p) => peel_failure(&p.expr, helpers),
         syn::Expr::Call(c) => match peel_expr(&c.func) {
-            syn::Expr::Path(p) if p.path.segments.last().is_some_and(|s| s.ident == "Err") => {
+            syn::Expr::Path(p)
+                if p.path.segments.last().is_some_and(|s| {
+                    s.ident == "Err" || helpers.contains(&s.ident.to_string())
+                }) =>
+            {
                 Some(quote::ToTokens::to_token_stream(&c.args))
             }
             _ => None,
@@ -376,6 +387,40 @@ fn peel_failure(body: &syn::Expr) -> Option<proc_macro2::TokenStream> {
         syn::Expr::Macro(m) => failing_macro(&m.mac),
         _ => None,
     }
+}
+
+/// The tree's fns whose whole body is one `Err(…)` expression: a helper that
+/// builds the rejection (`fn unsupported<T>(node: &Node, place: &str) ->
+/// Result<T, E> { Err(…) }`). Items only; fn bodies are not entered.
+fn rejecting_helpers(files: &[ParsedFile]) -> HashSet<String> {
+    struct V(HashSet<String>);
+    impl V {
+        fn note(&mut self, sig: &syn::Signature, block: &syn::Block) {
+            let empty = HashSet::new();
+            let only_err = match block.stmts.as_slice() {
+                [syn::Stmt::Expr(e @ syn::Expr::Call(_), None)] => {
+                    peel_failure(e, &empty).is_some()
+                }
+                _ => false,
+            };
+            if only_err {
+                self.0.insert(sig.ident.to_string());
+            }
+        }
+    }
+    impl<'ast> Visit<'ast> for V {
+        fn visit_item_fn(&mut self, f: &'ast syn::ItemFn) {
+            self.note(&f.sig, &f.block);
+        }
+        fn visit_impl_item_fn(&mut self, f: &'ast syn::ImplItemFn) {
+            self.note(&f.sig, &f.block);
+        }
+    }
+    let mut v = V(HashSet::new());
+    for f in files {
+        v.visit_file(&f.ast);
+    }
+    v.0
 }
 
 fn failing_macro(m: &syn::Macro) -> Option<proc_macro2::TokenStream> {
@@ -460,7 +505,12 @@ impl<'ast, 'a> Visit<'ast> for ParaVisitor<'a> {
                     trait_routed = true;
                 }
                 if arm.guard.is_none()
-                    && arm_rejects(&arm.body, &rejection_names(&arm.pat, &e.expr))
+                    && arm_rejects(
+                        &arm.body,
+                        &rejection_names(&arm.pat, &e.expr),
+                        self.helpers
+                            .get_or_init(|| rejecting_helpers(self.all_files)),
+                    )
                 {
                     rejecting = true;
                 }
@@ -598,6 +648,7 @@ pub(crate) fn collect_sites(
     spans: bool,
 ) -> Vec<Site> {
     let mut all_sites: Vec<Site> = Vec::new();
+    let helpers = std::cell::OnceCell::new();
     for f in files {
         // Every site this visitor records names the enum — `enum_variant_of_path`
         // requires `Enum::Variant`, never a bare variant — so a file that does
@@ -615,6 +666,8 @@ pub(crate) fn collect_sites(
             include_if_chains,
             consumed_if_spans: HashSet::new(),
             whole_body: whole_body_matches(&f.ast),
+            helpers: &helpers,
+            all_files: files,
             sites: Vec::new(),
         };
         v.visit_file(&f.ast);

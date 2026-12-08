@@ -714,6 +714,16 @@ pub fn run(
         }
     }
 
+    // A fn in a file a program wrote (`@generated`) is no edit anybody can
+    // make: prost-build writes `as_str_name`/`from_str_name` for every enum
+    // and has no switch to leave them out. Counted in the summary, not listed
+    // (FIELD_REPORTS 2026-12-07 #56, the dead-code half of #55).
+    let generated = ctx.generated_files();
+    let in_generated = {
+        let n = hits.len();
+        hits.retain(|h| !generated.contains(&h.1.file));
+        n - hits.len()
+    };
     ctx.retain_changed(&mut hits, |h| &h.1.file);
     // Keyed by the item's own name, so `ok(dead-code/default_true)` retires one
     // fn while an unkeyed `ok(dead-code)` above an impl covers everything in it.
@@ -862,7 +872,7 @@ pub fn run(
         ));
     }
     ctx.out.summary(&format!(
-        "({} candidate dead fn(s){}{}{}; vis={}; include_trait_impls={}{}{}; heuristic — call-set \
+        "({} candidate dead fn(s){}{}{}; vis={}; include_trait_impls={}{}{}{}; heuristic — call-set \
          built from full tree incl. tests; `#[allow(dead_code)]` skipped; pub items may still \
          have external callers we can\'t see.{})",
         total,
@@ -896,6 +906,14 @@ pub fn run(
                 "; {} ABI export(s) skipped (#[no_mangle] / pub extern \"C\" — the caller is \
                  outside the tree, so no edit here could ever clear them)",
                 exported
+            )
+        } else {
+            String::new()
+        },
+        if in_generated > 0 {
+            format!(
+                "; {in_generated} in generated file(s) not listed (`@generated`: a program writes \
+                 them and nobody edits them)"
             )
         } else {
             String::new()

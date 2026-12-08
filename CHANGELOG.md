@@ -3,6 +3,25 @@
 One line per user-visible change, newest release first. A fix for a field
 report names its entry in `FIELD_REPORTS.md`.
 
+## 0.1.109 — 2026-12-08
+
+- dead-code: items in a file marked `@generated` are counted in the summary,
+  not listed (FIELD_REPORTS 2026-12-07 #56).
+- concepts: differently named newtypes that share only a generic word (`id`,
+  `key`, `index`…) and no doc sentence are listed below the gate as
+  `via generic`, however many there are (FIELD_REPORTS 2026-12-07 #57).
+- doc-drift: an `# Errors` section over a fn returning the crate's own alias
+  of `Result` is backed (FIELD_REPORTS 2026-12-07 #58).
+- divergence: a catch-all that rejects through a helper whose body is one
+  `Err(…)` is deliberate, and a word most fns of a scope carry is no name
+  kinship (FIELD_REPORTS 2026-12-08 #59).
+- error-swallows: a trait method is as pure as its workspace impls, and
+  `T::read(c)` resolves to them, so a decode of bytes in hand is not `io`
+  (FIELD_REPORTS 2026-12-08 #60). An `Err(_)` arm that panics is not a
+  swallow (#61).
+- panics: `.expect(b'r')` on a workspace method named `expect` is not
+  `Option::expect` (FIELD_REPORTS 2026-12-08 #61).
+
 ## 0.1.108 — 2026-12-08
 
 - error-swallows: `.unwrap_or_else(|_| Err(…))` (or `Some(Err(…))`) converts

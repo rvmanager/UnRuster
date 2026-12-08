@@ -11704,9 +11704,11 @@ fn concepts_summary_breaks_the_count_down_by_view() {
     let (dir, cache) = scratch_cached("concepts-breakdown");
     std::fs::write(
         dir.join("src/lib.rs"),
+        // One name declared three times: a duplicate, so the cluster gates
+        // (differently named ids are `via generic`, FIELD_REPORTS 2026-12-07 #57).
         "pub mod a { pub struct UserId(u64); }\n\
-         pub mod b { pub struct OrderId(u64); }\n\
-         pub mod c { pub struct OwnerId(u64); }\n",
+         pub mod b { pub struct UserId(u64); }\n\
+         pub mod c { pub struct UserId(u64); }\n",
     )
     .unwrap();
     let out = ur()
@@ -12212,12 +12214,13 @@ fn vocabulary_is_silent_on_a_codebase_with_no_markers() {
     let (dir, cache) = scratch_cached("vocab-none");
     // Three cognate declarations across modules — the shape `concepts` gates
     // on, and therefore the shape `--coverage` reports. A *pair* in one module
-    // is deliberately below the floor; see the next test.
+    // is deliberately below the floor; see the next test. One name three
+    // times: differently named ids do not gate (FIELD_REPORTS 2026-12-07 #57).
     std::fs::write(
         dir.join("src/lib.rs"),
         "pub mod a { pub struct UserId(u64); }\n\
-         pub mod b { pub struct OrderId(u64); }\n\
-         pub mod c { pub struct OwnerId(u64); }\n",
+         pub mod b { pub struct UserId(u64); }\n\
+         pub mod c { pub struct UserId(u64); }\n",
     )
     .unwrap();
     let text = run_in(&dir, &cache, &["vocabulary"]);
@@ -17315,5 +17318,101 @@ fn bodies_alike_only_inside_generated_files_are_not_replication() {
     assert!(
         near.lines().any(|r| r.matches("src/gen.rs:").count() == 2),
         "a marker below the first line of code does not make a file generated:\n{near}"
+    );
+}
+
+/// FIELD_REPORTS 2026-12-07 #56: the fns prost-build writes for every enum,
+/// in a file that says `@generated`, are no edit anybody can make. Counted
+/// in the summary, not listed.
+#[test]
+fn dead_fns_in_a_generated_file_are_counted_not_listed() {
+    let out = ur_all(&["--root", DEADCODE_FIXTURE, "dead-code"]);
+    assert!(!out.contains("str_name\ttests/"), "{out}");
+    assert!(!out.contains("::as_str_name\t"), "{out}");
+    assert!(out.contains("2 in generated file(s) not listed"), "{out}");
+}
+
+/// FIELD_REPORTS 2026-12-07 #57: numbers of different things that share only
+/// `Id` are listed below the gate however many there are; one doc sentence
+/// over two of them is evidence and keeps the cluster gating.
+#[test]
+fn differently_named_ids_need_evidence_to_gate() {
+    let (dir, cache) = scratch_cached("concepts-generic-ids");
+    std::fs::write(
+        dir.join("src/lib.rs"),
+        "pub mod world { pub struct RequestId(pub u64); pub struct ProposalId(pub u64); }\n\
+         pub mod node { pub struct WriteId(u64); }\n\
+         pub mod types { pub struct NodeId(u64); }\n",
+    )
+    .unwrap();
+    let text = run_in(&dir, &cache, &["concepts", "--kind", "newtype"]);
+    let row = text
+        .lines()
+        .find(|l| l.starts_with("newtype\t"))
+        .unwrap_or_else(|| panic!("expected a newtype cluster:\n{text}"));
+    let score: f64 = row.split('\t').nth(1).unwrap().parse().unwrap();
+    assert!(score < 0.70, "{row}");
+    assert!(row.contains("\tgeneric\t"), "{row}");
+
+    std::fs::write(
+        dir.join("src/lib.rs"),
+        "pub mod a { /// The number a member is known by in the group.\n pub struct MemberId(pub u64); }\n\
+         pub mod b { /// The number a member is known by in the group.\n pub struct PeerId(pub u64); }\n\
+         pub mod c { pub struct NodeId(u64); }\n",
+    )
+    .unwrap();
+    let text = run_in(&dir, &cache, &["concepts", "--kind", "newtype"]);
+    let row = text
+        .lines()
+        .find(|l| l.starts_with("newtype\t"))
+        .unwrap_or_else(|| panic!("expected a newtype cluster:\n{text}"));
+    let score: f64 = row.split('\t').nth(1).unwrap().parse().unwrap();
+    assert!(score >= 0.70, "{row}");
+}
+
+/// FIELD_REPORTS 2026-12-08 #59: (a) a catch-all that returns a call passing
+/// its binding to a helper whose whole body is one `Err(…)` rejects on
+/// purpose; (b) a word most fns of the scope carry (`create_`) is no kinship.
+#[test]
+fn a_rejecting_helper_and_a_scope_wide_word_are_no_divergence() {
+    let out = ur_all(&["--root", DIV, "divergence", "Node"]);
+    let rows = rows_of(out.as_bytes());
+    assert!(!rows.iter().any(|r| r.contains("\tText\t")), "{out}");
+    assert!(!rows.iter().any(|r| r.contains("name+scope")), "{out}");
+    assert!(
+        rows.iter().all(|r| r
+            .split('\t')
+            .next()
+            .and_then(|s| s.parse::<f64>().ok())
+            .is_some_and(|s| s < 0.45)),
+        "{out}"
+    );
+}
+
+/// FIELD_REPORTS 2026-12-08 #60: `T::read(c)` with `T: Item` runs the
+/// workspace's impls of `Item::read`, which parse bytes in hand: `decode`,
+/// not `io`. #61: `attrs.expect(b'r')` is `Attrs::expect`, no panic; and
+/// `Err(_) => unreachable!(…)` is a panic, which `panics` reports, not a
+/// swallow.
+#[test]
+fn a_trait_read_a_workspace_expect_and_a_panicking_err_arm() {
+    let out = ur_all(&["--root", SWALLOWS_FIXTURE, "error-swallows"]);
+    let next = out
+        .lines()
+        .find(|l| l.contains("\twire::Iter::next\t"))
+        .unwrap_or_else(|| panic!("{out}"));
+    assert!(next.contains("\tdecode\t"), "{next}");
+    assert!(!out.contains("\twire::key_len\t"), "{out}");
+
+    let out = ur_all(&["--root", SWALLOWS_FIXTURE, "panics"]);
+    assert!(
+        !out.lines()
+            .any(|l| l.starts_with(".expect\t") && l.contains("wire::nonce")),
+        "{out}"
+    );
+    assert!(
+        out.lines()
+            .any(|l| l.starts_with("unreachable!\t") && l.contains("wire::key_len")),
+        "{out}"
     );
 }

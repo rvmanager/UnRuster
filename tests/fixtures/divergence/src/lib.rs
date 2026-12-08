@@ -139,3 +139,71 @@ pub mod votes {
         matches!(m, Msg::Req(r) if r.term < now)
     }
 }
+
+/// FIELD_REPORTS 2026-12-08 #59: a printer over a wide parse-tree enum.
+pub mod printer {
+    pub enum Node {
+        Star,
+        List(Vec<String>),
+        Text(String),
+        Ret(u32),
+        Num(i64),
+        Flag(bool),
+    }
+
+    pub struct Unprintable(pub &'static str, pub usize);
+
+    /// The whole body is one `Err(…)` built from the node it is given.
+    pub fn unsupported<T>(node: &Node, place: &'static str) -> Result<T, Unprintable> {
+        Err(Unprintable(place, std::mem::size_of_val(node)))
+    }
+
+    pub fn invalid<T>(what: &'static str) -> Result<T, Unprintable> {
+        Err(Unprintable(what, 0))
+    }
+
+    pub struct Writer;
+
+    impl Writer {
+        /// (a) the catch-all rejects through the helper, with its binding.
+        pub fn copy_in_words(&self, columns: &Node) -> Result<(), Unprintable> {
+            match columns {
+                Node::Star => Ok(()),
+                Node::List(_) => Ok(()),
+                other => unsupported(other, "columns of a COPY option"),
+            }
+        }
+
+        pub fn copy_options(&self, arg: &Option<Node>) -> Result<(), Unprintable> {
+            match arg {
+                None => Ok(()),
+                Some(Node::Text(_)) => Ok(()),
+                Some(Node::Star) => Ok(()),
+                Some(Node::List(_)) => Ok(()),
+                Some(_) => invalid("an option"),
+            }
+        }
+
+        /// (b) `create_` begins most of this impl's fns.
+        pub fn create_trigger(&self, arg: &Option<Node>) -> Result<(), Unprintable> {
+            match arg {
+                Some(Node::List(_)) => Ok(()),
+                _ => invalid("a filter without values"),
+            }
+        }
+
+        pub fn create_function(&self, body: &Option<Node>) -> Result<(), Unprintable> {
+            match body {
+                None => Ok(()),
+                Some(Node::Ret(_)) => Ok(()),
+                Some(Node::List(_)) => Ok(()),
+                Some(_) => invalid("a body"),
+            }
+        }
+
+        pub fn create_table(&self) {}
+        pub fn create_index(&self) {}
+        pub fn create_view(&self) {}
+        pub fn create_role(&self) {}
+    }
+}

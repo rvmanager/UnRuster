@@ -102,14 +102,25 @@ fn split_label(label: &str) -> (String, Vec<String>) {
 /// free fns at a crate root both have an empty scope, and the real
 /// poisoned-lock divergence was between two fns in *the same file*. Filing
 /// code together is a deliberate grouping.
-fn kinship(a: &str, file_a: &str, b: &str, file_b: &str) -> Option<Kinship> {
+///
+/// Words too common in a scope to relate two of its fns are left out (see
+/// [`CommonWords`]).
+fn kinship_in(
+    a: &str,
+    file_a: &str,
+    b: &str,
+    file_b: &str,
+    common: &CommonWords,
+) -> Option<Kinship> {
     let (scope_a, words_a) = split_label(a);
     let (scope_b, words_b) = split_label(b);
     // Same *function* isn't a pair; two sites in one fn are one decision.
     if a == b {
         return None;
     }
-    let shared_word = words_a.iter().any(|w| words_b.contains(w));
+    let shared_word = words_a.iter().any(|w| {
+        words_b.contains(w) && !common.is_common(&scope_a, w) && !common.is_common(&scope_b, w)
+    });
     // Scope kinship: the same module/impl path, or — when the path is
     // uninformative — the same file.
     let same_scope = (!scope_a.is_empty() && scope_a == scope_b) || file_a == file_b;
@@ -118,6 +129,50 @@ fn kinship(a: &str, file_a: &str, b: &str, file_b: &str) -> Option<Kinship> {
         (false, true) => Some(Kinship::Scope),
         (true, false) => Some(Kinship::Name),
         (false, false) => None,
+    }
+}
+
+/// Per scope (a module or `module::Type` path), the name words so many of its
+/// fns carry that sharing one says nothing: `create_` begins forty of one
+/// printer's functions, so `create_event_trigger` and `create_function` are
+/// no closer for it (FIELD_REPORTS 2026-12-08 #59). Common means at least
+/// five fns and a tenth of the scope's, so a word distinctive in a wide impl
+/// (`cage` on a few of three hundred methods) still relates two of them.
+#[derive(Default)]
+struct CommonWords(std::collections::HashMap<String, std::collections::HashSet<String>>);
+
+impl CommonWords {
+    fn of(idx: &crate::index::NameIndex) -> Self {
+        let mut per: std::collections::HashMap<String, (usize, BTreeMap<String, usize>)> =
+            std::collections::HashMap::new();
+        for d in idx
+            .iter()
+            .filter(|d| matches!(d.kind, "fn" | "impl-fn" | "trait-fn"))
+        {
+            let (scope, words) = split_label(&d.qpath);
+            let e = per.entry(scope).or_default();
+            e.0 += 1;
+            let unique: std::collections::BTreeSet<String> = words.into_iter().collect();
+            for w in unique {
+                *e.1.entry(w).or_default() += 1;
+            }
+        }
+        CommonWords(
+            per.into_iter()
+                .map(|(scope, (n, words))| {
+                    let common = words
+                        .into_iter()
+                        .filter(|(_, c)| *c >= 5 && *c * 10 >= n)
+                        .map(|(w, _)| w)
+                        .collect();
+                    (scope, common)
+                })
+                .collect(),
+        )
+    }
+
+    fn is_common(&self, scope: &str, word: &str) -> bool {
+        self.0.get(scope).is_some_and(|w| w.contains(word))
     }
 }
 
@@ -190,6 +245,7 @@ fn diverge_one<'s>(
     variant_names: &[String],
     min_score: f64,
     sites: &'s [Site],
+    common: &CommonWords,
 ) -> Vec<Pair<'s>> {
     let sealed = enum_sealed(ctx.files, enum_name);
     // Per-definition sets, as in `scan_groups` and `coverage_one`: with two
@@ -215,7 +271,7 @@ fn diverge_one<'s>(
     let mut pairs: Vec<Pair> = Vec::new();
     for (i, a) in partial.iter().enumerate() {
         for b in &partial[i + 1..] {
-            let Some(k) = kinship(&a.context, &a.file, &b.context, &b.file) else {
+            let Some(k) = kinship_in(&a.context, &a.file, &b.context, &b.file, common) else {
                 continue;
             };
             // Orient the pair: `rich` covers more.
@@ -399,8 +455,16 @@ pub fn run(ctx: &AnalysisCtx, target: Option<&str>, min_score: f64) -> anyhow::R
     }
 
     let mut all: Vec<Pair> = Vec::new();
+    let common = CommonWords::of(ctx.idx);
     for (name, variant_names, sites) in &per_enum {
-        all.extend(diverge_one(ctx, name, variant_names, min_score, sites));
+        all.extend(diverge_one(
+            ctx,
+            name,
+            variant_names,
+            min_score,
+            sites,
+            &common,
+        ));
     }
     // Variant-keyed waivers attach to the *lean* side and read "this fn's
     // omission of that variant is deliberate". Because the delta is filtered
@@ -764,6 +828,7 @@ struct HandlingPair<'h> {
 /// functions. The row is written from the careless side, because that's the one
 /// a reader has to decide about.
 pub fn run_handling(ctx: &AnalysisCtx, min_care_gap: u8) -> anyhow::Result<usize> {
+    let common = CommonWords::of(ctx.idx);
     let mut all: Vec<Handled> = Vec::new();
     for f in ctx.files {
         let mut v = HandlingVisitor {
@@ -806,11 +871,12 @@ pub fn run_handling(ctx: &AnalysisCtx, min_care_gap: u8) -> anyhow::Result<usize
                 if gap < min_care_gap {
                     continue;
                 }
-                let Some(k) = kinship(
+                let Some(k) = kinship_in(
                     &careful.context,
                     &careful.file,
                     &careless.context,
                     &careless.file,
+                    &common,
                 ) else {
                     continue;
                 };
@@ -895,6 +961,10 @@ pub fn run_handling(ctx: &AnalysisCtx, min_care_gap: u8) -> anyhow::Result<usize
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn kinship(a: &str, file_a: &str, b: &str, file_b: &str) -> Option<Kinship> {
+        kinship_in(a, file_a, b, file_b, &CommonWords::default())
+    }
 
     #[test]
     fn same_scope_and_shared_word_is_the_strongest_kinship() {

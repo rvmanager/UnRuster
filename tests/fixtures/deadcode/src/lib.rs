@@ -78,3 +78,5 @@ pub fn service() -> u32 {
 pub mod other {
     pub fn open_visit() {}
 }
+
+pub mod generated;

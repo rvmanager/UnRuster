@@ -426,20 +426,43 @@ impl Cluster<'_> {
         } else {
             1.0
         };
-        // Two newtypes sharing only the word every identifier carries, in two
-        // modules: `NodeId(u64)` of a Raft group and `RequestId(u64)` of a
-        // simulated disk are two counters kept apart on purpose (FIELD_REPORTS
-        // 2026-12-06 #33). A third member, or one module, is evidence; a pair
-        // across modules is a lead, below the gate.
-        let generic_pair = self.kind == "newtype"
-            && self.members.len() < 3
-            && self.modules() > 1
-            && matches!(
+        // Newtypes that share only the word every identifier carries are
+        // numbers of different things kept apart on purpose until something
+        // says otherwise: listed, never gating (see `generic_word_family`).
+        let ceiling = if self.generic_word_family() {
+            ceiling.min(TAXONOMY_CEILING)
+        } else {
+            ceiling
+        };
+        (raw - taxonomy).clamp(0.0, ceiling)
+    }
+
+    /// Newtypes whose only shared word is a generic identifier word (`id`,
+    /// `key`, `index`, `no`, `num`), each with a name of its own, no two with
+    /// one doc sentence. `NodeId(u64)` of a Raft group and `RequestId(u64)` of
+    /// a simulated disk (FIELD_REPORTS 2026-12-06 #33), then `ProposalId` and
+    /// `WriteId` beside them (#57): a code base that names its counters
+    /// carefully has many, and more members are not more evidence that they
+    /// stand for one thing. Two declarations of one name, or one sentence
+    /// describing two, are that evidence and keep the cluster gating.
+    fn generic_word_family(&self) -> bool {
+        if self.kind != "newtype"
+            || !matches!(
                 self.word.as_deref(),
                 Some("id" | "key" | "index" | "idx" | "no" | "num" | "number")
-            );
-        let generic = if generic_pair { 0.20 } else { 0.0 };
-        (raw - taxonomy - generic).clamp(0.0, ceiling)
+            )
+        {
+            return false;
+        }
+        let names: BTreeSet<&str> = self.members.iter().map(|m| m.name.as_str()).collect();
+        let docs: Vec<String> = self
+            .members
+            .iter()
+            .filter_map(|m| m.doc.as_deref().map(normalize_doc))
+            .filter(|d| !d.is_empty())
+            .collect();
+        let distinct_docs: BTreeSet<&str> = docs.iter().map(String::as_str).collect();
+        names.len() == self.members.len() && distinct_docs.len() == docs.len()
     }
 
     /// The score, rounded to the two decimals every row prints. A tiered gate
@@ -483,6 +506,10 @@ fn demotion_note(clusters: &[Cluster]) -> String {
             families += 1;
         }
     }
+    let generic = clusters
+        .iter()
+        .filter(|c| c.generic_word_family() && !c.taxonomy())
+        .count();
     let mut parts: Vec<String> = Vec::new();
     if by_size > 0 {
         parts.push(format!(
@@ -500,6 +527,12 @@ fn demotion_note(clusters: &[Cluster]) -> String {
         parts.push(format!(
             "{} private single-module sibling set(s) (`via family`)",
             families
+        ));
+    }
+    if generic > 0 {
+        parts.push(format!(
+            "{generic} of differently named newtypes sharing only a generic word like `id`, \
+             with no doc sentence in common (`via generic`)"
         ));
     }
     if roles > 0 {
@@ -1485,6 +1518,8 @@ pub fn run_counted(ctx: &AnalysisCtx, corpus: &Corpus, opts: &Opts) -> anyhow::R
                 // of three needs the row itself to say which rule fired.
                 "via" => if c.dispatch_family() {
                     "family"
+                } else if c.generic_word_family() && !c.taxonomy() {
+                    "generic"
                 } else if c.role_family() && c.members.len() < TAXONOMY_SIZE {
                     "roles"
                 } else if c.taxonomy() {
@@ -1600,7 +1635,10 @@ mod tests {
         assert_eq!(words_of("T"), Vec::<String>::new());
     }
 
-    /// The finding this whole module exists for.
+    /// Three ids over one primitive cluster on the shared word. Named
+    /// differently and with no doc sentence in common, they are listed below
+    /// the gate (FIELD_REPORTS 2026-12-07 #57); a shared sentence or a
+    /// repeated name is what makes them one concept.
     #[test]
     fn three_id_newtypes_over_one_primitive_cluster() {
         let c = corpus_of(&[
@@ -1614,8 +1652,8 @@ mod tests {
         assert_eq!(cl[0].word.as_deref(), Some("id"));
         assert!(cl[0].positional, "all three are suffix-cohort names");
         assert!(
-            cl[0].score() >= GATING_SCORE,
-            "score {:.2} should gate",
+            cl[0].score() < GATING_SCORE,
+            "score {:.2} should not gate",
             cl[0].score()
         );
     }

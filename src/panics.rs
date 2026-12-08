@@ -267,6 +267,9 @@ struct PanicVisitor<'a> {
     /// strict rules and `false` when it is a field the program holds, which
     /// counts only for a conversion to `usize` (#44).
     bounded: Vec<std::collections::BTreeMap<String, bool>>,
+    /// The tree declares a method named `expect` of its own (see
+    /// [`std_expect`]).
+    own_expect: bool,
     /// The fn currently being walked has a stub body. Set by the three fn
     /// visits below rather than by `scope_visits!`, which knows about scope
     /// and not about bodies.
@@ -494,7 +497,9 @@ impl<'ast> Visit<'ast> for PanicVisitor<'_> {
     fn visit_expr_method_call(&mut self, e: &'ast syn::ExprMethodCall) {
         let kind = match e.method.to_string().as_str() {
             "unwrap" if e.args.is_empty() => Some(".unwrap"),
-            "expect" if e.args.len() == 1 => Some(".expect"),
+            "expect" if e.args.len() == 1 && std_expect(&e.args[0], self.own_expect) => {
+                Some(".expect")
+            }
             _ => None,
         };
         if let Some(k) = kind {
@@ -568,6 +573,20 @@ fn receiver_is_literal_only(recv: &syn::Expr) -> bool {
     crate::ast::is_literal_only(recv)
 }
 
+/// Can `.expect(arg)` be `Option::expect` / `Result::expect`, whose argument
+/// is the `&str` message? A literal that is no string (`attrs.expect(b'r')`)
+/// says the method is another one; so does any argument but a string, a
+/// macro or a name when the tree declares an `expect` method of its own
+/// (FIELD_REPORTS 2026-12-08 #61).
+fn std_expect(arg: &syn::Expr, own_expect: bool) -> bool {
+    match crate::ast::peel_grouping(arg) {
+        syn::Expr::Lit(l) => matches!(l.lit, syn::Lit::Str(_)),
+        syn::Expr::Reference(r) => std_expect(&r.expr, own_expect),
+        syn::Expr::Macro(_) | syn::Expr::Path(_) => true,
+        _ => !own_expect,
+    }
+}
+
 pub fn run(ctx: &AnalysisCtx, opts: PanicOpts) -> anyhow::Result<usize> {
     Ok(run_counted(ctx, opts)?.total)
 }
@@ -578,6 +597,9 @@ pub fn run(ctx: &AnalysisCtx, opts: PanicOpts) -> anyhow::Result<usize> {
 pub fn run_counted(ctx: &AnalysisCtx, opts: PanicOpts) -> anyhow::Result<Counts> {
     let mut counts = Counts::default();
     let mut all: Vec<Hit> = Vec::new();
+    let own_expect = ctx.idx.iter().any(|d| {
+        matches!(d.kind, "impl-fn" | "trait-fn") && d.qpath.rsplit("::").next() == Some("expect")
+    });
     for f in ctx.files {
         let mut v = PanicVisitor {
             file: &display_path(&f.path),
@@ -586,6 +608,7 @@ pub fn run_counted(ctx: &AnalysisCtx, opts: PanicOpts) -> anyhow::Result<Counts>
             sigs: &ctx.sem.fn_sigs,
             bounded: vec![Default::default()],
             in_stub_body: false,
+            own_expect,
         };
         v.visit_file(&f.ast);
         all.extend(v.hits);
@@ -758,6 +781,7 @@ mod tests {
             sigs: &sigs,
             bounded: vec![Default::default()],
             in_stub_body: false,
+            own_expect: src.contains("fn expect("),
         };
         v.visit_file(&parsed[0].ast);
         v.hits

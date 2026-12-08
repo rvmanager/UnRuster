@@ -366,3 +366,65 @@ pub fn next_reply(
 ) -> Option<std::io::Result<u8>> {
     r.unwrap_or_else(|_| Some(Err(std::io::Error::other("late"))))
 }
+
+/// FIELD_REPORTS 2026-12-08 #60 and #61: a wire decoder over bytes in hand.
+pub mod wire {
+    pub struct Malformed;
+
+    pub struct Cursor<'a> {
+        pub rest: &'a [u8],
+    }
+
+    pub trait Item: Sized + Copy {
+        fn read(c: &mut Cursor<'_>) -> Result<Self, Malformed>;
+    }
+
+    impl Item for u8 {
+        fn read(c: &mut Cursor<'_>) -> Result<u8, Malformed> {
+            let (h, t) = c.rest.split_first().ok_or(Malformed)?;
+            c.rest = t;
+            Ok(*h)
+        }
+    }
+
+    pub struct Iter<'a, T> {
+        pub cursor: Cursor<'a>,
+        pub kind: std::marker::PhantomData<T>,
+    }
+
+    impl<'a, T: Item> Iterator for Iter<'a, T> {
+        type Item = T;
+        /// #60: the second pass over bytes already decoded once.
+        fn next(&mut self) -> Option<T> {
+            T::read(&mut self.cursor).ok()
+        }
+    }
+
+    pub struct Attrs<'a> {
+        pub rest: &'a [u8],
+    }
+
+    impl<'a> Attrs<'a> {
+        /// The next attribute, which must be `attr`.
+        pub fn expect(&mut self, attr: u8) -> Result<&'a [u8], Malformed> {
+            match self.rest.split_first() {
+                Some((a, t)) if *a == attr => Ok(t),
+                _ => Err(Malformed),
+            }
+        }
+    }
+
+    /// #61 (a): `Attrs::expect`, not `Option::expect`.
+    pub fn nonce(attrs: &mut Attrs<'_>) -> Result<usize, Malformed> {
+        let n = attrs.expect(b'r').map_err(|_| Malformed)?;
+        Ok(n.len())
+    }
+
+    /// #61 (b): the failure becomes a panic, which `panics` reports.
+    pub fn key_len(key: &[u8]) -> usize {
+        match std::str::from_utf8(key) {
+            Ok(s) => s.len(),
+            Err(_) => unreachable!("checked by the caller"),
+        }
+    }
+}

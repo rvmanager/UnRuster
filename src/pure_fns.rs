@@ -42,6 +42,8 @@ type FnKey = (Option<String>, String);
 #[derive(Default)]
 pub struct PureFns {
     decls: HashMap<String, Vec<(Option<String>, bool)>>,
+    /// The workspace's trait names: all a type parameter's methods can be.
+    traits: std::collections::HashSet<String>,
 }
 
 impl PureFns {
@@ -57,9 +59,26 @@ impl PureFns {
                     .map(str::to_owned)
                     .collect(),
                 owner: None,
+                in_trait: false,
                 out: &mut decls,
             };
             c.visit_file(&f.ast);
+        }
+        // A trait method without a default body is the impls the workspace
+        // gives it, each declared under the trait's name as well as its
+        // type's (`Item::read` for `impl Item for Name { fn read … }`): pure
+        // when every one of them is (FIELD_REPORTS 2026-12-08 #60). With no
+        // impl in sight it dispatches to code nobody here can see.
+        let keys: Vec<FnKey> = decls
+            .iter()
+            .filter(|d| !d.dispatch)
+            .map(|d| d.key.clone())
+            .collect();
+        for d in decls.iter_mut().filter(|d| d.dispatch) {
+            if keys.contains(&d.key) {
+                d.clean = true;
+                d.calls = vec![d.key.clone()];
+            }
         }
         // Optimistic fixpoint: every locally clean declaration starts pure and
         // is demoted once it calls one that is not. Recursion stays pure.
@@ -80,7 +99,14 @@ impl PureFns {
     }
 
     fn from_decls(decls: &[FnDecl], pure: &[bool]) -> Self {
-        let mut out = PureFns::default();
+        let mut out = PureFns {
+            traits: decls
+                .iter()
+                .filter(|d| d.in_trait)
+                .filter_map(|d| d.key.0.clone())
+                .collect(),
+            ..PureFns::default()
+        };
         for (d, p) in decls.iter().zip(pure) {
             out.decls
                 .entry(d.key.1.clone())
@@ -95,9 +121,19 @@ impl PureFns {
     /// workspace fn (an external crate, std).
     fn resolves(&self, key: &FnKey) -> Option<bool> {
         let all = self.decls.get(&key.1)?;
+        // `T::read(c)` names a type parameter, which declares nothing: every
+        // trait method of the name is a candidate, and nothing else.
+        let generic = key.0.as_deref().is_some_and(looks_like_type_param)
+            && !all.iter().any(|(owner, _)| owner == &key.0);
         let mut matching = all
             .iter()
-            .filter(|(owner, _)| key.0.is_none() || owner == &key.0)
+            .filter(|(owner, _)| {
+                if generic {
+                    owner.as_ref().is_some_and(|o| self.traits.contains(o))
+                } else {
+                    key.0.is_none() || owner == &key.0
+                }
+            })
             .peekable();
         matching.peek()?;
         Some(matching.all(|(_, p)| *p))
@@ -110,12 +146,26 @@ impl PureFns {
     }
 }
 
+/// `T`, `U`, `T2`: the way a type parameter is spelled, which no type of the
+/// workspace is.
+fn looks_like_type_param(s: &str) -> bool {
+    let mut chars = s.chars();
+    chars.next().is_some_and(|c| c.is_ascii_uppercase())
+        && s.len() <= 2
+        && chars.all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+}
+
 struct FnDecl {
     key: FnKey,
     /// Sync, with a body, and nothing in it or its parameters leaves the
     /// process — before the workspace fns it calls are considered.
     clean: bool,
     calls: Vec<FnKey>,
+    /// A trait method with no default body: it runs whichever impl the
+    /// value has. See [`PureFns::build`].
+    dispatch: bool,
+    /// Declared in a trait (with or without a default body).
+    in_trait: bool,
 }
 
 /// Path heads that are never the workspace.
@@ -205,20 +255,32 @@ struct DeclCollector<'a> {
     mods: Vec<String>,
     /// The type of the enclosing `impl`, or the enclosing trait.
     owner: Option<String>,
+    /// Inside a `trait` item.
+    in_trait: bool,
     out: &'a mut Vec<FnDecl>,
 }
 
 impl DeclCollector<'_> {
     fn declare(&mut self, sig: &syn::Signature, body: Option<&syn::Block>) {
         let owner = self.owner.clone().or_else(|| self.mods.last().cloned());
+        self.declare_as(owner, sig, body);
+    }
+
+    fn declare_as(
+        &mut self,
+        owner: Option<String>,
+        sig: &syn::Signature,
+        body: Option<&syn::Block>,
+    ) {
         let key = (owner, sig.ident.to_string());
-        // A trait method without a default body dispatches to impls nobody
-        // here can see.
+        // A trait method without a default body dispatches to its impls.
         let Some(body) = body else {
             self.out.push(FnDecl {
                 key,
                 clean: false,
                 calls: Vec::new(),
+                dispatch: true,
+                in_trait: self.in_trait,
             });
             return;
         };
@@ -233,6 +295,8 @@ impl DeclCollector<'_> {
             key,
             clean: !b.effect,
             calls: b.calls,
+            dispatch: false,
+            in_trait: self.in_trait,
         });
     }
 }
@@ -251,20 +315,30 @@ impl<'ast> Visit<'ast> for DeclCollector<'_> {
         if let syn::Type::Path(p) = &*i.self_ty {
             self.owner = p.path.segments.last().map(|s| s.ident.to_string());
         }
+        let of_trait = i
+            .trait_
+            .as_ref()
+            .and_then(|(_, path, _)| path.segments.last())
+            .map(|s| s.ident.to_string());
         for item in &i.items {
             if let syn::ImplItem::Fn(f) = item {
                 self.declare(&f.sig, Some(&f.block));
+                if let Some(t) = &of_trait {
+                    self.declare_as(Some(t.clone()), &f.sig, Some(&f.block));
+                }
             }
         }
         self.owner = prev;
     }
     fn visit_item_trait(&mut self, t: &'ast syn::ItemTrait) {
         let prev = self.owner.replace(t.ident.to_string());
+        self.in_trait = true;
         for item in &t.items {
             if let syn::TraitItem::Fn(f) = item {
                 self.declare(&f.sig, f.default.as_ref());
             }
         }
+        self.in_trait = false;
         self.owner = prev;
     }
 }
@@ -434,5 +508,35 @@ mod tests {
         }
         assert_eq!(is_pure(&p, "Source", "load"), Some(false));
         assert_eq!(p.resolves(&(None, "read_to_string".into())), None);
+    }
+
+    /// FIELD_REPORTS 2026-12-08 #60: `T::read(c)` with `T: Item` runs one of
+    /// the workspace's impls of `Item::read`, all of which parse bytes in
+    /// hand; one impl that touches the disk makes the dispatch impure.
+    #[test]
+    fn a_trait_method_is_as_pure_as_its_impls() {
+        let src = "pub struct Cursor<'a> { rest: &'a [u8] }
+             pub trait Item: Sized { fn read(c: &mut Cursor<'_>) -> Result<Self, ()>; }
+             impl Item for u8 {
+                 fn read(c: &mut Cursor<'_>) -> Result<u8, ()> {
+                     let (h, t) = c.rest.split_first().ok_or(())?; c.rest = t; Ok(*h)
+                 }
+             }
+             impl Item for bool {
+                 fn read(c: &mut Cursor<'_>) -> Result<bool, ()> { u8::read(c).map(|b| b != 0) }
+             }";
+        let p = build(src);
+        assert_eq!(is_pure(&p, "Item", "read"), Some(true));
+        assert_eq!(is_pure(&p, "T", "read"), Some(true));
+        let p = build(&format!(
+            "{src}
+             impl Item for String {{
+                 fn read(_: &mut Cursor<'_>) -> Result<String, ()> {{
+                     std::fs::read_to_string(\"x\").map_err(|_| ())
+                 }}
+             }}"
+        ));
+        assert_eq!(is_pure(&p, "Item", "read"), Some(false));
+        assert_eq!(is_pure(&p, "T", "read"), Some(false));
     }
 }
