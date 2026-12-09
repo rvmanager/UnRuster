@@ -231,11 +231,37 @@ pub struct BodyFact {
 impl BodyFact {
     /// The exact-clone grouping key: skeleton and leaves recombined.
     pub fn canon(&self) -> String {
+        self.canon_with(|l| l)
+    }
+
+    /// The canonical token stream: each punctuation or delimiter character of
+    /// the skeleton, with every leaf placeholder replaced by its leaf, in
+    /// order. What `similar` shingles: locals are already alpha-renamed, so a
+    /// copy that renamed its variables shares every shingle with the original.
+    pub fn tokens(&self) -> Vec<&str> {
+        let mut leaves = self.leaves.iter();
+        self.skeleton
+            .char_indices()
+            .filter_map(|(i, c)| {
+                if c == LEAF {
+                    leaves.next().map(String::as_str)
+                } else {
+                    Some(&self.skeleton[i..i + c.len_utf8()])
+                }
+            })
+            .collect()
+    }
+
+    /// [`canon`](Self::canon) with every leaf passed through `map` first — how
+    /// `clones --cascade` compares bodies once the names of same-bodied callees
+    /// have been unified. One builder for both keys, so an exact clone is by
+    /// construction a cascade clone under the identity map.
+    pub fn canon_with<'s>(&'s self, map: impl Fn(&'s str) -> &'s str) -> String {
         let mut s = String::with_capacity(self.skeleton.len() + self.leaves.len() * 8);
         s.push_str(&self.skeleton);
         for l in &self.leaves {
             s.push(SUB);
-            s.push_str(l);
+            s.push_str(map(l));
         }
         s
     }
@@ -615,13 +641,33 @@ fn render(
     leaves: &mut Vec<String>,
     n: &mut usize,
 ) {
-    use proc_macro2::TokenTree;
+    use proc_macro2::{Spacing, TokenTree};
+    // An ident right after a member-access `.` is a field or method name, not
+    // the binding it happens to share a spelling with: `i.name == name` and
+    // `i.kind == kind` are different bodies, and renaming `.name` along with
+    // the parameter `name` made them one (`_2._1 == _1` both). The `.` of a
+    // range is told apart by its spacing: `0..n` is a joint `.` then an alone
+    // one, and the `n` after it is still the binding.
+    let mut after_member_dot = false;
+    let mut after_joint_dot = false;
     for tt in ts {
         *n += 1;
+        let (member, joint) = match &tt {
+            TokenTree::Punct(p) if p.as_char() == '.' => (
+                p.spacing() == Spacing::Alone && !after_joint_dot,
+                p.spacing() == Spacing::Joint,
+            ),
+            _ => (false, false),
+        };
         match tt {
             TokenTree::Ident(i) => {
                 let s = i.to_string();
-                leaves.push(r.map.get(&s).cloned().unwrap_or(s));
+                let renamed = if after_member_dot {
+                    None
+                } else {
+                    r.map.get(&s).cloned()
+                };
+                leaves.push(renamed.unwrap_or(s));
                 sk.push(LEAF);
             }
             TokenTree::Literal(l) => {
@@ -641,6 +687,8 @@ fn render(
                 sk.push(close);
             }
         }
+        after_member_dot = member;
+        after_joint_dot = joint;
     }
 }
 
@@ -659,7 +707,9 @@ fn render(
 /// v3: …and `local`.
 /// v4: …and `concept`.
 /// v5: bodies carry `in_trait_impl`.
-pub const SCHEME: u32 = 5;
+/// v6: a field or method name after `.` is no longer alpha-renamed when it
+///     shares a spelling with a binding, so v5 bodies canonicalize wrongly.
+pub const SCHEME: u32 = 6;
 
 fn esc(s: &str) -> String {
     let mut o = String::with_capacity(s.len());
@@ -917,6 +967,24 @@ mod tests {
         let a = canon_of("fn f(x: T) -> u32 { x.width() + x.height() }");
         let b = canon_of("fn g(y: T) -> u32 { y.rows() + y.cols() }");
         assert_ne!(a, b);
+    }
+
+    /// A field shares a spelling with the parameter it is compared to, so
+    /// renaming the parameter must not rename the field: filtering by `.name`
+    /// and filtering by `.kind` are different functions. Found by
+    /// `clones --cascade` pairing `Corpus::named` with `Corpus::of_kind`.
+    #[test]
+    fn a_field_named_like_a_binding_is_not_renamed() {
+        let a = canon_of(
+            "fn named(c: &C, name: &str) -> usize { c.iter().filter(|i| i.name == name).count() }",
+        );
+        let b = canon_of("fn of_kind(c: &C, kind: &str) -> usize { c.iter().filter(|i| i.kind == kind).count() }");
+        assert_ne!(a, b);
+        // A range's `..` is not member access: the bound after it is still
+        // the binding, so this pair stays one body.
+        let c = canon_of("fn f(n: usize) -> usize { (0..n).sum() }");
+        let d = canon_of("fn g(m: usize) -> usize { (0..m).sum() }");
+        assert_eq!(c, d);
     }
 
     /// Literals carry meaning. Two functions that differ only in the table they

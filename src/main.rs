@@ -10,6 +10,7 @@ mod baseline;
 mod builder_drift;
 mod cache;
 mod callers;
+mod cascade;
 mod casts;
 mod catch_all;
 mod cfg_eval;
@@ -53,6 +54,7 @@ mod self_check;
 mod semantic;
 mod show;
 mod shutdown;
+mod similar;
 mod stringly;
 mod suppress;
 mod takes_mut;
@@ -265,6 +267,14 @@ enum Cmd {
     /// closest pair sorts first. The `delta` column names the difference
     /// (`users→orders`), so a row is checkable without opening either file.
     NearClones(NearClonesArgs),
+    /// Bodies that share most of their code without sharing a shape — the
+    /// edited copy `clones` and `near-clones` both go quiet on once one side
+    /// gains or loses a statement. Scores each pair by the exact Jaccard index
+    /// of their 5-token windows (locals alpha-renamed) and finds the pairs
+    /// with MinHash banding, so it stays near-linear on a large tree.
+    /// Deterministic, offline, advisory: never gates. Pairs `clones` or
+    /// `near-clones` already report are left to them.
+    Similar(SimilarArgs),
     /// What already exists that a proposed item might be — asked *before* the
     /// code is written, which is the one thing every other check cannot do.
     /// Reduces a proposal to the same facts an on-disk file produces, then
@@ -619,6 +629,7 @@ fn cmd_name(cmd: &Cmd) -> &'static str {
         Cmd::Clones(_) => "clones",
         Cmd::Concepts(_) => "concepts",
         Cmd::NearClones(_) => "near-clones",
+        Cmd::Similar(_) => "similar",
         Cmd::Gate(_) => "gate",
         Cmd::DocDrift(_) => "doc-drift",
         Cmd::Asserts(_) => "asserts",
@@ -687,6 +698,7 @@ impl Cmd {
             | Cmd::Clones(_)
             | Cmd::Concepts(_)
             | Cmd::NearClones(_)
+            | Cmd::Similar(_)
             | Cmd::Vocabulary(_)
             | Cmd::DocDrift(_)
             | Cmd::Asserts(_)
@@ -740,6 +752,7 @@ impl Cmd {
             | Cmd::Clones(_)
             | Cmd::Concepts(_)
             | Cmd::NearClones(_)
+            | Cmd::Similar(_)
             | Cmd::Vocabulary(_)
             | Cmd::DocDrift(_)
             | Cmd::Asserts(_)
@@ -911,6 +924,23 @@ struct ClonesArgs {
     /// one, which also ranks its rows, did not.
     #[arg(long, default_value_t = 0.0)]
     min_score: f64,
+
+    /// Clones modulo clones: also unify the names of functions whose bodies
+    /// are identical, then regroup, bottom-up to a fixed point. Three
+    /// sections: `groups` (callers that differ only in which copy of a helper
+    /// they call, with the `depth` it took), `near` (pairs that differ in a
+    /// unified name plus at most `--max-diff` other leaves) and `seeds` (one
+    /// body under several names, at any size, with how many rows above each
+    /// `unlocks`). Every row names the pairs it `unified`. APPROXIMATE
+    /// (callees resolve by name; ambiguous names are never unified) and
+    /// advisory: these rows never gate.
+    #[arg(long)]
+    cascade: bool,
+
+    /// With `--cascade`: how many leaves besides the unified names a `near`
+    /// pair may still differ in.
+    #[arg(long, default_value_t = near_clones::DEFAULT_MAX_DIFF, requires = "cascade")]
+    max_diff: usize,
 }
 
 #[derive(Args)]
@@ -923,6 +953,18 @@ struct ConceptsArgs {
     /// gates on.
     #[arg(long, default_value_t = concepts::DEFAULT_MIN_SCORE)]
     min_score: f64,
+}
+
+#[derive(Args)]
+struct SimilarArgs {
+    /// Ignore bodies smaller than this many canonical tokens.
+    #[arg(long, default_value_t = similar::DEFAULT_MIN_TOKENS)]
+    min_tokens: usize,
+
+    /// Smallest similarity reported: the Jaccard index of the two bodies'
+    /// 5-token windows, from 0 (nothing shared) to 1 (identical).
+    #[arg(long, default_value_t = similar::DEFAULT_THRESHOLD)]
+    threshold: f64,
 }
 
 #[derive(Args)]
@@ -1984,7 +2026,7 @@ fn traits_of(cmd: &Cmd) -> CmdTraits {
         Cmd::ConfigDrift(_) | Cmd::BuilderDrift(_) => t.waivers(),
         // Groups `facts` bodies by their canonical form, so it needs the corpus.
         Cmd::Clones(_) => t.waivers().corpus(),
-        Cmd::Concepts(_) | Cmd::NearClones(_) => t.waivers().corpus(),
+        Cmd::Concepts(_) | Cmd::NearClones(_) | Cmd::Similar(_) => t.waivers().corpus(),
         Cmd::Vocabulary(_) => t.waivers().corpus(),
         Cmd::DocDrift(_) | Cmd::ValidationDrift(_) => t.waivers(),
         Cmd::Asserts(_) => t,
@@ -2074,6 +2116,7 @@ const WAIVER_AWARE_NAMES: &[&str] = &[
     "panics",
     "pass-through",
     "shutdown",
+    "similar",
     "stringly",
     "uuid-not-v7",
     "validation-drift",
@@ -2538,6 +2581,15 @@ fn dispatch(
             Ok(gating)
         }
         Cmd::BuilderDrift(a) => builder_drift::run(ctx, a.ctor.as_deref(), a.min_score),
+        Cmd::Clones(a) if a.cascade => Ok(cascade::run(
+            ctx,
+            &near_clones::Opts {
+                min_tokens: a.min_tokens,
+                max_diff: a.max_diff,
+                min_score: a.min_score,
+            },
+        )?
+        .total),
         Cmd::Clones(a) => Ok(clones::run_counted(ctx, a.min_tokens, a.min_score)?.total),
         Cmd::Concepts(a) => concepts::run(
             ctx,
@@ -2564,6 +2616,14 @@ fn dispatch(
                 coverage: a.coverage,
             },
         ),
+        Cmd::Similar(a) => Ok(similar::run(
+            ctx,
+            &similar::Opts {
+                min_tokens: a.min_tokens,
+                threshold: a.threshold,
+            },
+        )?
+        .total),
         Cmd::NearClones(a) => near_clones::run(
             ctx,
             ctx.corpus,

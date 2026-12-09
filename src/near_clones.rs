@@ -75,7 +75,7 @@ pub const GATING_SCORE: f64 = 0.75;
 /// — and every pair inside it is a coincidence of form. Expanding it would emit
 /// hundreds of rows and bury the real findings. The cap announces itself, per
 /// this tool's rule that a silent truncation reads as "that is all there is".
-const MAX_BUCKET: usize = 12;
+pub(crate) const MAX_BUCKET: usize = 12;
 
 /// One pair of bodies that differ in a few leaves.
 struct Pair<'a> {
@@ -159,17 +159,7 @@ impl Pair<'_> {
 
     /// `users→orders, 3→5` — the drift itself, capped so a row stays a row.
     fn delta(&self) -> String {
-        let shown: Vec<String> = self
-            .diffs
-            .iter()
-            .take(3)
-            .map(|(a, b)| format!("{}→{}", a, b))
-            .collect();
-        if self.diffs.len() > 3 {
-            format!("{}, +{} more", shown.join(", "), self.diffs.len() - 3)
-        } else {
-            shown.join(", ")
-        }
+        delta_of(&self.diffs)
     }
 }
 
@@ -273,6 +263,21 @@ fn subject_only(a: &BodyFact, b: &BodyFact, diffs: &[(&str, &str)]) -> bool {
             .all(|(x, y)| name(x) && name(y) && once(&a.leaves, x) && once(&b.leaves, y))
 }
 
+/// `users→orders, 3→5`: the differing leaves of a pair, capped at three so a
+/// row stays a row. Shared with `clones --cascade`'s near pairs.
+pub(crate) fn delta_of(diffs: &[(&str, &str)]) -> String {
+    let shown: Vec<String> = diffs
+        .iter()
+        .take(3)
+        .map(|(a, b)| format!("{}→{}", a, b))
+        .collect();
+    if diffs.len() > 3 {
+        format!("{}, +{} more", shown.join(", "), diffs.len() - 3)
+    } else {
+        shown.join(", ")
+    }
+}
+
 fn dir_of(file: &str) -> &str {
     file.rsplit_once('/').map(|(d, _)| d).unwrap_or("")
 }
@@ -311,7 +316,10 @@ fn leaf_diffs<'a>(a: &'a [String], b: &'a [String]) -> Option<Vec<(&'a str, &'a 
 /// rows that chain through it, led by its closest pair. `family` on each row
 /// says how large the family it belongs to is, so one row is enough to know
 /// there are others.
-fn spanning_pairs(mut edges: Vec<(usize, usize, usize)>, n: usize) -> Vec<(usize, usize)> {
+pub(crate) fn spanning_pairs(
+    mut edges: Vec<(usize, usize, usize)>,
+    n: usize,
+) -> Vec<(usize, usize)> {
     // Cheapest first, then by index so the choice among equal-cost edges is
     // deterministic across runs.
     edges.sort_by_key(|&(d, i, j)| (d, i, j));
@@ -338,7 +346,7 @@ fn uf_find(parent: &mut [usize], mut x: usize) -> usize {
 }
 
 /// Size of each index's component, after [`spanning_pairs`] has joined them.
-fn family_sizes(pairs: &[(usize, usize)], n: usize) -> Vec<usize> {
+pub(crate) fn family_sizes(pairs: &[(usize, usize)], n: usize) -> Vec<usize> {
     let mut parent: Vec<usize> = (0..n).collect();
     for &(i, j) in pairs {
         let (ri, rj) = (uf_find(&mut parent, i), uf_find(&mut parent, j));

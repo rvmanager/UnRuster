@@ -190,8 +190,9 @@ fn positional_cohort(names: &[&str], word: &str) -> bool {
         || all(|w, x| w.first().map(String::as_str) == Some(x))
 }
 
-/// |A ∩ B| / |A ∪ B| over two name sets.
-fn jaccard(a: &BTreeSet<String>, b: &BTreeSet<String>) -> f64 {
+/// |A ∩ B| / |A ∪ B| over two sets: name sets here, shingle-hash sets in
+/// [`crate::similar`].
+pub(crate) fn jaccard<T: Ord>(a: &BTreeSet<T>, b: &BTreeSet<T>) -> f64 {
     let inter = a.intersection(b).count() as f64;
     let union = a.union(b).count() as f64;
     if union == 0.0 {

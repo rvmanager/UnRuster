@@ -590,6 +590,7 @@ const CHECK_GROUPS: &[(&str, &[&str])] = &[
             "clones",
             "near-clones",
             "concepts",
+            "similar",
         ],
     ),
 ];
@@ -651,6 +652,7 @@ pub const WAIVABLE_CHECKS: &[&str] = &[
     "panics",
     "pass-through",
     "shutdown",
+    "similar",
     "stringly",
     "uuid-not-v7",
     "validation-drift",

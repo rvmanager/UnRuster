@@ -3744,6 +3744,357 @@ pub fn cells(t: &Table) -> u32 {
     );
 }
 
+/// Run `clones --cascade` on one `src/lib.rs` and return stdout.
+fn cascade_on(name: &str, src: &str) -> String {
+    let dir = scratch(name);
+    std::fs::write(dir.join("src/lib.rs"), src).unwrap();
+    let out = ur()
+        .args([
+            "--root",
+            dir.to_str().unwrap(),
+            "clones",
+            "--cascade",
+            "--all-stdout",
+        ])
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&out.stdout).to_string()
+}
+
+/// Clones modulo clones. `parse_id` and `parse_ident` are one body under two
+/// names; `load_user`/`load_order` differ only in which of them they call, so
+/// plain `clones` cannot group them, and `sync_users`/`sync_orders` differ only
+/// in which loader they call. The cascade groups the loaders at depth 1 and
+/// the syncs at depth 2, and names what it unified.
+#[test]
+fn clones_cascade_groups_callers_of_same_bodied_helpers() {
+    let src = r#"
+pub fn parse_id(raw: &str) -> Option<u64> {
+    raw.trim().strip_prefix("id:").and_then(|s| s.parse().ok())
+}
+pub fn parse_ident(text: &str) -> Option<u64> {
+    text.trim().strip_prefix("id:").and_then(|s| s.parse().ok())
+}
+pub fn load_user(db: &Db, key: &str) -> Result<Row, E> {
+    let id = parse_id(key).ok_or(E::BadKey)?;
+    let row = db.fetch("people", id)?;
+    db.touch(id)?;
+    Ok(row)
+}
+pub fn load_order(store: &Db, k: &str) -> Result<Row, E> {
+    let n = parse_ident(k).ok_or(E::BadKey)?;
+    let row = store.fetch("people", n)?;
+    store.touch(n)?;
+    Ok(row)
+}
+pub fn sync_users(db: &Db, keys: &[&str]) -> Result<usize, E> {
+    let mut n = 0;
+    for k in keys {
+        let row = load_user(db, k)?;
+        db.mirror(&row)?;
+        n += 1;
+    }
+    Ok(n)
+}
+pub fn sync_orders(db: &Db, keys: &[&str]) -> Result<usize, E> {
+    let mut n = 0;
+    for k in keys {
+        let row = load_order(db, k)?;
+        db.mirror(&row)?;
+        n += 1;
+    }
+    Ok(n)
+}
+"#;
+    let dir = scratch("clone-cascade-plain");
+    std::fs::write(dir.join("src/lib.rs"), src).unwrap();
+    let plain = ur()
+        .args(["--root", dir.to_str().unwrap(), "clones", "--all-stdout"])
+        .output()
+        .unwrap();
+    let plain = String::from_utf8_lossy(&plain.stdout).to_string();
+    assert!(
+        !plain.contains("load_order") && !plain.contains("sync_orders"),
+        "plain clones compares callee names verbatim and must not group the callers:\n{plain}"
+    );
+
+    let text = cascade_on("clone-cascade", src);
+    let row = |what: &str| -> Vec<String> {
+        text.lines()
+            .find(|l| l.starts_with(what))
+            .unwrap_or_else(|| panic!("expected a `{what}` row:\n{text}"))
+            .split('\t')
+            .map(str::to_string)
+            .collect()
+    };
+    // what score copies tokens depth unified at fn others
+    let loaders = row("load_order/load_user\t");
+    assert_eq!(loaders.len(), 9, "row shape: {loaders:?}");
+    assert_eq!(loaders[4], "1", "depth: {loaders:?}");
+    assert_eq!(loaders[5], "parse_id=parse_ident", "unified: {loaders:?}");
+    let syncs = row("sync_orders/sync_users\t");
+    assert_eq!(syncs[4], "2", "depth: {syncs:?}");
+    assert_eq!(syncs[5], "load_order=load_user", "unified: {syncs:?}");
+    assert!(
+        text.contains("2 round(s) to a fixed point"),
+        "summary: {text}"
+    );
+}
+
+/// Without type information a name with two different bodies (`fetch` below)
+/// cannot be resolved, so the cascade must never unify it — and a callee
+/// outside the tree (`width` vs `rows`) is never unified at all.
+#[test]
+fn clones_cascade_never_unifies_ambiguous_or_external_names() {
+    let text = cascade_on(
+        "clone-cascade-ambiguous",
+        r#"
+pub mod a {
+    pub fn fetch(x: &str) -> usize { x.trim().len() + x.split(',').count() }
+}
+pub mod b {
+    pub fn fetch(x: &str) -> usize { x.trim().len() * x.split(';').count() }
+}
+pub fn grab(x: &str) -> usize { x.trim().len() + x.split(',').count() }
+pub fn first(s: &Src, k: &str) -> usize {
+    let n = fetch(k);
+    let m = s.width() + n;
+    s.store(m, n)?;
+    m * 2 + n
+}
+pub fn second(s: &Src, k: &str) -> usize {
+    let n = grab(k);
+    let m = s.width() + n;
+    s.store(m, n)?;
+    m * 2 + n
+}
+pub fn third(s: &Src, k: &str) -> usize {
+    let n = grab(k);
+    let m = s.rows() + n;
+    s.store(m, n)?;
+    m * 2 + n
+}
+pub struct Walker { seen: usize }
+impl Visit for Walker {
+    fn visit_const(&mut self, n: &Node) { self.seen += n.size(); self.walk(n); }
+    fn visit_static(&mut self, n: &Node) { self.seen += n.size(); self.walk(n); }
+}
+"#,
+    );
+    assert!(
+        text.contains("0 cascade group(s)") && text.contains("0 near pair(s)"),
+        "`fetch` is ambiguous and `width`/`rows` are external — nothing may group:\n{text}"
+    );
+    // `grab` shares a body with one `fetch`, but `fetch` has two bodies, so
+    // that is not one body under two names; and `visit_const`/`visit_static`
+    // are named by the trait they implement, so they cannot become one.
+    assert!(
+        text.contains("0 seed set(s)"),
+        "an ambiguous name is never a seed:\n{text}"
+    );
+    assert!(
+        !text.contains("## "),
+        "empty sections print no header in TSV:\n{text}"
+    );
+}
+
+/// The cascade's reading of `near-clones`: `refund` and `credit` differ in
+/// which copy of a helper they call *and* in one literal. `near-clones` sees
+/// two differences and the cascade sees one plus a unification; `groups`
+/// cannot have them (they are not identical), so `near` does, naming both.
+/// The helper pair is the seed, and it unlocks that row.
+#[test]
+fn clones_cascade_near_pairs_and_seeds() {
+    let text = cascade_on(
+        "clone-cascade-near",
+        r#"
+pub fn cents_of(raw: &str) -> Option<i64> {
+    raw.trim().trim_start_matches('$').replace(',', "").parse().ok()
+}
+pub fn to_cents(text: &str) -> Option<i64> {
+    text.trim().trim_start_matches('$').replace(',', "").parse().ok()
+}
+pub fn refund(ledger: &Ledger, amount: &str) -> Result<i64, E> {
+    let c = cents_of(amount).ok_or(E::Amount)?;
+    ledger.post("refund", -c)?;
+    ledger.flush()?;
+    Ok(c)
+}
+pub fn credit(ledger: &Ledger, amount: &str) -> Result<i64, E> {
+    let c = to_cents(amount).ok_or(E::Amount)?;
+    ledger.post("credit", -c)?;
+    ledger.flush()?;
+    Ok(c)
+}
+"#,
+    );
+    let near = text
+        .lines()
+        .find(|l| l.starts_with("credit/refund\t") || l.starts_with("refund/credit\t"))
+        .unwrap_or_else(|| panic!("expected the near pair:\n{text}"));
+    // what diffs tokens unified delta at fn vs_at vs
+    let cols: Vec<&str> = near.split('\t').collect();
+    assert_eq!(cols.len(), 9, "near row shape: {near}");
+    assert_eq!(cols[1], "1", "one difference left after unifying: {near}");
+    assert_eq!(cols[3], "cents_of=to_cents", "unified: {near}");
+    assert!(
+        cols[4].contains("refund") && cols[4].contains("credit"),
+        "delta names the literal: {near}"
+    );
+
+    let seed = text
+        .lines()
+        .find(|l| l.starts_with("cents_of=to_cents\t"))
+        .unwrap_or_else(|| panic!("expected the seed row:\n{text}"));
+    // what unlocks copies tokens at fn others
+    let cols: Vec<&str> = seed.split('\t').collect();
+    assert_eq!(cols.len(), 7, "seed row shape: {seed}");
+    assert_eq!(cols[1], "1", "the seed unlocks the near pair: {seed}");
+    assert_eq!(cols[2], "2", "copies: {seed}");
+
+    assert!(
+        text.contains("## near") && text.contains("## seeds"),
+        "{text}"
+    );
+    assert!(
+        text.contains("--max-diff") || text.contains("max_diff=2"),
+        "summary states max_diff: {text}"
+    );
+}
+
+// ─── similar ───────────────────────────────────────────────────────────────
+
+/// Run one command on one `src/lib.rs` and return stdout.
+fn run_on(name: &str, src: &str, args: &[&str]) -> String {
+    let dir = scratch(name);
+    std::fs::write(dir.join("src/lib.rs"), src).unwrap();
+    let mut all = vec!["--root", dir.to_str().unwrap()];
+    all.extend_from_slice(args);
+    all.push("--all-stdout");
+    let out = ur().args(&all).output().unwrap();
+    String::from_utf8_lossy(&out.stdout).to_string()
+}
+
+/// The Type-3 clone: a copy that gained a statement. One inserted line
+/// changes the skeleton, so `clones` and `near-clones` both go quiet;
+/// `similar` reports the pair, and the unrelated function stays out of it.
+const EDITED_COPY: &str = r#"
+pub fn import_users(db: &Db, path: &str) -> Result<usize, E> {
+    let text = std::fs::read_to_string(path)?;
+    let mut n = 0;
+    for line in text.lines().filter(|l| !l.trim().is_empty()) {
+        let fields: Vec<&str> = line.split(',').map(str::trim).collect();
+        db.insert("users", &fields)?;
+        n += 1;
+    }
+    db.commit()?;
+    Ok(n)
+}
+pub fn import_orders(db: &Db, path: &str) -> Result<usize, E> {
+    let text = std::fs::read_to_string(path)?;
+    let mut n = 0;
+    for line in text.lines().filter(|l| !l.trim().is_empty()) {
+        let fields: Vec<&str> = line.split(',').map(str::trim).collect();
+        log::debug!("order {}", fields.len());
+        db.insert("users", &fields)?;
+        n += 1;
+    }
+    db.commit()?;
+    Ok(n)
+}
+pub fn checksum(bytes: &[u8]) -> u32 {
+    let mut a: u32 = 1;
+    let mut b: u32 = 0;
+    for x in bytes {
+        a = (a + u32::from(*x)) % 65521;
+        b = (b + a) % 65521;
+    }
+    (b << 16) | a
+}
+"#;
+
+#[test]
+fn similar_reports_the_edited_copy_clones_and_near_clones_miss() {
+    for check in ["clones", "near-clones"] {
+        let text = run_on(&format!("similar-miss-{check}"), EDITED_COPY, &[check]);
+        assert!(
+            !text.contains("import_orders"),
+            "{check} must stay quiet on an edited copy, or this test proves nothing:\n{text}"
+        );
+    }
+    let text = run_on("similar-edited", EDITED_COPY, &["similar"]);
+    let row = text
+        .lines()
+        .find(|l| l.starts_with("import_users/import_orders\t"))
+        .unwrap_or_else(|| panic!("expected the pair:\n{text}"));
+    // what similarity family tokens vs_tokens at fn vs_at vs via
+    let cols: Vec<&str> = row.split('\t').collect();
+    assert_eq!(cols.len(), 10, "row shape: {row}");
+    let sim: f64 = cols[1].parse().unwrap();
+    assert!((0.7..1.0).contains(&sim), "similarity: {row}");
+    assert_eq!(cols[9], "free", "via: {row}");
+    assert!(!text.contains("checksum"), "false pairing: {text}");
+}
+
+/// Identical copies are `clones`' finding, one-leaf drift `near-clones'`;
+/// `similar` leaves both to them rather than repeating every row.
+#[test]
+fn similar_leaves_exact_and_near_copies_to_their_checks() {
+    let text = run_on(
+        "similar-owned",
+        r#"
+pub fn purge_users(d: &D, n: usize) -> Result<usize, E> {
+    let rows = d.query("DELETE FROM users WHERE age > ?", n)?;
+    let logged = d.audit("purge", rows)?;
+    Ok(rows + logged)
+}
+pub fn purge_users_again(x: &D, m: usize) -> Result<usize, E> {
+    let rows = x.query("DELETE FROM users WHERE age > ?", m)?;
+    let logged = x.audit("purge", rows)?;
+    Ok(rows + logged)
+}
+pub fn purge_orders(d: &D, n: usize) -> Result<usize, E> {
+    let rows = d.query("DELETE FROM orders WHERE age > ?", n)?;
+    let logged = d.audit("purge", rows)?;
+    Ok(rows + logged)
+}
+"#,
+        &["similar", "--threshold", "0.1", "--min-tokens", "8"],
+    );
+    assert!(
+        text.contains("0 similar pair(s)"),
+        "exact and one-leaf copies belong to clones / near-clones:\n{text}"
+    );
+}
+
+/// Hashed by hand with fixed seeds: two runs on one tree print the same rows,
+/// which is what lets the check sit beside the others rather than flicker.
+#[test]
+fn similar_is_deterministic() {
+    let a = run_on(
+        "similar-det-a",
+        EDITED_COPY,
+        &["similar", "--threshold", "0.3"],
+    );
+    let b = run_on(
+        "similar-det-b",
+        EDITED_COPY,
+        &["similar", "--threshold", "0.3"],
+    );
+    let rows = |t: &str| -> Vec<String> {
+        t.lines()
+            .filter(|l| l.contains('\t'))
+            // The scratch directory differs between the two runs.
+            .map(|l| {
+                l.replace("similar-det-a", "X")
+                    .replace("similar-det-b", "X")
+            })
+            .collect()
+    };
+    assert!(!rows(&a).is_empty(), "{a}");
+    assert_eq!(rows(&a), rows(&b));
+}
+
 /// `audit` gates on the top tier of the ranked checks. Before this, five
 /// row-gating checks returning zero meant `exit 0` on a tree whose
 /// `error-swallows` section held a real defect.

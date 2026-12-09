@@ -3,6 +3,12 @@
 One line per user-visible change, newest release first. A fix for a field
 report names its entry in `FIELD_REPORTS.md`.
 
+## Unreleased
+
+- `clones --cascade`: clones modulo clones. Unifies the names of functions with one body, then regroups bottom-up to a fixed point, and reports three sections: `groups` (callers identical once the unified names count as one, with the `depth` it took), `near` (pairs that differ in a unified name plus at most `--max-diff` other leaves) and `seeds` (one body under several names, at any size, with how many rows above each `unlocks`). APPROXIMATE, advisory, never gates.
+- `similar`: bodies that share most of their code without sharing a shape (a copy that gained or lost a statement, which `clones` and `near-clones` both miss). Exact Jaccard index over 5-token windows of the canonical tokens, pairs found by MinHash banding; deterministic and offline; `--threshold` (default 0.70), `--min-tokens`; families reduced to a spanning chain; waivable as `ok(similar/…)`, in the `replication` group. Advisory, never gates.
+- The body canonicalizer no longer alpha-renames a field or method name after `.` that shares a spelling with a binding: `i.name == name` and `i.kind == kind` were one body to `clones` and `near-clones`. Cache scheme 6.
+
 ## 0.1.110 — 2026-12-08
 
 - divergence: two readers each named for the variant they read

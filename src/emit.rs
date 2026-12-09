@@ -232,6 +232,7 @@ pub fn kind_of_check(check: &str) -> &'static str {
         | "builder-drift"
         | "clones"
         | "near-clones"
+        | "similar"
         | "arith-drift"
         | "co-call" => "pair",
         // A whole item: the row's line is where it starts, not where a defect is.

@@ -1505,3 +1505,99 @@ adds the case to its tests (a not-a-finding case for a false positive, a seeded 
   could recognise a `continue`/empty fallback inside a loop that collects matches.
 - **Waived meanwhile:** `// unruster: ok(error-swallows/let-else-ok) 2026-12-08 — glibc glob without GLOB_ERR skips unreadable directories — unruster FIELD_REPORTS 2026-12-08 #65`, above `crates/rdnf-conf/src/option.rs:316` in rdnf5.
 - **Resolution (0.1.110):** `let Ok(x) = read_dir(…)` (or `metadata`/`symlink_metadata`, as a fn or a method) whose `else` is a bare `continue` is benign `unlisted-skip`: a search skipping what it cannot list. It is hidden in `audit` and listed with `--include-logged`. Test: the swallows fixture's `glob_nosort`.
+
+### 2026-12-08 #66 — concepts (signature): command-string builders named `*_cmd` are clustered per signature, so four unrelated ones gate at 0.84 while the same family at 45 and 18 members is demoted as a taxonomy — FleetCptn (vpsmanager)   [open]
+
+- **Version:** `unruster 0.1.110`
+- **Command:** `unruster audit --gating-only`, from `~/projects/FleetCptn/vpsmanager`
+- **Row:** `concepts	signature	0.84	4	cmd	(&str, &[String]) -> String	src/apply.rs:1096	apply::standalone_issue_cmd	duplicate	apply::set_mirrors_cmd src/apply.rs:1525  collect::remove_cmd src/collect.rs:173  tool::check_cmd src/tool.rs:134`
+- **Code:** vpsmanager names every function that builds a shell command for a host `<what>_cmd`
+  (CLAUDE.md, "Hosts are only ever touched through `Host`": a fixed command shape built by a named
+  function, so `FakeHost` can answer it). `unruster concepts --kind signature` lists the family:
+  `(&str) -> String` ×45 and `(&str, &str) -> String` ×18, both `taxonomy` at 0.65, `(&[&str]) ->
+String` ×11, `(u32) -> String` ×7. The gating cluster is the same family at `(&str, &[String]) ->
+String`: a certbot command for a lineage and its domains, a dnf `baseurl` list for a repository, an
+  `rm` of collected files under a root, and (new in this change) a `sha256sum -c` plus `readlink`
+  check of a fleet tool's commands. It held three members and did not gate; the fourth made it gate.
+- **Why it is wrong:** the four share a name word and a signature and nothing else: no two build the
+  same command, take the same kind of thing, or could share a body. They are members of one
+  project-wide family of about a hundred `*_cmd` builders, which the check already accepts where a
+  signature happens to have six or more members (`via taxonomy`). Splitting the family by
+  signature makes its small signatures look like duplicates: a cluster of 2 to 5 gates, the same
+  functions at 6 would not. The size that decides `taxonomy` could be the name word's family across
+  signatures (here `cmd` ×100), or a word that names a module-crossing family of that size could
+  demote every cluster under it. A waiver for another signature of the same family has been in
+  `src/probe.rs` since 2026-10-19.
+- **Waived meanwhile:** `// unruster: ok(concepts/signature:cmd) 2026-12-08 — four unrelated command builders of the *_cmd family; nothing to share — unruster FIELD_REPORTS 2026-12-08 #66`, above `src/apply.rs:1096` (`apply::standalone_issue_cmd`).
+
+### 2026-12-08 #67 — error-swallows (effect): removing a temporary file on a function's error path, after the real error was built, gates at 0.90 as a swallowed mutation — rdnf5   [open]
+
+- **Version:** `unruster 0.1.110`
+- **Command:** `unruster audit --gating-only`, from `~/projects/rdnf5`
+- **Row:** `error-swallows	let-_	0.90	mutation	crates::rdnf-solv::sack::unlink	crates/rdnf-solv/src/sack.rs:207`
+- **Code:**
+
+  ```rust
+  /// `unlink(path)` after a failed cache write: libdnf ignores its result, the write's error being
+  /// the one reported.
+  fn unlink(path: &str) {
+      let _ = std::fs::remove_file(path);
+  }
+
+  // every caller is on an error path that returns the write's own error:
+  if rc != 0 {
+      let msg = format!("While writing primary cache {tmp} repowriter write failed: {rc}");
+      unlink(&tmp);
+      return Err(msg);
+  }
+  ```
+
+- **Why it is wrong:** this translates libdnf's `write_main`/`write_ext` (`dnf-sack.cpp`), whose
+  `done:` label calls `unlink(tmp_fn_templ)` and ignores the result: the cache write already failed
+  and its error is what goes to the caller; the temporary file is best-effort cleanup (the next run
+  makes a new `mkstemp` name, and dnf's `clean` removes leftovers). Reporting the unlink's failure
+  instead would replace the real cause; reporting both would change libdnf's message, which rdnf5
+  must keep. The discard is not "the only report of whether an effect worked": the function's
+  result already says the effect (the cache write) failed. A `let _ =` of a removal (`remove_file`,
+  `remove_dir_all`) reached only from `Err`-returning branches, or in a helper whose every caller
+  is such a branch, is cleanup, like a drop guard, and could rank below the gate.
+- **Waived meanwhile:** `// unruster: ok(error-swallows/let-_) 2026-12-08 — cleanup after a failed cache write, as libdnf ignores unlink — unruster FIELD_REPORTS 2026-12-08 #67`, above `crates/rdnf-solv/src/sack.rs:207` in rdnf5.
+
+### 2026-12-08 #68 — error-swallows (effect): a failed `fopen` of a cache file whose `else` returns the function's defined "not cached" answer gates at 0.55 — rdnf5   [open]
+
+- **Version:** `unruster 0.1.110`
+- **Command:** `unruster audit --gating-only`, from `~/projects/rdnf5`
+- **Row:** `error-swallows	let-else-ok	0.55	io	crates::rdnf-solv::sack::try_to_use_cached_solvfile	crates/rdnf-solv/src/sack.rs:240`
+- **Code:**
+
+  ```rust
+  /// `try_to_use_cached_solvfile`: `Ok(false)` when the cache is missing or not for this
+  /// `repomd.xml`; an error only when libsolv cannot read a cache whose header matched.
+  fn try_to_use_cached_solvfile(path: &str, /* … */) -> Result<bool, String> {
+      let Ok(fp) = CFile::open(path, "r") else {
+          return Ok(false);
+      };
+      // read the header; a mismatch is also Ok(false); a matching cache libsolv
+      // cannot load is Err
+  }
+  ```
+
+- **Why it is wrong:** libdnf's function opens `<cachedir>/<repo>.solv` with `fopen` and returns
+  `FALSE` when it cannot: a cache that is not there (or not readable) means "load from the
+  metadata instead", which every caller then does. It is the same kind of defined answer as #65's
+  unreadable directory, but through a file open whose `else` returns a value of the function's own
+  result type (`Ok(false)`, documented as "not used") rather than a `continue` in a search. No
+  effect happened (an open for reading), and the caller acts on the answer. A `let Ok(f) =
+  open(…)` / `File::open` / a wrapper named `open` whose `else` returns `Ok(<literal>)` or `None`
+  from a function whose doc or name says "try"/"cached"/"if present" could rank as a benign
+  cache miss, below the gate.
+- **Waived meanwhile:** `// unruster: ok(error-swallows/let-else-ok) 2026-12-08 — a cache that cannot be opened is not used, as libdnf's fopen check — unruster FIELD_REPORTS 2026-12-08 #68`, above `crates/rdnf-solv/src/sack.rs:240` in rdnf5.
+
+### 2026-12-08 #69 — gate --hook: "repeat the write and it will go through" does not hold once an unrelated edit shifts the line of any listed declaration — UnRuster   [open]
+
+- **Version:** `unruster 0.1.110` (the release binary the repository's `PreToolUse` hook runs)
+- **Command:** the `Write|Edit` hook `"$CLAUDE_PROJECT_DIR/target/release/unruster gate --hook"`, writing a new `src/cascade.rs` (a check module: `pub struct Opts`, `pub fn run`, private helpers)
+- **Row:** `unruster gate: 127 existing declaration(s) may already be what you are about to write in …/src/cascade.rs: … struct Opts [shape] NearClonesArgs — has the same 3 field types (src/main.rs:939) … (… If this really is a new concept, repeat the write and it will go through.)`, then, for the identical content after an edit to `src/main.rs` in between, the same 127 rows with `(src/main.rs:947)`, blocked again
+- **Code:** `seen_before` (`src/hook.rs:217`) keys the acknowledgment on the finding *text*, and the text carries `file:line` of every existing declaration it lists. Any edit anywhere that moves one of them (here: adding a `mod` line and a flag to `main.rs`) gives the same proposal a new key, so the retry the message promises is refused. With 127 rows the chance that some listed line moves between two writes is high.
+- **Why it is wrong:** the message says the retry is the acknowledgment; the key should be the proposal (its declarations, their kinds and the matched existing items by qualified path), not the line numbers of the matches, which the findings elsewhere in this tool already leave out of their fingerprints. Secondary, and the reason the list was long enough for this to bite: 120 of the 127 rows were `run` and `Opts` matching the same name in every other check module, the per-module convention the tree is built on; a name declared in more than N sibling modules could fold into one `convention` row.
+- **Waived meanwhile:** nothing; the third, unchanged retry went through.

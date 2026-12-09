@@ -54,22 +54,49 @@ use crate::facts::BodyFact;
 
 /// A set of functions sharing one canonical body.
 #[derive(Debug)]
-struct Group<'a> {
-    members: Vec<&'a BodyFact>,
-    tokens: usize,
+pub(crate) struct Group<'a> {
+    pub(crate) members: Vec<&'a BodyFact>,
+    pub(crate) tokens: usize,
     /// Every member declares the same identifier. The strongest form: the same
     /// helper, written out N times, under N different roofs.
-    same_name: bool,
+    pub(crate) same_name: bool,
     /// Every member lives under the same directory — copies that a single
     /// `mod` could hold, which is where consolidation is cheapest and safest.
-    same_dir: bool,
+    pub(crate) same_dir: bool,
     /// The shortest description of what is duplicated — also the waiver key,
     /// which is why it is stored rather than recomputed: a `Site` borrows its
     /// key, so a temporary `String` cannot be one.
-    label: String,
+    pub(crate) label: String,
+    /// `--cascade` only: the round in which the members first shared a class
+    /// (1 = their callees are exact clones; 2 = their callees are cascade
+    /// clones of depth 1; …). Zero for an exact group.
+    pub(crate) depth: usize,
+    /// `--cascade` only: the names the cascade treated as one, each `a=b`,
+    /// which is every position where the members' written bodies differ. The
+    /// row's evidence: each pair is a claim that `a` and `b` have one body.
+    pub(crate) unified: Vec<String>,
 }
 
-impl Group<'_> {
+impl<'a> Group<'a> {
+    /// A group over `members`, sorted by site, with its signals derived.
+    pub(crate) fn new(mut members: Vec<&'a BodyFact>) -> Self {
+        members.sort_by(|a, b| a.file.cmp(&b.file).then_with(|| a.line.cmp(&b.line)));
+        let tokens = members[0].tokens;
+        let same_name = members.iter().all(|m| m.name == members[0].name);
+        let d = dir_of(&members[0].file);
+        let same_dir = members.iter().all(|m| dir_of(&m.file) == d);
+        let label = Group::make_label(&members, same_name);
+        Group {
+            members,
+            tokens,
+            same_name,
+            same_dir,
+            label,
+            depth: 0,
+            unified: Vec::new(),
+        }
+    }
+
     /// Rank: how much is duplicated, how many times, and how easy the fix is.
     ///
     /// Size and copy count multiply because they compound — four copies of a
@@ -98,7 +125,7 @@ impl Group<'_> {
     /// compares this value and the row budget reads the printed one; rounded
     /// once here they cannot disagree, as 0.745 shown as "0.75" did
     /// (FIELD_REPORTS 2026-12-06 #25).
-    fn score(&self) -> f64 {
+    pub(crate) fn score(&self) -> f64 {
         crate::emit::round2(self.score_unrounded())
     }
 
@@ -145,45 +172,20 @@ pub fn run(ctx: &AnalysisCtx, min_tokens: usize) -> anyhow::Result<usize> {
     Ok(run_counted(ctx, min_tokens, 0.0)?.total)
 }
 
-/// As [`run`], but also reporting how many groups clear [`GATING_SCORE`].
+/// What every listing of clone groups does between finding them and printing
+/// them — shared by this check and [`crate::cascade`], whose groups are the
+/// same kind of finding and must filter, waive and rank the same way.
 ///
-/// `min_score` drops groups below a floor. This check ranks its rows and gates
-/// on the top tier, and — like `error-swallows`, and unlike the three drift
-/// checks it sits next to — used to offer no way to ask for that tier.
-pub fn run_counted(ctx: &AnalysisCtx, min_tokens: usize, min_score: f64) -> anyhow::Result<Counts> {
-    let corpus: &Corpus = ctx.corpus;
-    let bodies: Vec<&BodyFact> = corpus
-        .bodies
-        .iter()
-        .filter(|b| b.tokens >= min_tokens)
-        .collect();
-    let scanned = bodies.len();
-
-    let mut by_canon: HashMap<String, Vec<&BodyFact>> = HashMap::new();
-    for b in bodies {
-        by_canon.entry(b.canon()).or_default().push(b);
-    }
-
-    let mut groups: Vec<Group> = by_canon
-        .into_values()
-        .filter(|m| m.len() > 1)
-        .map(|mut members| {
-            members.sort_by(|a, b| a.file.cmp(&b.file).then_with(|| a.line.cmp(&b.line)));
-            let tokens = members[0].tokens;
-            let same_name = members.iter().all(|m| m.name == members[0].name);
-            let d = dir_of(&members[0].file);
-            let same_dir = members.iter().all(|m| dir_of(&m.file) == d);
-            let label = Group::make_label(&members, same_name);
-            Group {
-                members,
-                tokens,
-                same_name,
-                same_dir,
-                label,
-            }
-        })
-        .collect();
-
+/// Drops groups wholly in generated files and, under `--changed-since`, those
+/// with no copy in the changed set; applies waivers (`gates` says whether a
+/// waived row would have been on the tier `audit` gates on); drops groups
+/// below `min_score`; sorts best first. Returns `(waived, below_floor)`.
+pub(crate) fn settle(
+    ctx: &AnalysisCtx,
+    groups: &mut Vec<Group>,
+    min_score: f64,
+    gates: bool,
+) -> (usize, usize) {
     // Every copy in a generated file: no copy can be removed by hand (#55).
     let generated = ctx.generated_files();
     groups.retain(|g| !g.members.iter().all(|m| generated.contains(&m.file)));
@@ -206,18 +208,18 @@ pub fn run_counted(ctx: &AnalysisCtx, min_tokens: usize, min_score: f64) -> anyh
     // Multi-site: every copy is equally the finding.
     let waived = ctx.retain_unsuppressed_multi(
         "clones",
-        &mut groups,
+        groups,
         |g| {
             g.members
                 .iter()
                 .map(|m| crate::suppress::Site::keyed(m.file.as_str(), m.line, &g.label))
                 .collect()
         },
-        |g| g.score() >= min_score && g.score() >= GATING_SCORE,
+        |g| gates && g.score() >= min_score && g.score() >= GATING_SCORE,
     );
 
-    // Before the counts below, so a filtered row is not a finding rather than
-    // a hidden one.
+    // Before the counts, so a filtered row is not a finding rather than a
+    // hidden one.
     let below_floor = if min_score > 0.0 {
         let n = groups.len();
         groups.retain(|g| g.score() >= min_score);
@@ -234,6 +236,53 @@ pub fn run_counted(ctx: &AnalysisCtx, min_tokens: usize, min_score: f64) -> anyh
             .then_with(|| a.members[0].file.cmp(&b.members[0].file))
             .then_with(|| a.members[0].line.cmp(&b.members[0].line))
     });
+    (waived, below_floor)
+}
+
+/// The copies after the first, as one `others` column: a group has a variable
+/// number of members and the row shape has to be fixed.
+pub(crate) fn others(members: &[&BodyFact]) -> String {
+    members
+        .iter()
+        .skip(1)
+        .map(|m| format!("{} {}:{}", m.qpath, m.file, m.line))
+        .collect::<Vec<_>>()
+        .join("  ")
+}
+
+/// `; N below --min-score X` for a summary line, or empty.
+pub(crate) fn below_note(below_floor: usize, min_score: f64) -> String {
+    if below_floor > 0 {
+        format!("; {} below --min-score {:.2}", below_floor, min_score)
+    } else {
+        String::new()
+    }
+}
+
+/// As [`run`], but also reporting how many groups clear [`GATING_SCORE`].
+///
+/// `min_score` drops groups below a floor. This check ranks its rows and gates
+/// on the top tier, and — like `error-swallows`, and unlike the three drift
+/// checks it sits next to — used to offer no way to ask for that tier.
+pub fn run_counted(ctx: &AnalysisCtx, min_tokens: usize, min_score: f64) -> anyhow::Result<Counts> {
+    let corpus: &Corpus = ctx.corpus;
+    let bodies: Vec<&BodyFact> = corpus
+        .bodies
+        .iter()
+        .filter(|b| b.tokens >= min_tokens)
+        .collect();
+    let scanned = bodies.len();
+
+    let mut by_canon: HashMap<String, Vec<&BodyFact>> = HashMap::new();
+    for b in bodies {
+        by_canon.entry(b.canon()).or_default().push(b);
+    }
+    let mut groups: Vec<Group> = by_canon
+        .into_values()
+        .filter(|m| m.len() > 1)
+        .map(Group::new)
+        .collect();
+    let (waived, below_floor) = settle(ctx, &mut groups, min_score, true);
 
     if !ctx.summary {
         let today = crate::suppress::Date::today();
@@ -241,9 +290,7 @@ pub fn run_counted(ctx: &AnalysisCtx, min_tokens: usize, min_score: f64) -> anyh
             let label = &g.label;
             let first = g.members[0];
             // `at` stays a real site so `--json` keeps file and line as fields
-            // and `--context` can quote the source. The remaining copies ride in
-            // one text column: a group has a variable number of members and the
-            // row shape has to be fixed.
+            // and `--context` can quote the source.
             row!(
                 ctx.out,
                 "what" => label.clone(),
@@ -252,11 +299,7 @@ pub fn run_counted(ctx: &AnalysisCtx, min_tokens: usize, min_score: f64) -> anyh
                 "tokens" => g.tokens.to_string(),
                 "at" => site(&first.file, first.line),
                 "fn" => first.qpath.clone(),
-                "others" => g.members[1..]
-                    .iter()
-                    .map(|m| format!("{} {}:{}", m.qpath, m.file, m.line))
-                    .collect::<Vec<_>>()
-                    .join("  "),
+                "others" => others(&g.members),
             );
             ctx.suggest("clones", Some(label), today, (&first.file, first.line));
         }
@@ -277,11 +320,7 @@ pub fn run_counted(ctx: &AnalysisCtx, min_tokens: usize, min_score: f64) -> anyh
         } else {
             String::new()
         },
-        if below_floor > 0 {
-            format!("; {} below --min-score {:.2}", below_floor, min_score)
-        } else {
-            String::new()
-        },
+        below_note(below_floor, min_score),
         scanned,
         min_tokens,
         ctx.waived_note(waived)
@@ -314,19 +353,7 @@ mod tests {
     }
 
     fn group(members: &[BodyFact]) -> Group<'_> {
-        let members: Vec<&BodyFact> = members.iter().collect();
-        let tokens = members[0].tokens;
-        let same_name = members.iter().all(|m| m.name == members[0].name);
-        let d = dir_of(&members[0].file);
-        let same_dir = members.iter().all(|m| dir_of(&m.file) == d);
-        let label = Group::make_label(&members, same_name);
-        Group {
-            members,
-            tokens,
-            same_name,
-            same_dir,
-            label,
-        }
+        Group::new(members.iter().collect())
     }
 
     /// The `parse_uuid` shape — one named helper, five copies, one directory —
