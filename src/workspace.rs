@@ -24,7 +24,9 @@
 //!
 //! 1. **Roots** are packages nothing depends on: a binary, the crate a user
 //!    installs, a standalone tool. Every workspace has at least one, because
-//!    Cargo forbids cycles among normal dependencies.
+//!    Cargo forbids cycles among normal dependencies. A package with a binary
+//!    target is a root too, whatever depends on it, unless it declares itself
+//!    test support or its name says so (FIELD_REPORTS 2026-12-09 #85).
 //! 2. **Production** is everything reachable from a root by following *normal*
 //!    and *build* dependency edges. Dev edges are not followed — that is the
 //!    entire point.
@@ -102,6 +104,9 @@ struct Package {
     /// `[package.metadata.unruster] role = "test-support"`: the repository
     /// says so (FIELD_REPORTS 2026-12-09 #80).
     declared: bool,
+    /// A binary target: `[[bin]]`, `src/main.rs` or `src/bin/`. What it
+    /// ships is its binary, which no dev edge describes (#85).
+    has_bin: bool,
 }
 
 pub struct Workspace {
@@ -183,6 +188,8 @@ impl Workspace {
             let e = packages.entry(name).or_default();
             if let Some(dir) = path.parent() {
                 e.dirs.push(dir.to_path_buf());
+                e.has_bin |=
+                    m.has_bin || dir.join("src/main.rs").is_file() || dir.join("src/bin").is_dir();
             }
             e.normal.extend(m.normal);
             e.dev.extend(m.dev);
@@ -207,10 +214,19 @@ impl Workspace {
             .filter(|d| packages.contains_key(*d))
             .collect();
 
+        // A package with a binary is a deliverable of its own, a root whatever
+        // else depends on it: a test that dev-depends on a build tool to check
+        // the tool's output is the tool's evidence, not a reason to stop
+        // scanning it (FIELD_REPORTS 2026-12-09 #85). Unless the package says
+        // it is test support, by declaration or by name: a process rig ships
+        // a daemon only its own tests run.
         let roots: Vec<&str> = packages
-            .keys()
-            .map(String::as_str)
-            .filter(|n| !has_incoming.contains(n))
+            .iter()
+            .filter(|(n, p)| {
+                !has_incoming.contains(n.as_str())
+                    || (p.has_bin && !p.declared && !crate::parse::name_says_test_support(n))
+            })
+            .map(|(n, _)| n.as_str())
             .collect();
         if roots.is_empty() {
             return Self::unknown();
@@ -369,6 +385,8 @@ struct Manifest {
     normal: HashSet<String>,
     dev: HashSet<String>,
     declared: bool,
+    /// A `[[bin]]` table.
+    has_bin: bool,
 }
 
 impl Manifest {
@@ -397,6 +415,10 @@ impl Manifest {
                 .and_then(|u| u.get("role"))
                 .and_then(|r| r.as_str())
                 == Some("test-support"),
+            has_bin: doc
+                .get("bin")
+                .and_then(|b| b.as_array_of_tables())
+                .is_some_and(|a| !a.is_empty()),
             ..Default::default()
         };
         collect_deps(doc.as_table(), &mut m);
@@ -458,8 +480,46 @@ mod tests {
                 normal: normal.iter().map(|s| s.to_string()).collect(),
                 dev: dev.iter().map(|s| s.to_string()).collect(),
                 declared: false,
+                has_bin: false,
             },
         )
+    }
+
+    /// FIELD_REPORTS 2026-12-09 #85: a build tool with a binary of its own
+    /// stays production when a test crate dev-depends on its library; a
+    /// harness binary that declares itself test support, or is named so,
+    /// does not.
+    #[test]
+    fn a_crate_with_a_binary_is_a_root_whatever_dev_depends_on_it() {
+        let mut gen = pkg("sql-gen", &[], &[]);
+        gen.1.has_bin = true;
+        let ws = classify(vec![
+            pkg("server", &["catalog"], &[]),
+            pkg("catalog", &[], &["sql-gen", "testkit"]),
+            gen,
+            pkg("testkit", &[], &[]),
+        ]);
+        assert_eq!(ws.test_support_crates(), vec!["testkit"]);
+        assert_ne!(
+            ws.verdict(Path::new("sql-gen/src/main.rs")),
+            Verdict::TestSupport
+        );
+        let mut rig = pkg("rig", &[], &[]);
+        rig.1.has_bin = true;
+        rig.1.declared = true;
+        let mut mock = pkg("mock-test-server", &[], &[]);
+        mock.1.has_bin = true;
+        let ws = classify(vec![
+            pkg("app", &[], &["rig", "mock-test-server"]),
+            rig,
+            mock,
+        ]);
+        assert_eq!(ws.test_support_crates(), vec!["mock-test-server", "rig"]);
+        let m = Manifest::parse(
+            "[package]\nname = \"t\"\n[[bin]]\nname = \"t\"\npath = \"src/t.rs\"\n",
+        )
+        .expect("parses");
+        assert!(m.has_bin);
     }
 
     /// FIELD_REPORTS 2026-12-09 #80: a process rig nothing depends on, used

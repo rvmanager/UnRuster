@@ -18213,3 +18213,49 @@ fn waivers_left_in_a_crate_declared_test_support_are_orphaned() {
     let src = std::fs::read_to_string(dir.join("crates/rig/src/lib.rs")).unwrap();
     assert!(!src.contains("unruster: ok"), "{src}");
 }
+
+/// FIELD_REPORTS 2026-12-09 #85: a build tool with `src/main.rs` stays in
+/// the production scan when another crate's test dev-depends on its library;
+/// a library harness dev-depended on the same way is still left out.
+#[test]
+fn a_crate_with_a_binary_stays_production_under_a_dev_edge() {
+    let (dir, cache) = scratch_cached("binary-under-dev-edge");
+    let put = |p: &str, src: &str| {
+        let path = dir.join(p);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, src).unwrap();
+    };
+    std::fs::remove_file(dir.join("src/lib.rs")).ok();
+    put("Cargo.toml", "[workspace]\nmembers = [\"crates/*\"]\n");
+    put(
+        "crates/server/Cargo.toml",
+        "[package]\nname = \"server\"\nversion = \"0.1.0\"\n[dependencies]\ncatalog = { path = \"../catalog\" }\n",
+    );
+    put("crates/server/src/main.rs", "fn main() {}\n");
+    put(
+        "crates/catalog/Cargo.toml",
+        "[package]\nname = \"catalog\"\nversion = \"0.1.0\"\n\
+         [dev-dependencies]\nsql-gen = { path = \"../sql-gen\" }\nkit = { path = \"../kit\" }\n",
+    );
+    put("crates/catalog/src/lib.rs", "pub fn table() {}\n");
+    put(
+        "crates/sql-gen/Cargo.toml",
+        "[package]\nname = \"sql-gen\"\nversion = \"0.1.0\"\n",
+    );
+    put("crates/sql-gen/src/lib.rs", "pub fn outputs() {}\n");
+    put(
+        "crates/sql-gen/src/main.rs",
+        "fn main() {\n    let _ = std::fs::remove_file(\"out.rs\");\n}\n",
+    );
+    put(
+        "crates/kit/Cargo.toml",
+        "[package]\nname = \"kit\"\nversion = \"0.1.0\"\n",
+    );
+    put(
+        "crates/kit/src/lib.rs",
+        "pub fn clean() {\n    let _ = std::fs::remove_file(\"kit.tmp\");\n}\n",
+    );
+    let out = run_in(&dir, &cache, &["error-swallows", "--top", "0"]);
+    assert!(out.contains("crates/sql-gen/src/main.rs"), "{out}");
+    assert!(!out.contains("crates/kit/src/lib.rs"), "{out}");
+}

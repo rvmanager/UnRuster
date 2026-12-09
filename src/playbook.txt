@@ -61,7 +61,8 @@ Top-level flags:
   and nothing inside `crates/foo-test/src/lib.rs` says what it is for. The
   classification is transitive (a helper only the harness depends on is
   scaffolding too) and it beats the crate's name in both directions: a
-  `foo-tests` that production depends on normally stays in scope. When no
+  `foo-tests` that production depends on normally stays in scope, and so does
+  a crate with a binary of its own that a test dev-depends on. When no
   manifest in the tree depends on a crate at all — `-r crates/foo-test` — the
   graph has no evidence and the name decides. A crate nothing depends on
   whose only users are its own tests (a process rig) can say so in its

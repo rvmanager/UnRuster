@@ -3,6 +3,14 @@
 One line per user-visible change, newest release first. A fix for a field
 report names its entry in `FIELD_REPORTS.md`.
 
+## 0.1.120 — 2026-12-09
+
+- scope: a package with a binary target (`[[bin]]`, `src/main.rs`,
+  `src/bin/`) is a root of the dependency graph whatever depends on it, so a
+  test that dev-depends on a build tool's library no longer takes the tool
+  out of the production scan; a binary crate that declares itself test
+  support, or is named so, still is (FIELD_REPORTS 2026-12-09 #85).
+
 ## 0.1.119 — 2026-12-09
 
 - waivers: a production-scope run also reads the waivers in crates the scan
