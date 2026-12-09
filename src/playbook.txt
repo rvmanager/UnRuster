@@ -66,7 +66,8 @@ Top-level flags:
   graph has no evidence and the name decides. A crate nothing depends on
   whose only users are its own tests (a process rig) can say so in its
   `Cargo.toml`: `[package.metadata.unruster] role = "test-support"`; a
-  normal edge from production still outranks it. The scope note names the
+  normal edge from production still outranks it; the waivers written while
+  it was production then list under `waivers --orphaned`. The scope note names the
   crates it removed and which rule removed them.
 - --cfg KEY[=VALUE]: repeatable. Items whose cfg evaluates to definitively
   False under this env are stripped. Unknown keys leave items in.

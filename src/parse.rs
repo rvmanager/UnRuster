@@ -235,6 +235,24 @@ pub fn scope_skipped_test_crates() -> usize {
         })
 }
 
+/// The files the last production scan left out as test-support *crates*
+/// (by the dependency graph, a declaration or the name), not the ones under
+/// `tests/` or named `tests.rs`.
+pub fn excluded_test_crate_files() -> Vec<PathBuf> {
+    let guard = SCOPE_SKIPPED.lock().unwrap_or_else(|e| e.into_inner());
+    guard.as_ref().map_or_else(Vec::new, |(_, v)| {
+        v.iter()
+            .filter(|(_, r)| {
+                matches!(
+                    r,
+                    Some(TestReason::TestSupportCrate | TestReason::TestCrateName)
+                )
+            })
+            .map(|(p, _)| p.clone())
+            .collect()
+    })
+}
+
 /// Parse the files `--scope` excluded, so a caller can ask what is in them.
 ///
 /// Deliberately not part of the run's own `files`: the whole point of the flag

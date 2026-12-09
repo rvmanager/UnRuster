@@ -1149,15 +1149,22 @@ fn item_at(spans: &[ItemSpan], next_code: usize) -> Option<ItemSpan> {
 /// Collect every waiver in `files`. Waivers are read from the same files that
 /// were scanned, so one in an excluded or out-of-scope file has no effect.
 pub fn scan(files: &[ParsedFile]) -> Suppressions {
+    scan_paths(files.iter().map(|f| f.path.as_path()))
+}
+
+/// [`scan`] over paths: the `waivers` ledger also reads the files a
+/// production scan left out as test-support crates, whose waivers then
+/// suppress nothing and list as orphaned (FIELD_REPORTS 2026-12-09 #84).
+pub fn scan_paths<'p>(paths: impl Iterator<Item = &'p std::path::Path>) -> Suppressions {
     let mut out = Suppressions::default();
-    for f in files {
+    for path in paths {
         // unruster: ok(error-swallows/let-else-ok) 2026-12-06 — the file was parsed from
         // disk moments ago; if it no longer reads, its waivers go with it, as its rows
         // already have.
-        let Ok(src) = std::fs::read_to_string(&f.path) else {
+        let Ok(src) = std::fs::read_to_string(path) else {
             continue;
         };
-        let display = display_path(&f.path);
+        let display = display_path(path);
         // Re-parse the raw text rather than reusing `f.ast`: that one has had
         // its cfg-false items stripped, so its spans have holes wherever, say,
         // a `#[cfg(test)] mod tests` used to be — while the *text* this scan

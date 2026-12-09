@@ -3,6 +3,14 @@
 One line per user-visible change, newest release first. A fix for a field
 report names its entry in `FIELD_REPORTS.md`.
 
+## 0.1.119 — 2026-12-09
+
+- waivers: a production-scope run also reads the waivers in crates the scan
+  leaves out as test support (declared, dev-only, or named so). Nothing
+  there is scanned, so they suppress nothing and list as orphaned:
+  `waivers --orphaned --remove --write` clears the waivers a crate's new
+  `role = "test-support"` made redundant (FIELD_REPORTS 2026-12-09 #84).
+
 ## 0.1.118 — 2026-12-09
 
 - enum-coverage, divergence: a site whose variant paths name a module

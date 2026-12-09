@@ -18164,3 +18164,52 @@ fn a_qualified_variant_path_is_scored_against_its_own_module() {
         "a visible module's enum is still the measure:\n{out}"
     );
 }
+
+/// FIELD_REPORTS 2026-12-09 #84: once a crate declares itself test support,
+/// the waivers written while it was production earn nothing in the gate.
+/// `waivers --orphaned` lists them and `--remove --write` clears them,
+/// rather than dropping them from the ledger unseen.
+#[test]
+fn waivers_left_in_a_crate_declared_test_support_are_orphaned() {
+    let (dir, cache) = scratch_cached("declared-test-support-waivers");
+    let put = |p: &str, src: &str| {
+        let path = dir.join(p);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, src).unwrap();
+    };
+    std::fs::remove_file(dir.join("src/lib.rs")).ok();
+    put(
+        "Cargo.toml",
+        "[workspace]\nmembers = [\"crates/app\", \"crates/rig\"]\n",
+    );
+    put(
+        "crates/app/Cargo.toml",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n",
+    );
+    put("crates/app/src/main.rs", "fn main() {}\n");
+    put(
+        "crates/rig/Cargo.toml",
+        "[package]\nname = \"rig\"\nversion = \"0.1.0\"\n\
+         [package.metadata.unruster]\nrole = \"test-support\"\n\
+         [dependencies]\napp = { path = \"../app\" }\n",
+    );
+    put(
+        "crates/rig/src/lib.rs",
+        "pub struct Daemon { pub child: std::process::Child }\n\
+         impl Drop for Daemon {\n    fn drop(&mut self) {\n        \
+         // unruster: ok(error-swallows/.ok) 2026-12-09 — a harness ends what it started\n        \
+         self.child.kill().ok();\n    }\n}\n",
+    );
+    let listed = run_in(&dir, &cache, &["waivers", "--orphaned"]);
+    assert!(
+        listed.contains("crates/rig/src/lib.rs:4"),
+        "listed as orphaned:\n{listed}"
+    );
+    run_in(
+        &dir,
+        &cache,
+        &["waivers", "--orphaned", "--remove", "--write"],
+    );
+    let src = std::fs::read_to_string(dir.join("crates/rig/src/lib.rs")).unwrap();
+    assert!(!src.contains("unruster: ok"), "{src}");
+}

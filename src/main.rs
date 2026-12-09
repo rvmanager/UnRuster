@@ -3514,13 +3514,30 @@ fn main() -> Result<()> {
     let sem = semantic::Semantic::build(&files);
     // Waivers are read from the same files that were scanned, so a `//
     // unruster: ok` in an excluded or out-of-scope file has no effect.
+    let is_waivers_cmd = matches!(cmd, Cmd::Waivers(_));
+    // Except for the ledger itself: a crate that became test support (a
+    // `role = "test-support"` declaration, a dev-only edge) leaves behind the
+    // waivers written while it was production. The gate no longer scans it,
+    // so they earn nothing, and `waivers --orphaned` has to be able to say so
+    // and clear them (FIELD_REPORTS 2026-12-09 #84).
+    let test_crate_files = if is_waivers_cmd && scope == parse::Scope::Production {
+        parse::excluded_test_crate_files()
+    } else {
+        Vec::new()
+    };
     let suppressions = if no_suppress {
         suppress::Suppressions::default()
-    } else {
+    } else if test_crate_files.is_empty() {
         suppress::scan(&files)
+    } else {
+        suppress::scan_paths(
+            files
+                .iter()
+                .map(|f| f.path.as_path())
+                .chain(test_crate_files.iter().map(|p| p.as_path())),
+        )
     };
     let traits = traits_of(&cmd);
-    let is_waivers_cmd = matches!(cmd, Cmd::Waivers(_));
     let changed = match changed_since.as_deref() {
         Some(r) => match context::changed_set(r, &root) {
             Ok(set) => Some(set),
