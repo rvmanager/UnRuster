@@ -47,6 +47,11 @@ pub(crate) struct Site {
     /// away, loudly — not forgotten, so `divergence` does not take the site as
     /// the side that is missing them (FIELD_REPORTS 2026-12-07 #54).
     pub(crate) rejecting: bool,
+    /// The module written before the enum in the site's variant paths:
+    /// `edit_request` in `edit_request::Edit::A`. It names which `Edit` the
+    /// site matches on, whatever bare `Edit` the file imports (FIELD_REPORTS
+    /// 2026-12-09 #83).
+    pub(crate) qualifier: Option<String>,
 }
 
 struct ParaVisitor<'a> {
@@ -71,6 +76,8 @@ struct ParaVisitor<'a> {
     helpers: &'a std::cell::OnceCell<HashSet<String>>,
     all_files: &'a [ParsedFile],
     sites: Vec<Site>,
+    /// The qualifier of the variant paths read since the last site.
+    qualifier: std::cell::RefCell<Option<String>>,
 }
 
 impl<'a> ParaVisitor<'a> {
@@ -147,7 +154,15 @@ impl<'a> ParaVisitor<'a> {
     /// enum (last-segment rule) and `Variant` is one of its variants, return
     /// the variant ident. Otherwise `None`.
     fn variant_from_path(&self, p: &syn::Path) -> Option<String> {
-        enum_variant_of_path(p, self.target_enum, self.variant_names, false)
+        let v = enum_variant_of_path(p, self.target_enum, self.variant_names, false)?;
+        let n = p.segments.len();
+        if n >= 3 {
+            let q = p.segments[n - 3].ident.to_string();
+            if !matches!(q.as_str(), "self" | "super" | "crate" | "Self") {
+                self.qualifier.borrow_mut().get_or_insert(q);
+            }
+        }
+        Some(v)
     }
 
     /// Pull the target-enum variant ident out of an `==` operand expression.
@@ -194,6 +209,7 @@ impl<'a> ParaVisitor<'a> {
     /// shorter ones are a single guard, not a dispatch. Records every absorbed
     /// else-if span so the chain is reported once, from its head.
     fn collect_if_chain(&mut self, head: &syn::ExprIf) -> Option<Site> {
+        self.qualifier.borrow_mut().take();
         let (scrut_expr, first) = self.eq_arm(&head.cond)?;
         let scrutinee = peel_expr(scrut_expr);
         let mut variants: Vec<String> = vec![first];
@@ -254,6 +270,7 @@ impl<'a> ParaVisitor<'a> {
             trait_routed,
             predicate: false,
             rejecting: false,
+            qualifier: self.qualifier.borrow_mut().take(),
         })
     }
 
@@ -493,6 +510,7 @@ impl<'ast, 'a> Visit<'ast> for ParaVisitor<'a> {
         let mut wildcard = false;
         let mut trait_routed = false;
         let mut rejecting = false;
+        self.qualifier.borrow_mut().take();
         for arm in &e.arms {
             for v in self.variant_in_pattern(&arm.pat) {
                 if !variants.contains(&v) {
@@ -529,6 +547,7 @@ impl<'ast, 'a> Visit<'ast> for ParaVisitor<'a> {
                 trait_routed,
                 predicate: false,
                 rejecting,
+                qualifier: self.qualifier.borrow_mut().take(),
             });
         }
         visit::visit_expr_match(self, e);
@@ -553,6 +572,7 @@ impl<'ast, 'a> Visit<'ast> for ParaVisitor<'a> {
             // pattern is a silent-misclassify just like `match { .. => _ }`.
             if let Body::Matches { pat, .. } = macro_body(m) {
                 let guarded = crate::macro_scan::matches_has_guard(m);
+                self.qualifier.borrow_mut().take();
                 let mut variants = self.variant_in_pattern(&pat);
                 if !variants.is_empty() {
                     variants.sort();
@@ -574,6 +594,7 @@ impl<'ast, 'a> Visit<'ast> for ParaVisitor<'a> {
                         trait_routed: false,
                         predicate,
                         rejecting: false,
+                        qualifier: self.qualifier.borrow_mut().take(),
                     });
                 }
             }
@@ -699,14 +720,17 @@ pub(crate) fn definition_at(
     files: &[ParsedFile],
     enum_name: &str,
     sets: &[Vec<String>],
-    site_file: &str,
-    covered: &[String],
+    site: &Site,
 ) -> Option<Vec<String>> {
+    let (site_file, covered) = (site.file.as_str(), site.variants.as_slice());
     struct Def<'a> {
         dir: String,
         package: Option<String>,
         generated: bool,
         variants: &'a Vec<String>,
+        /// The module it is declared in, last segment: its inline `mod`, or
+        /// else the file's own module.
+        module: Option<String>,
     }
     let defs: Vec<Def> = files
         .iter()
@@ -717,6 +741,11 @@ pub(crate) fn definition_at(
                 .filter(|e| e.name == enum_name)
                 .filter(|e| covered.iter().all(|c| e.variants.contains(c)))
                 .map(|e| Def {
+                    module: e
+                        .inline_mods
+                        .last()
+                        .cloned()
+                        .or_else(|| f.module.rsplit("::").next().map(|m| m.replace('-', "_"))),
                     dir: dir.clone(),
                     package: crate::parse::crate_name_of(&f.path).map(|n| n.replace('-', "_")),
                     generated: f.is_generated(),
@@ -725,6 +754,18 @@ pub(crate) fn definition_at(
                 .collect::<Vec<_>>()
         })
         .collect();
+    // `edit_request::Edit::A` names the module its `Edit` is declared in:
+    // only a definition there can be the one matched. With none in sight
+    // (prost's code, generated into `OUT_DIR`), the site cannot be scored
+    // and is read as exhaustive (FIELD_REPORTS 2026-12-09 #83).
+    if let Some(q) = &site.qualifier {
+        return Some(
+            defs.iter()
+                .filter(|d| d.module.as_deref() == Some(q.as_str()))
+                .min_by_key(|d| d.variants.len())
+                .map_or_else(|| covered.to_vec(), |d| d.variants.clone()),
+        );
+    }
     let crates: HashSet<&str> = defs.iter().map(|d| d.dir.as_str()).collect();
     if crates.len() < 2 {
         return definition_for(sets, covered).cloned();
@@ -793,6 +834,7 @@ pub(crate) fn collect_sites(
             helpers: &helpers,
             all_files: files,
             sites: Vec::new(),
+            qualifier: std::cell::RefCell::new(None),
         };
         v.visit_file(&f.ast);
         all_sites.extend(v.sites);
@@ -1336,8 +1378,7 @@ fn coverage_one(
     // that enum's variant count.
     let owned_union = variant_names.to_vec();
     let set_of = |s: &Site| -> Vec<String> {
-        definition_at(ctx.files, enum_name, &sets, &s.file, &s.variants)
-            .unwrap_or_else(|| owned_union.clone())
+        definition_at(ctx.files, enum_name, &sets, s).unwrap_or_else(|| owned_union.clone())
     };
 
     // One row per site; keep only partials (covered < its own enum's total).

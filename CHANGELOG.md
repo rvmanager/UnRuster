@@ -3,6 +3,15 @@
 One line per user-visible change, newest release first. A fix for a field
 report names its entry in `FIELD_REPORTS.md`.
 
+## 0.1.118 — 2026-12-09
+
+- enum-coverage, divergence: a site whose variant paths name a module
+  before the enum (`edit_request::Edit::A`) is scored only against a
+  definition declared in that module; with none visible (another crate's
+  code generated into `OUT_DIR`) it makes no row, where it was scored
+  against whatever bare `Edit` the file imports (FIELD_REPORTS 2026-12-09
+  #83).
+
 ## 0.1.117 — 2026-12-09
 
 - scope: a crate can declare itself test support in its manifest,

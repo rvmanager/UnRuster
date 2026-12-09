@@ -1955,3 +1955,35 @@ String`: a certbot command for a lineage and its domains, a dnf `baseurl` list f
 - **Why it is wrong:** at the previous commit `remove_any`, byte for byte the same, scored 0.30 (`unruster error-swallows`); adding either of the two retry-path callers alone (the other one is in `loadCache`'s local-mode retry) makes both of its lines 0.90, and removing both brings them back to 0.30 — a row's score moves with code the row does not point at, and nothing in the output says why, so the reader cannot see what to fix. The helper's swallow is the translation of a C call that passes `NULL` for its `GError` on purpose; if the caller context is meant to matter, the row should name the caller that raised it. The `remove_file` right after `mkstemp` is the "unlinked temp file" idiom: the file vanishes when the descriptor closes, and a failed unlink only leaves a temp file behind — a cleanup, like the helper at 0.30.
 - **Waived meanwhile:** the waivers `--suggest-waivers` prints, reasons `libdnf's dnf_remove_recursive(…, NULL), unchecked — unruster FIELD_REPORTS 2026-12-09 #82` and `libdnf's unlink of its mkstemp key file, unchecked — unruster FIELD_REPORTS 2026-12-09 #82`, above the three lines in rdnf5.
 - **Resolution (0.1.117):** two shapes. A call statement in an `Err(…)` arm of a `match` that is a statement of a `loop`, where the arm does not diverge, is now counted as an error-path call: the loop retries the operation, whose own failure is what it reports. So a removal helper whose callers are retries (as well as #67's `Err`-returning blocks and #76's create/rename) stays `error-path-cleanup`; rdnf5's `remove_any` is back at 0.30 with both retry callers in place. A removal in a fn that has already called `mkstemp`/`mkostemp`/`mkstemps` is the new benign family `unlinked-temp`; rdnf5's `retrieve` drops to 0.30. Both are hidden in `audit`. The helper's score still depends on its callers by design, since a removal helper called on the success path is the lost effect this check exists for; naming the caller that raised it is not done yet. Tests: the swallows fixture's `clear_repodata`/`fetch_with_keys` and `key_file`.
+
+### 2026-12-09 #83 — enum-coverage: a match on `module::Edit::X` (a generated enum of another crate, its module imported by `use`) is measured against the bare `Edit` the file imports from its own crate, and gates at 0.89 — Sonzor   [fixed in 0.1.118]
+
+- **Version:** unruster 0.1.117
+- **Command:** `unruster audit --gating-only`, from the repository root (`~/projects/Sonzor`)
+- **Row:** `enum-coverage	Edit	0.89	8/9	Add,ClearUpcoming,KeepPlaying,Move,Remove,Repeat,ReplaceUpcoming,Shuffle	Station	Server/Bandstand/src/services/queue.rs:334	Server::Bandstand::services::queue::Queues::edit_queue`
+- **Code:** `Server/Bandstand/src/services/queue.rs:334`: `match request.edit { Some(edit_queue_request::Edit::Remove(r)) => Edit::Remove(…), … }`, where `edit_queue_request` comes from `use sz_proto::sonzor::queue::v1::{…, edit_queue_request, …}` (prost code, generated at build time) and the bare `Edit` from `use crate::cloud_queue::{self, Edit, …}`. Smallest reproduction (a workspace crate `gen` whose `lib.rs` is `include!(concat!(env!("OUT_DIR"), "/gen.rs"))`, its `build.rs` writing `pub mod edit_request { pub enum Edit { A(u8), B(u8), C(u8), D(u8), E(u8), F(u8), G(u8), H(u8) } }`):
+
+  ```rust
+  mod model {
+      pub enum Edit { A(u8), B(u8), C(u8), D(u8), E(u8), F(u8), G(u8), H(u8), Station(u8) }
+  }
+  mod services {
+      use crate::model::Edit;
+      use gen::edit_request;
+      pub fn map(e: Option<edit_request::Edit>) -> Option<Edit> {
+          let edit = match e {
+              Some(edit_request::Edit::A(v)) => Edit::A(v),
+              // … B to G the same …
+              Some(edit_request::Edit::H(v)) if v > 9 => Edit::Station(v),
+              Some(edit_request::Edit::H(v)) => Edit::H(v),
+              None => return None,
+          };
+          Some(edit)
+      }
+  }
+  ```
+
+  gives `Edit 0.89 8/9 A,…,H Station src/main.rs:18 services::map`. The same match at the crate root (no `mod services`) is not reported.
+- **Why it is wrong:** the match is on the proto's `edit_queue_request::Edit`, written with its module qualifier in every arm, and it covers all eight of its variants and `None`: rustc checks it exhaustive. The row scores it against `crate::cloud_queue::Edit` (nine variants, `Station` the one it lacks), which the arms only construct. The qualifier `edit_queue_request::` names a module the file imports from another crate, not the module the bare `Edit` comes from. Same family as #71/#73 (a name resolved by spelling), here the qualified path's first segment is ignored once the bare name resolves through a `use`. Expected: resolve a pattern's path from its first segment (`edit_queue_request` → `sz_proto::…::edit_queue_request`); when that enum can't be seen (generated into `OUT_DIR`), the site can't be scored and does not gate.
+- **Waived meanwhile:** `// unruster: ok(enum-coverage/Edit::Station) 2026-12-09 — …` above `Server/Bandstand/src/services/queue.rs:334`.
+- **Resolution (0.1.118):** a match site now records the module written before the enum in its variant paths (`edit_request` in `edit_request::Edit::A`; `self`, `super`, `crate` and `Self` say nothing), and each enum definition records the inline `mod` it sits in. A qualified site is scored only against a definition whose module (its inline `mod`, else its file's module) is that name; with none in the tree, as with prost's code generated into `OUT_DIR`, the site is read as exhaustive and makes no row. Sonzor's `queue.rs:334` row is gone on a copy with the waiver stripped; a qualifier naming a visible module is still scored against that module's enum. Test: `a_qualified_variant_path_is_scored_against_its_own_module`.

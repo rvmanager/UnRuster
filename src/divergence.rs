@@ -281,8 +281,7 @@ fn diverge_one<'s>(
     let sets = variant_sets_of(ctx.files, enum_name);
     let owned_union = variant_names.to_vec();
     let total_for = |s: &Site| -> usize {
-        definition_at(ctx.files, enum_name, &sets, &s.file, &s.variants)
-            .map_or(owned_union.len(), |d| d.len())
+        definition_at(ctx.files, enum_name, &sets, s).map_or(owned_union.len(), |d| d.len())
     };
     // Only partial sites can diverge: an exhaustive match covers everything by
     // construction, so it can't be the lean side, and as the rich side it says
@@ -1071,6 +1070,7 @@ mod tests {
             trait_routed: false,
             predicate: false,
             rejecting: false,
+            qualifier: None,
         };
         let rich = mk(&["A", "B", "C", "D"]);
         let near = mk(&["A", "B", "C"]);

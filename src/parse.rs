@@ -20,6 +20,9 @@ pub struct EnumDef {
     pub name: String,
     pub variants: Vec<String>,
     pub sealed: bool,
+    /// The inline `mod`s it is declared in, outermost first: `mod model {
+    /// enum Edit }` is `["model"]`. The file's own module is not included.
+    pub inline_mods: Vec<String>,
 }
 
 /// Per-file facts computed lazily and cached on the [`ParsedFile`].
@@ -118,10 +121,16 @@ impl ParsedFile {
     /// Every enum declared in this file, nested inline modules included.
     pub fn enums(&self) -> &[EnumDef] {
         self.derived.enums.get_or_init(|| {
-            struct V(Vec<EnumDef>);
+            struct V(Vec<EnumDef>, Vec<String>);
             impl<'ast> syn::visit::Visit<'ast> for V {
+                fn visit_item_mod(&mut self, m: &'ast syn::ItemMod) {
+                    self.1.push(m.ident.to_string());
+                    syn::visit::visit_item_mod(self, m);
+                    self.1.pop();
+                }
                 fn visit_item_enum(&mut self, e: &'ast syn::ItemEnum) {
                     self.0.push(EnumDef {
+                        inline_mods: self.1.clone(),
                         name: e.ident.to_string(),
                         variants: e.variants.iter().map(|v| v.ident.to_string()).collect(),
                         // Shares one marker parser with `concept(…)` — see
@@ -131,7 +140,7 @@ impl ParsedFile {
                     syn::visit::visit_item_enum(self, e);
                 }
             }
-            let mut v = V(Vec::new());
+            let mut v = V(Vec::new(), Vec::new());
             syn::visit::Visit::visit_file(&mut v, &self.ast);
             v.0
         })

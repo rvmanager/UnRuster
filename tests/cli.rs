@@ -18125,3 +18125,42 @@ fn a_crate_declared_test_support_is_out_of_the_production_scan() {
     );
     assert!(all.contains("crates/rig/src/lib.rs"), "{all}");
 }
+
+/// FIELD_REPORTS 2026-12-09 #83: `edit_request::Edit::A` names the module
+/// its `Edit` lives in, another crate's generated code the tree cannot see;
+/// the bare `Edit` the file imports is a different enum the arms only
+/// construct. The site is not scored against it. A qualifier naming a
+/// visible module is still scored against that module's enum.
+#[test]
+fn a_qualified_variant_path_is_scored_against_its_own_module() {
+    let (dir, cache) = scratch_cached("coverage-qualified");
+    let arms: String = ["A", "B", "C", "D", "E", "F", "G"]
+        .iter()
+        .map(|v| format!("            Some(edit_request::Edit::{v}(v)) => Edit::{v}(v),\n"))
+        .collect();
+    std::fs::write(
+        dir.join("src/lib.rs"),
+        format!(
+            "mod model {{\n    pub enum Edit {{ A(u8), B(u8), C(u8), D(u8), E(u8), F(u8), G(u8), H(u8), Station(u8) }}\n}}\n\
+             mod services {{\n    use crate::model::Edit;\n    use gen::edit_request;\n    \
+             pub fn map(e: Option<edit_request::Edit>) -> Option<Edit> {{\n        let edit = match e {{\n{arms}\
+                         Some(edit_request::Edit::H(v)) if v > 9 => Edit::Station(v),\n            \
+             Some(edit_request::Edit::H(v)) => Edit::H(v),\n            None => return None,\n        }};\n        \
+             Some(edit)\n    }}\n    \
+             pub fn station(e: &crate::model::Edit) -> bool {{\n        match e {{\n            \
+             crate::model::Edit::Station(_) => true,\n            model::Edit::A(_) => false,\n            \
+             _ => false,\n        }}\n    }}\n}}\n"
+        ),
+    )
+    .unwrap();
+    let out = run_in(&dir, &cache, &["enum-coverage", "Edit"]);
+    assert!(
+        !out.contains("services::map"),
+        "scored against an enum it only constructs:\n{out}"
+    );
+    assert!(
+        out.lines()
+            .any(|l| l.contains("services::station") && l.contains("2/9")),
+        "a visible module's enum is still the measure:\n{out}"
+    );
+}
