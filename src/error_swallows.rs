@@ -1629,6 +1629,11 @@ impl<'ast, 'a> Visit<'ast> for SwallowVisitor<'a> {
                 // that one line, and without this they would lead a gating tier
                 // that had nothing wrong in it.
                 Some("error-used")
+            } else if k == ".unwrap_or_default" && lists_through_maps(&e.receiver) {
+                // `read_dir(d).map(|d| names(d)).unwrap_or_default()`: a
+                // directory that cannot be listed has no entries, the
+                // defined answer (FIELD_REPORTS 2026-12-09 #70).
+                Some("unlisted-skip")
             } else if matches!(k, ".ok" | ".err") && self.is_propagated(&e.method) {
                 Some("propagated")
             } else if k == ".ok" && self.closure_tail.last().copied().unwrap_or(false) {
@@ -1690,6 +1695,10 @@ impl<'ast, 'a> Visit<'ast> for SwallowVisitor<'a> {
                     // were the diverging shape, all in one parse-fallback chain.
                     let benign = if block_diverges(&e.then_branch) {
                         Some("fallthrough-is-handler")
+                    } else if is_listing_read(&le.expr) {
+                        // `if let Ok(dir) = read_dir(p) { … }`, C's `if ((dir =
+                        // opendir(p)))`: no directory, no entries (#70).
+                        Some("unlisted-skip")
                     } else {
                         None
                     };
@@ -1746,7 +1755,9 @@ impl<'ast, 'a> Visit<'ast> for SwallowVisitor<'a> {
                         // returns: a null pointer or a status constant is the
                         // failure passed on, not dropped (#51).
                         Some("returns-sentinel")
-                    } else if is_listing_read(&init.expr) && is_bare_continue(els) {
+                    } else if is_listing_read(&init.expr)
+                        && (is_bare_continue(els) || returns_empty(els))
+                    {
                         // `let Ok(entries) = read_dir(dir) else { continue }`
                         // in a search: a directory that cannot be listed holds
                         // no match, which is the defined answer (glibc `glob`
@@ -2025,6 +2036,48 @@ fn cleanup_helpers(files: &[crate::parse::ParsedFile]) -> HashSet<String> {
         .collect()
 }
 
+/// `read_dir(d)`, or it under `.map(…)` calls only: the `Err` of the listing
+/// is still the one the chain carries.
+fn lists_through_maps(e: &syn::Expr) -> bool {
+    match peel_grouping(e) {
+        syn::Expr::MethodCall(m) if m.method == "map" => lists_through_maps(&m.receiver),
+        other => is_listing_read(other),
+    }
+}
+
+/// Is `els` a `return` of an empty answer: `return;`, `return Ok(())`, or
+/// `return` of (an `Ok` of) `Vec::new()`, `vec![]`, `String::new()`,
+/// `Default::default()` or another empty constructor?
+fn returns_empty(els: &syn::Expr) -> bool {
+    fn empty(e: &syn::Expr) -> bool {
+        match peel_grouping(e) {
+            syn::Expr::Tuple(t) => t.elems.is_empty(),
+            syn::Expr::Macro(m) => {
+                m.mac.path.segments.last().is_some_and(|s| s.ident == "vec")
+                    && m.mac.tokens.is_empty()
+            }
+            syn::Expr::Call(c) if c.args.is_empty() => {
+                matches!(peel_grouping(&c.func), syn::Expr::Path(p)
+                if p.path.segments.last().is_some_and(|s| s.ident == "new" || s.ident == "default"))
+            }
+            syn::Expr::Call(c) if c.args.len() == 1 => {
+                matches!(peel_grouping(&c.func), syn::Expr::Path(p) if p.path.is_ident("Ok"))
+                    && empty(&c.args[0])
+            }
+            _ => false,
+        }
+    }
+    let ret = match peel_grouping(els) {
+        syn::Expr::Block(b) => match b.block.stmts.as_slice() {
+            [syn::Stmt::Expr(syn::Expr::Return(r), _)] => r,
+            _ => return false,
+        },
+        syn::Expr::Return(r) => r,
+        _ => return false,
+    };
+    ret.expr.as_deref().is_none_or(empty)
+}
+
 /// `continue`, alone or as the one statement of a block.
 fn is_bare_continue(els: &syn::Expr) -> bool {
     match peel_grouping(els) {
@@ -2290,7 +2343,7 @@ pub fn run_counted(ctx: &AnalysisCtx, opts: SwallowOpts) -> anyhow::Result<Count
                 "; {} of these are benign (Option defaults, propagated `?`, logged \
                  fallbacks, fallbacks built from the error, fallbacks that exit, \
                  failure sentinels an extern fn returns, fallbacks that are an `Err`, \
-                 directories a search cannot list and skips, temporaries removed on a path \
+                 directories that cannot be listed, read as having no entries, temporaries removed on a path \
                  that returns the real error, caches a `try_`/`cached` fn cannot open and \
                  answers without, infallible writes) and are \
                  hidden in `audit`",

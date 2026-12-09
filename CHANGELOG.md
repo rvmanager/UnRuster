@@ -3,6 +3,14 @@
 One line per user-visible change, newest release first. A fix for a field
 report names its entry in `FIELD_REPORTS.md`.
 
+## 0.1.113 — 2026-12-09
+
+- error-swallows: a directory listing whose failure is read as "no entries"
+  is benign `unlisted-skip` in three more shapes: `if let Ok(d) =
+  read_dir(…)` with no `else`, a `let … else` returning an empty answer
+  (`Ok(())`, `Vec::new()`), and `read_dir(…).map(…).unwrap_or_default()`
+  (FIELD_REPORTS 2026-12-09 #70).
+
 ## 0.1.112 — 2026-12-09
 
 - concepts: a signature cluster formed on a name word 24+ fns carry across

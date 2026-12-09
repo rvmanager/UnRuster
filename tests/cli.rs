@@ -17094,10 +17094,18 @@ fn reported_option_defaults_and_propagations_do_not_gate_and_real_swallows_still
     // #51's two extern fns returning their failure sentinel, #62's two
     // fallbacks that are an `Err`, #65's unlistable directory a glob skips,
     // #67's two removals on a path that returns the real error, #68's cache
-    // a `try_` fn cannot open.
+    // a `try_` fn cannot open, #70's three other shapes of an unlistable
+    // directory read as empty.
     let all = ur_all(&["--root", SWALLOWS_FIXTURE, "error-swallows", "--top", "0"]);
-    assert!(all.contains("29 of these are benign"), "{all}");
-    for f in ["unlink", "write_cache", "try_to_use_cached_solvfile"] {
+    assert!(all.contains("32 of these are benign"), "{all}");
+    for f in [
+        "unlink",
+        "write_cache",
+        "try_to_use_cached_solvfile",
+        "modules_in",
+        "add_defaults_from_disk",
+        "yaml_filenames",
+    ] {
         assert!(
             rows.iter()
                 .filter(|r| r.contains(&format!("\t{f}\t")))

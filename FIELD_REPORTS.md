@@ -1606,7 +1606,7 @@ String`: a certbot command for a lineage and its domains, a dnf `baseurl` list f
 - **Waived meanwhile:** nothing; the third, unchanged retry went through.
 - **Resolution (0.1.112):** `gate --hook`'s warn-once store keys a proposal with the line of every `file.rs:N` (and `:N-M`) left out, so an unrelated edit that moves a listed declaration no longer turns the same proposal into a new one. The secondary suggestion, folding a name declared in many sibling modules into one `convention` row, is not done. Test: `hook::tests::line_numbers_do_not_make_a_proposal_new`.
 
-### 2026-12-09 #70 — error-swallows (effect): listing a directory whose absence or unreadability is the defined answer "no entries" (C's `if ((dir = opendir(p)))`) gates at 0.55–0.60 when the fallback is not a bare `continue` — rdnf5   [open]
+### 2026-12-09 #70 — error-swallows (effect): listing a directory whose absence or unreadability is the defined answer "no entries" (C's `if ((dir = opendir(p)))`) gates at 0.55–0.60 when the fallback is not a bare `continue` — rdnf5   [fixed in 0.1.113]
 
 - **Version:** `unruster 0.1.111`
 - **Command:** `unruster audit --gating-only`, from `~/projects/rdnf5`
@@ -1654,3 +1654,4 @@ String`: a certbot command for a lineage and its domains, a dnf `baseurl` list f
 - **Waived meanwhile:** the three `--suggest-waivers` lines with the reason `a missing or
   unreadable directory has no entries, as libdnf's opendir check — unruster FIELD_REPORTS
   2026-12-09 #70`, above `crates/rdnf-module/src/container.rs:91`, `:368` and `:532` in rdnf5.
+- **Resolution (0.1.113):** `unlisted-skip` now covers three more shapes. (1) `if let Ok(d) = read_dir(…) { … }` with no `else`. (2) `let Ok(d) = read_dir(…) else { return … }` returning an empty answer: `return;`, `Ok(())`, or (an `Ok` of) `Vec::new()`, `vec![]`, `String::new()`, `Default::default()`. (3) `read_dir(…)` under `.map(…)` calls only, ending in `.unwrap_or_default()`. All three are hidden in `audit`. rdnf5's three `container.rs` rows drop from 0.55/0.55/0.60 to 0.20/0.20/0.25. Test: the swallows fixture's `modules_in`, `add_defaults_from_disk` and `yaml_filenames`.

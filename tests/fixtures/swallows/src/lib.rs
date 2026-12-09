@@ -497,3 +497,33 @@ pub fn load_settings(path: &str) -> Result<bool, String> {
     drop(fp);
     Ok(true)
 }
+
+/// FIELD_REPORTS 2026-12-09 #70: the three other shapes a translation of
+/// `if ((dir = opendir(p)))` takes; an optional directory has no entries.
+pub fn modules_in(path: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut out = Vec::new();
+    if let Ok(dir) = std::fs::read_dir(path) {
+        for ent in dir.flatten() {
+            out.push(ent.path());
+        }
+    }
+    out
+}
+
+pub fn add_defaults_from_disk(dir: &std::path::Path, into: &mut Vec<String>) -> Result<(), String> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Ok(());
+    };
+    for ent in entries.flatten() {
+        into.push(ent.file_name().to_string_lossy().into_owned());
+    }
+    Ok(())
+}
+
+pub fn yaml_filenames(dir: &std::path::Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .map(|d| d.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect())
+        .unwrap_or_default();
+    names.sort();
+    names
+}
