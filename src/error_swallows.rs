@@ -1734,6 +1734,12 @@ impl<'ast, 'a> Visit<'ast> for SwallowVisitor<'a> {
                         // returns: a null pointer or a status constant is the
                         // failure passed on, not dropped (#51).
                         Some("returns-sentinel")
+                    } else if is_listing_read(&init.expr) && is_bare_continue(els) {
+                        // `let Ok(entries) = read_dir(dir) else { continue }`
+                        // in a search: a directory that cannot be listed holds
+                        // no match, which is the defined answer (glibc `glob`
+                        // without `GLOB_ERR`, FIELD_REPORTS 2026-12-08 #65).
+                        Some("unlisted-skip")
                     } else {
                         None
                     };
@@ -1790,6 +1796,31 @@ pub const GATING_SCORE: f64 = 0.55;
 /// Is this `else` a bare `return` of a failure sentinel: a null pointer
 /// (`ptr::null_mut()`, `ptr::null()`), a literal, or a constant
 /// (`FAB_ERR_NULL_ARGUMENT`)?
+/// A read that lists or looks up a path and changes nothing: `read_dir`,
+/// `metadata`, `symlink_metadata`, as a fn (`std::fs::read_dir(d)`) or a
+/// method (`dir.read_dir()`).
+fn is_listing_read(e: &syn::Expr) -> bool {
+    const LISTING: &[&str] = &["read_dir", "metadata", "symlink_metadata"];
+    match peel_grouping(e) {
+        syn::Expr::Call(c) => matches!(peel_grouping(&c.func), syn::Expr::Path(p)
+            if p.path.segments.last().is_some_and(|s| LISTING.contains(&s.ident.to_string().as_str()))),
+        syn::Expr::MethodCall(m) => LISTING.contains(&m.method.to_string().as_str()),
+        _ => false,
+    }
+}
+
+/// `continue`, alone or as the one statement of a block.
+fn is_bare_continue(els: &syn::Expr) -> bool {
+    match peel_grouping(els) {
+        syn::Expr::Continue(_) => true,
+        syn::Expr::Block(b) => match b.block.stmts.as_slice() {
+            [syn::Stmt::Expr(e, _)] => is_bare_continue(e),
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
 fn returns_a_sentinel(els: &syn::Expr) -> bool {
     let syn::Expr::Block(b) = els else {
         return false;
@@ -1839,7 +1870,8 @@ fn benign_kept(benign: Option<&str>, opts: SwallowOpts) -> bool {
         | Some("diverges")
         | Some("handled-else")
         | Some("returns-sentinel")
-        | Some("converts-to-err") => opts.include_logged,
+        | Some("converts-to-err")
+        | Some("unlisted-skip") => opts.include_logged,
         _ => true,
     }
 }
@@ -2037,7 +2069,7 @@ pub fn run_counted(ctx: &AnalysisCtx, opts: SwallowOpts) -> anyhow::Result<Count
                 "; {} of these are benign (Option defaults, propagated `?`, logged \
                  fallbacks, fallbacks built from the error, fallbacks that exit, \
                  failure sentinels an extern fn returns, fallbacks that are an `Err`, \
-                 infallible writes) and are \
+                 directories a search cannot list and skips, infallible writes) and are \
                  hidden in `audit`",
                 benign_shown
             )

@@ -96,6 +96,31 @@ fn split_label(label: &str) -> (String, Vec<String>) {
     (scope, words)
 }
 
+/// Are two sites readers of different kinds, each named for its own? The
+/// rich side's name has a word of its own (one the lean side's name lacks)
+/// naming a variant only it reads, and the lean side's a word of its own
+/// naming a variant it reads: `constant_bool` reading `Boolean` beside
+/// `constant_string` reading `String` leaves `Boolean` to its catch-all by
+/// specification (FIELD_REPORTS 2026-12-08 #63).
+fn reads_its_own_kind(rich: &Site, lean: &Site, delta: &[String]) -> bool {
+    let (_, rich_words) = split_label(&rich.context);
+    let (_, lean_words) = split_label(&lean.context);
+    let names = |w: &str, variant: &str| {
+        let v: String = variant
+            .chars()
+            .filter(|c| *c != '_')
+            .collect::<String>()
+            .to_lowercase();
+        w.len() >= 3 && v.len() >= 3 && (v.starts_with(w) || w.starts_with(v.as_str()))
+    };
+    let own = |mine: &[String], theirs: &[String], variants: &[String]| {
+        mine.iter()
+            .filter(|w| !theirs.contains(w))
+            .any(|w| variants.iter().any(|v| names(w, v)))
+    };
+    own(&rich_words, &lean_words, delta) && own(&lean_words, &rich_words, &lean.variants)
+}
+
 /// Do two sites look like siblings, and how strongly?
 ///
 /// `file_a`/`file_b` matter because the module path alone is not enough: two
@@ -293,6 +318,11 @@ fn diverge_one<'s>(
             }
             // No delta = the two sides agree; that's the healthy case.
             if delta.is_empty() {
+                continue;
+            }
+            // `constant_bool` reads `Boolean` and `constant_string` reads
+            // `String`: readers of different kinds, not twins (#63).
+            if reads_its_own_kind(rich, lean, &delta) {
                 continue;
             }
             // No shared variant = not a disagreement. `show_new_doc_dialog`

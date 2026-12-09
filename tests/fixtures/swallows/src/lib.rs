@@ -428,3 +428,20 @@ pub mod wire {
         }
     }
 }
+
+/// FIELD_REPORTS 2026-12-08 #65: glibc `glob` without `GLOB_ERR` skips a
+/// directory it cannot open; the pattern matches fewer paths.
+pub fn glob_nosort(dirs: &[std::path::PathBuf], suffix: &str) -> Vec<std::path::PathBuf> {
+    let mut out = Vec::new();
+    for dir in dirs {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            if entry.file_name().to_string_lossy().ends_with(suffix) {
+                out.push(entry.path());
+            }
+        }
+    }
+    out
+}

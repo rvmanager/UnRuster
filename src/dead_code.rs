@@ -34,17 +34,213 @@ struct CallSink {
     /// reader had to prove it dead with `grep`. Same tracker `callers` uses,
     /// so the two checks agree on what a local is.
     scopes: LocalScopes,
+    /// What the tree's types declare, for typing a method call's receiver.
+    facts: TypeFacts,
+    /// Per fn being walked, innermost last: its locals whose type is certain.
+    /// See [`TypeFacts::locals_of`].
+    local_types: Vec<std::collections::HashMap<String, String>>,
+}
+
+/// What the tree's types declare: enough to say which type's method a call
+/// on a local runs (FIELD_REPORTS 2026-12-08 #64).
+#[derive(Default)]
+struct TypeFacts {
+    /// The tree's struct, enum and union names.
+    types: BTreeSet<String>,
+    /// Per type, the methods its own (non-trait) `impl` blocks declare.
+    inherent: std::collections::HashMap<String, BTreeSet<String>>,
+    /// `(Type, fn)` for an associated fn returning `Self` or `Type` (`false`),
+    /// or a `Result`/`Option` of it (`true`, typed only after `?`).
+    ctors: std::collections::HashMap<(String, String), bool>,
+}
+
+impl TypeFacts {
+    fn of(files: &[ParsedFile]) -> Self {
+        struct V(TypeFacts);
+        impl<'ast> Visit<'ast> for V {
+            fn visit_item_struct(&mut self, i: &'ast syn::ItemStruct) {
+                self.0.types.insert(i.ident.to_string());
+            }
+            fn visit_item_enum(&mut self, i: &'ast syn::ItemEnum) {
+                self.0.types.insert(i.ident.to_string());
+            }
+            fn visit_item_union(&mut self, i: &'ast syn::ItemUnion) {
+                self.0.types.insert(i.ident.to_string());
+            }
+            fn visit_item_impl(&mut self, i: &'ast syn::ItemImpl) {
+                if i.trait_.is_none() {
+                    let ty = crate::ast::type_short(&i.self_ty);
+                    for item in &i.items {
+                        let syn::ImplItem::Fn(f) = item else { continue };
+                        let name = f.sig.ident.to_string();
+                        self.0
+                            .inherent
+                            .entry(ty.clone())
+                            .or_default()
+                            .insert(name.clone());
+                        if let syn::ReturnType::Type(_, ret) = &f.sig.output {
+                            if let Some(wrapped) = returns_self(ret, &ty) {
+                                self.0.ctors.insert((ty.clone(), name), wrapped);
+                            }
+                        }
+                    }
+                }
+                visit::visit_item_impl(self, i);
+            }
+        }
+        let mut v = V(TypeFacts::default());
+        for f in files {
+            v.visit_file(&f.ast);
+        }
+        v.0
+    }
+
+    /// The type of `ty` if it is one of the tree's, references peeled.
+    fn own_type(&self, ty: &syn::Type) -> Option<String> {
+        let t = crate::ast::type_short(ty);
+        self.types.contains(&t).then_some(t)
+    }
+
+    /// The type an initialiser certainly has: `Type { … }`, `Type::new(…)`
+    /// where `new` returns `Self`, or `Type::open(…)?` where it returns a
+    /// `Result` of it.
+    fn type_of_init(&self, e: &syn::Expr) -> Option<String> {
+        let (call, tried) = match crate::ast::peel_grouping(e) {
+            syn::Expr::Struct(st) => {
+                let t = st.path.segments.last()?.ident.to_string();
+                return self.types.contains(&t).then_some(t);
+            }
+            syn::Expr::Try(t) => (crate::ast::peel_grouping(&t.expr), true),
+            other => (other, false),
+        };
+        let syn::Expr::Call(c) = call else {
+            return None;
+        };
+        let syn::Expr::Path(p) = crate::ast::peel_grouping(&c.func) else {
+            return None;
+        };
+        let n = p.path.segments.len();
+        if n < 2 {
+            return None;
+        }
+        let ty = p.path.segments[n - 2].ident.to_string();
+        let f = p.path.segments[n - 1].ident.to_string();
+        (self.ctors.get(&(ty.clone(), f)) == Some(&tried) && self.types.contains(&ty)).then_some(ty)
+    }
+
+    /// A fn's locals and parameters whose type is certain, each bound once
+    /// in it (any second binding of the name, in a closure, an arm or a
+    /// shadowing `let`, leaves it untyped).
+    fn locals_of(
+        &self,
+        sig: &syn::Signature,
+        block: Option<&syn::Block>,
+    ) -> std::collections::HashMap<String, String> {
+        struct V<'f> {
+            facts: &'f TypeFacts,
+            seen: std::collections::HashMap<String, usize>,
+            typed: std::collections::HashMap<String, String>,
+        }
+        impl<'ast> Visit<'ast> for V<'_> {
+            fn visit_pat_ident(&mut self, p: &'ast syn::PatIdent) {
+                *self.seen.entry(p.ident.to_string()).or_default() += 1;
+                visit::visit_pat_ident(self, p);
+            }
+            fn visit_local(&mut self, l: &'ast syn::Local) {
+                let (ident, ty) = match &l.pat {
+                    syn::Pat::Ident(i) => (Some(&i.ident), None),
+                    syn::Pat::Type(pt) => match &*pt.pat {
+                        syn::Pat::Ident(i) => (Some(&i.ident), self.facts.own_type(&pt.ty)),
+                        _ => (None, None),
+                    },
+                    _ => (None, None),
+                };
+                if let Some(ident) = ident {
+                    let ty = ty.or_else(|| {
+                        l.init
+                            .as_ref()
+                            .and_then(|i| self.facts.type_of_init(&i.expr))
+                    });
+                    if let Some(ty) = ty {
+                        self.typed.insert(ident.to_string(), ty);
+                    }
+                }
+                visit::visit_local(self, l);
+            }
+        }
+        let mut v = V {
+            facts: self,
+            seen: std::collections::HashMap::new(),
+            typed: std::collections::HashMap::new(),
+        };
+        for arg in &sig.inputs {
+            if let syn::FnArg::Typed(pt) = arg {
+                if let (syn::Pat::Ident(i), Some(ty)) = (&*pt.pat, self.own_type(&pt.ty)) {
+                    v.typed.insert(i.ident.to_string(), ty);
+                }
+                v.visit_pat(&pt.pat);
+            }
+        }
+        if let Some(b) = block {
+            v.visit_block(b);
+        }
+        let seen = v.seen;
+        v.typed.retain(|name, _| seen.get(name) == Some(&1));
+        v.typed
+    }
+}
+
+/// Does `ret` name `Self` or `ty`: `Some(false)` directly, `Some(true)` as
+/// the first argument of a `Result` or `Option`?
+fn returns_self(ret: &syn::Type, ty: &str) -> Option<bool> {
+    let syn::Type::Path(p) = ret else { return None };
+    let last = p.path.segments.last()?;
+    let is_self = |id: &syn::Ident| id == "Self" || id == ty;
+    if is_self(&last.ident) && matches!(last.arguments, syn::PathArguments::None) {
+        return Some(false);
+    }
+    if last.ident == "Result" || last.ident == "Option" {
+        if let syn::PathArguments::AngleBracketed(a) = &last.arguments {
+            if let Some(syn::GenericArgument::Type(syn::Type::Path(inner))) = a.args.first() {
+                let seg = inner.path.segments.last()?;
+                if is_self(&seg.ident) && matches!(seg.arguments, syn::PathArguments::None) {
+                    return Some(true);
+                }
+            }
+        }
+    }
+    None
 }
 
 impl CallSink {
-    fn new() -> Self {
+    fn new(facts: TypeFacts) -> Self {
         CallSink {
             outside: BTreeSet::new(),
             per_item: std::collections::BTreeMap::new(),
             stack: Vec::new(),
             scope: ScopeTracker::new(""),
             scopes: LocalScopes::default(),
+            facts,
+            local_types: Vec::new(),
         }
+    }
+
+    /// The type of a method call's receiver when it is a local of certain
+    /// type that declares `method` itself: inherent methods are found first,
+    /// so the call runs that type's and no other's.
+    fn receiver_type(&self, receiver: &syn::Expr, method: &str) -> Option<String> {
+        let mut e = crate::ast::peel_grouping(receiver);
+        while let syn::Expr::Reference(r) = e {
+            e = crate::ast::peel_grouping(&r.expr);
+        }
+        let syn::Expr::Path(p) = e else { return None };
+        let name = p.path.get_ident()?.to_string();
+        let ty = self.local_types.last()?.get(&name)?;
+        self.facts
+            .inherent
+            .get(ty)
+            .is_some_and(|m| m.contains(method))
+            .then(|| ty.clone())
     }
 
     fn saw(&mut self, name: String) {
@@ -87,14 +283,17 @@ impl CallSink {
 
     /// Open a fn: everything walked from here belongs to it until [`Self::leave_fn`].
     /// Shared by every fn-shaped visit method — see [`fn_visits`].
-    fn enter_fn(&mut self, sig: &syn::Signature, _block: Option<&syn::Block>) {
+    fn enter_fn(&mut self, sig: &syn::Signature, block: Option<&syn::Block>) {
         let q = self.scope.qualify(&sig.ident.to_string());
         self.stack.push(q);
+        let locals = self.facts.locals_of(sig, block);
+        self.local_types.push(locals);
     }
 
     /// Close it.
     fn leave_fn(&mut self, _sig: &syn::Signature, _block: Option<&syn::Block>) {
         self.stack.pop();
+        self.local_types.pop();
     }
 }
 
@@ -113,7 +312,11 @@ impl<'ast> Visit<'ast> for CallSink {
     }
 
     fn visit_expr_method_call(&mut self, e: &'ast syn::ExprMethodCall) {
-        self.saw(e.method.to_string());
+        let method = e.method.to_string();
+        match self.receiver_type(&e.receiver, &method) {
+            Some(ty) => self.saw(format!("typed:{ty}.{method}")),
+            None => self.saw(method),
+        }
         visit::visit_expr_method_call(self, e);
     }
 
@@ -494,12 +697,22 @@ fn referenced_types(files: &[ParsedFile]) -> BTreeSet<String> {
 /// which the AST path reported as having zero callers while this set contained
 /// them all along.
 pub(crate) fn called_names(call_source: &[ParsedFile]) -> BTreeSet<String> {
-    sink_over(call_source).called()
+    // A call typed to its receiver's type is still a call of the name.
+    sink_over(call_source)
+        .called()
+        .into_iter()
+        .map(
+            |n| match n.strip_prefix("typed:").and_then(|t| t.split_once('.')) {
+                Some((_, m)) => m.to_string(),
+                None => n,
+            },
+        )
+        .collect()
 }
 
 /// One walk of the whole tree, with per-item attribution.
 fn sink_over(call_source: &[ParsedFile]) -> CallSink {
-    let mut sink = CallSink::new();
+    let mut sink = CallSink::new(TypeFacts::of(call_source));
     for f in call_source {
         sink.scope = ScopeTracker::new(f.module.as_str());
         sink.visit_file(&f.ast);
@@ -581,6 +794,13 @@ pub fn run(
             return Vec::new();
         }
         let mut names = vec![d.name.clone()];
+        // `s.m()` on a local `s` of certain type `T` runs `T::m` and keeps
+        // only it alive (#64).
+        if d.kind == "impl-fn" && !d.in_trait_impl {
+            if let Some(owner) = &d.owner {
+                names.push(format!("typed:{owner}.{}", d.name));
+            }
+        }
         if d.kind == "fn" {
             if let Some(st) = servers.get(&(d.file.clone(), d.line)) {
                 names.push(format!("type:{st}"));
@@ -696,9 +916,10 @@ pub fn run(
             // other half of the cycle, which is equally conditional.
             let mut fallback: Option<&str> = None;
             let mut blocker: Option<&str> = None;
+            let keys = alive_names(d);
             for (owner, names) in &sink.per_item {
                 if owner == &d.qpath
-                    || !names.contains(&d.name)
+                    || !keys.iter().any(|k| names.contains(k))
                     || !unreachable.contains(owner.as_str())
                 {
                     continue;

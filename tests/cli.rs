@@ -16733,9 +16733,14 @@ fn reported_option_defaults_and_propagations_do_not_gate_and_real_swallows_still
     // #16's three fallbacks exit; #40's map lookup default, #41's two closures,
     // #42's two fallbacks built from the error, #46's local `get` closure,
     // #51's two extern fns returning their failure sentinel, #62's two
-    // fallbacks that are an `Err`.
+    // fallbacks that are an `Err`, #65's unlistable directory a glob skips.
     let all = ur_all(&["--root", SWALLOWS_FIXTURE, "error-swallows", "--top", "0"]);
-    assert!(all.contains("25 of these are benign"), "{all}");
+    assert!(all.contains("26 of these are benign"), "{all}");
+    assert!(
+        rows.iter()
+            .any(|r| r.starts_with("let-else-ok\t0.20\tio\tglob_nosort\t")),
+        "{out}"
+    );
     // #29 lock recovery, #30 an accessor, #31 a field after `?`: benign.
     for f in ["\tFound::add\t", "\troute\t", "\tsaid\t"] {
         assert!(
@@ -17415,4 +17420,31 @@ fn a_trait_read_a_workspace_expect_and_a_panicking_err_arm() {
             .any(|l| l.starts_with("unreachable!\t") && l.contains("wire::key_len")),
         "{out}"
     );
+}
+
+/// FIELD_REPORTS 2026-12-08 #63: `constant_flag` reads `Flag` and
+/// `constant_text` reads `Text`; the text reader leaving `Flag` to its
+/// catch-all is its specification, not a forgotten arm.
+#[test]
+fn readers_named_for_their_own_kinds_are_no_twins() {
+    let out = ur_all(&["--root", DIV, "divergence", "Value"]);
+    assert!(rows_of(out.as_bytes()).is_empty(), "{out}");
+}
+
+/// FIELD_REPORTS 2026-12-08 #64: `s.wants_client_input()` on `let s =
+/// Session::new()` (or a `s: &Session` parameter) runs `Session`'s method
+/// only, so `Pooled`'s same-named method with no caller is dead. A call on a
+/// receiver of unknown type still keeps every method of the name alive.
+#[test]
+fn a_call_on_a_local_of_known_type_keeps_only_that_types_method() {
+    let out = ur_all(&["--root", DEADCODE_FIXTURE, "dead-code"]);
+    assert!(
+        out.contains("machines::Pooled::wants_client_input\t"),
+        "{out}"
+    );
+    assert!(
+        !out.contains("machines::Session::wants_client_input\t"),
+        "{out}"
+    );
+    assert!(!out.contains("::wants_server_input\t"), "{out}");
 }

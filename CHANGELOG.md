@@ -3,6 +3,19 @@
 One line per user-visible change, newest release first. A fix for a field
 report names its entry in `FIELD_REPORTS.md`.
 
+## 0.1.110 — 2026-12-08
+
+- divergence: two readers each named for the variant they read
+  (`constant_bool` reading `Boolean`, `constant_string` reading `String`) are
+  not paired (FIELD_REPORTS 2026-12-08 #63).
+- dead-code: a method call on a local whose type is certain (`let s =
+  Session::new()`, `Type { … }`, `s: &Type`) keeps only that type's method
+  alive, so a sibling type's same-named method with no caller is reported
+  (FIELD_REPORTS 2026-12-08 #64).
+- error-swallows: `let Ok(entries) = read_dir(dir) else { continue }` in a
+  search is benign `unlisted-skip`, hidden in `audit` (FIELD_REPORTS
+  2026-12-08 #65).
+
 ## 0.1.109 — 2026-12-08
 
 - dead-code: items in a file marked `@generated` are counted in the summary,

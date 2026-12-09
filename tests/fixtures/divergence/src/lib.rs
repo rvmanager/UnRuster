@@ -207,3 +207,30 @@ pub mod printer {
         pub fn create_role(&self) {}
     }
 }
+
+/// FIELD_REPORTS 2026-12-08 #63: readers of different kinds of constant.
+pub mod constants {
+    pub enum Value {
+        Text(String),
+        Flag(bool),
+        Num(i64),
+        Null,
+    }
+
+    /// A constant written as a string.
+    pub fn constant_text(v: &Value) -> Option<String> {
+        match v {
+            Value::Text(s) => Some(s.clone()),
+            _ => None,
+        }
+    }
+
+    /// A constant `true` or `false`, or a string that spells one.
+    pub fn constant_flag(v: &Value) -> Option<bool> {
+        match v {
+            Value::Flag(b) => Some(*b),
+            Value::Text(s) => Some(s == "on"),
+            _ => None,
+        }
+    }
+}

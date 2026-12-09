@@ -80,3 +80,58 @@ pub mod other {
 }
 
 pub mod generated;
+
+/// FIELD_REPORTS 2026-12-08 #64: two machines driven the same way, one of
+/// them called.
+pub mod machines {
+    pub struct Session {
+        pub open: bool,
+    }
+    pub struct Pooled {
+        pub open: bool,
+    }
+
+    impl Session {
+        pub fn new() -> Self {
+            Session { open: true }
+        }
+        pub fn wants_client_input(&self) -> bool {
+            self.open
+        }
+        pub fn wants_server_input(&self) -> bool {
+            !self.open
+        }
+    }
+
+    impl Pooled {
+        pub fn new() -> Self {
+            Pooled { open: true }
+        }
+        /// No caller: every call is on a `Session`.
+        pub fn wants_client_input(&self) -> bool {
+            self.open
+        }
+        /// Called through a parameter of unknown type: kept.
+        pub fn wants_server_input(&self) -> bool {
+            self.open
+        }
+    }
+
+    pub fn run() -> bool {
+        let s = Session::new();
+        let p = Pooled::new();
+        s.wants_client_input() && p.open
+    }
+
+    pub fn drive(s: &Session) -> bool {
+        s.wants_client_input()
+    }
+
+    pub fn either<T: Copy>(x: T, f: impl Fn(T) -> bool) -> bool {
+        f(x)
+    }
+
+    pub fn server(p: Pooled) -> bool {
+        either(&p, |q| q.wants_server_input())
+    }
+}

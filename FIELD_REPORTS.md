@@ -1396,3 +1396,112 @@ adds the case to its tests (a not-a-finding case for a false positive, a seeded 
 - **Waived meanwhile:** none: the code became a `match` that names the time limit in its
   message, which reads better on its own merits; this entry stands for the pattern.
 - **Resolution (0.1.108):** a `.unwrap_or_else` whose closure's value is `Err(…)` or `Some(Err(…))` hands the failure on in the value, as `map_err` does: it is benign (`converts-to-err`, hidden in audit, listed with `--include-logged`) and never counts as a substitution. Test: the swallows fixture's `cancel` and `next_reply`.
+
+### 2026-12-08 #63 — divergence (Node): two readers of different kinds of constant are paired as twins because one reads the kind the other leaves to its catch-all — pg_vitess   [fixed in 0.1.110]
+
+- **Version:** unruster 0.1.109
+- **Command:** `unruster audit --gating-only`, from the root of pg_vitess
+- **Row:**
+  ```
+  divergence	Node	0.50	name+scope	Boolean	crates::serve::effect::constant_string	crates/serve/src/effect.rs:484	crates::serve::effect::constant_bool [2/223]	crates/serve/src/effect.rs:496
+  ```
+- **Code:** `crates/serve/src/effect.rs` (pg_vitess):
+  ```rust
+  /// A constant written as a string …
+  fn constant_string(node: Option<&Node>) -> Option<String> {
+      match node? {
+          Node::A_Const(c) => match &c.val {
+              Some(Node::String(s)) => Some(s.clone()),
+              _ => None,
+          },
+          Node::TypeCast(cast) => constant_string(cast.arg.as_ref()),
+          _ => None,
+      }
+  }
+
+  /// A constant `true` or `false` …
+  fn constant_bool(node: Option<&Node>) -> Option<bool> {
+      match node? {
+          Node::A_Const(c) => match &c.val {
+              Some(Node::Boolean(b)) => Some(*b),
+              Some(Node::String(s)) => /* "true", "on", … */,
+              _ => None,
+          },
+          Node::TypeCast(cast) => constant_bool(cast.arg.as_ref()),
+          _ => None,
+      }
+  }
+  ```
+- **Why it is wrong:** the two functions read different things and return different
+  types (`Option<String>`, `Option<bool>`). A boolean is not a string, so
+  `constant_string` leaving `Node::Boolean` to its `_ => None` is its specification,
+  not a forgotten arm. The pairing rests on the shared word `constant_` and the same
+  scope; the return types differ, which could tell readers of different kinds apart.
+- **Waived meanwhile:** `// unruster: ok(divergence/Node::Boolean) 2026-12-08 — …
+  unruster FIELD_REPORTS 2026-12-08 #63` above the `A_Const` match in `constant_string`
+  (`crates/serve/src/effect.rs`).
+- **Resolution (0.1.110):** divergence skips a pair of readers named for their own kinds. The rich side's name has a word of its own (`bool`) naming a variant only it reads (`Boolean`), and the lean side's a word of its own (`string`) naming a variant it reads (`String`). Test: `readers_named_for_their_own_kinds_are_no_twins`.
+
+### 2026-12-08 #64 — dead-code: an unused public method is kept alive by calls to another type's method of the same name, on a receiver whose type its constructor names — pg_vitess   [fixed in 0.1.110]
+
+- **Version:** `unruster 0.1.109`
+- **Command:** `unruster audit --gating-only` and `unruster dead-code`, from the repository root
+- **Row:** none: `crates::serve::pooled::Pooled::wants_client_input` and
+  `Pooled::wants_server_input` (`crates/serve/src/pooled.rs`) have no caller and are
+  not reported. `unruster callers wants_client_input` lists six call sites, every one a
+  `heuristic` match on a `Session`:
+  `crates::pg_vitess::router::session	.wants_client_input	heuristic	crates/pg_vitess/src/router.rs:322`
+- **Code:** two types with a method of one name, one of them called:
+  ```rust
+  pub struct Session; pub struct Pooled;
+  impl Session { pub fn wants_client_input(&self) -> bool { true } }
+  impl Pooled  { pub fn wants_client_input(&self) -> bool { true } } // no caller
+  fn run() {
+      let s = Session::new();          // the receiver's type is named here
+      if s.wants_client_input() {}     // credited to Session's and to Pooled's
+  }
+  ```
+- **Why it is wrong:** the receiver `s` is bound by `let mut s = Session::new(…)`
+  (`crates/pg_vitess/src/router.rs:250`), so its type is known from the constructor's
+  path, and the call can only be `Session::wants_client_input`. Crediting every method
+  of that name hides an unused one whenever a sibling type shares the name, which is
+  the usual case for two machines driven the same way (here the stage-1 session and
+  the pooled one). Where the receiver's type cannot be told, crediting all is right;
+  where a `let` names it with `Type::new(…)`, `Type { … }` or `: Type`, the call
+  resolves to that type.
+- **Waived meanwhile:** nothing (a miss). The two methods are kept: the binary calls
+  them in the next part of the work.
+- **Resolution (0.1.110):** dead-code types a method call's receiver when it is a local or parameter bound once in its fn with a certain type of the tree: `let s = Type::new(…)` where `new` returns `Self`/`Type`, `Type::open(…)?` returning a `Result`/`Option` of it, `Type { … }`, `let s: Type`, or `s: &Type`. When the type declares the method inherently, the call keeps only that type's method alive. Any other receiver still keeps every method of the name alive. Test: `a_call_on_a_local_of_known_type_keeps_only_that_types_method`.
+
+### 2026-12-08 #65 — error-swallows (effect): a failed `read_dir` inside a glob walk gates at 0.55, though "cannot read the directory" is the defined answer "no matches" (glibc `glob` without `GLOB_ERR`) — rdnf5   [fixed in 0.1.110]
+
+- **Version:** `unruster 0.1.109`
+- **Command:** `unruster audit --gating-only`, from `~/projects/rdnf5`
+- **Row:** `error-swallows	let-else-ok	0.55	io	crates::rdnf-conf::option::glob_nosort	crates/rdnf-conf/src/option.rs:316`
+- **Code:**
+
+  ```rust
+  /// glibc's `glob(pattern, GLOB_NOSORT)`, component by component.
+  fn glob_nosort(pattern: &str) -> Vec<PathBuf> {
+      // …
+      for dir in &paths {
+          let Ok(entries) = std::fs::read_dir(dir) else {
+              continue; // an unreadable directory matches nothing, as in glibc
+          };
+          for entry in entries.flatten() { /* fnmatch the name */ }
+      }
+      // …
+  }
+  ```
+
+- **Why it is wrong:** the function translates libdnf's `addFromFiles`, which calls
+  `glob(…, GLOB_MARK | GLOB_NOSORT, NULL, …)`: no `GLOB_ERR`, no error callback, so glibc skips a
+  directory it cannot open and the pattern simply matches fewer paths. The `Err` is not "the only
+  report of whether an external effect worked": no effect happened (a directory listing is a pure
+  read), and the empty result *is* the specified outcome, exactly like a parse cascade's fallback.
+  Every rewrite that keeps the behaviour (`match … Err(_) => {}`, `.into_iter().flatten()`) only
+  hides the same thing from the check. A read whose failure is a defined "nothing found" (listing
+  a directory for matches, `read_dir` in a search path) could rank below the gate, or the check
+  could recognise a `continue`/empty fallback inside a loop that collects matches.
+- **Waived meanwhile:** `// unruster: ok(error-swallows/let-else-ok) 2026-12-08 — glibc glob without GLOB_ERR skips unreadable directories — unruster FIELD_REPORTS 2026-12-08 #65`, above `crates/rdnf-conf/src/option.rs:316` in rdnf5.
+- **Resolution (0.1.110):** `let Ok(x) = read_dir(…)` (or `metadata`/`symlink_metadata`, as a fn or a method) whose `else` is a bare `continue` is benign `unlisted-skip`: a search skipping what it cannot list. It is hidden in `audit` and listed with `--include-logged`. Test: the swallows fixture's `glob_nosort`.
