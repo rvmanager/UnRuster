@@ -638,6 +638,106 @@ pub(crate) fn definition_for<'a>(
         .min_by_key(|set| set.len())
 }
 
+/// Where a file's `use` lines say a bare name comes from.
+#[derive(Debug, PartialEq, Eq)]
+enum ImportRoot {
+    /// `use crate::…`, `use self::…`, `use super::…`: this file's own crate.
+    Own,
+    /// `use other_crate::…`: the crate of that name.
+    Extern(String),
+}
+
+/// The root of the `use` that brings `name` into `f`, if one does. A
+/// rename (`use a::Value as V`) is keyed on what the file calls it.
+fn import_root(f: &ParsedFile, name: &str) -> Option<ImportRoot> {
+    fn walk(t: &syn::UseTree, root: Option<&str>, name: &str) -> Option<String> {
+        match t {
+            syn::UseTree::Path(p) => {
+                let seg = p.ident.to_string();
+                walk(&p.tree, Some(root.unwrap_or(&seg)), name)
+            }
+            syn::UseTree::Name(n) if n.ident == name => root.map(str::to_string),
+            syn::UseTree::Rename(r) if r.rename == name => root.map(str::to_string),
+            syn::UseTree::Group(g) => g.items.iter().find_map(|t| walk(t, root, name)),
+            _ => None,
+        }
+    }
+    struct V<'n>(&'n str, Option<String>);
+    impl<'ast> Visit<'ast> for V<'_> {
+        fn visit_item_use(&mut self, u: &'ast syn::ItemUse) {
+            if self.1.is_none() {
+                self.1 = walk(&u.tree, None, self.0);
+            }
+        }
+    }
+    let mut v = V(name, None);
+    v.visit_file(&f.ast);
+    let root = v.1?;
+    Some(match root.as_str() {
+        "crate" | "self" | "super" => ImportRoot::Own,
+        _ => ImportRoot::Extern(root),
+    })
+}
+
+/// The definition one site dispatches on, when two crates define an enum of
+/// the same name (FIELD_REPORTS 2026-12-09 #71). [`definition_for`] alone
+/// picks the smallest definition holding every variant the site names, and a
+/// site naming only `Int` then fits another crate's two-variant `Value` best:
+/// its own five-variant enum lost to a stranger that merely shares a variant.
+/// The site's own file says which one it means: a `use` of the name roots it
+/// in this crate or in a named one, and with no `use` an enum the site's own
+/// crate defines is the one in scope. Only when neither settles it does the
+/// smallest fit stand, and then among definitions in different crates the
+/// largest is taken: a guess must not be what lifts a row to the gate.
+pub(crate) fn definition_at<'a>(
+    files: &'a [ParsedFile],
+    enum_name: &str,
+    sets: &'a [Vec<String>],
+    site_file: &str,
+    covered: &[String],
+) -> Option<&'a Vec<String>> {
+    let defs: Vec<(String, &'a Vec<String>)> = files
+        .iter()
+        .flat_map(|f| {
+            let krate = crate::concepts::crate_of(&display_path(&f.path));
+            f.enums()
+                .iter()
+                .filter(|e| e.name == enum_name)
+                .map(move |e| (krate.clone(), &e.variants))
+                .collect::<Vec<_>>()
+        })
+        .filter(|(_, v)| covered.iter().all(|c| v.contains(c)))
+        .collect();
+    let crates: HashSet<&str> = defs.iter().map(|(k, _)| k.as_str()).collect();
+    if crates.len() < 2 {
+        return definition_for(sets, covered);
+    }
+    let own = crate::concepts::crate_of(site_file);
+    let root = files
+        .iter()
+        .find(|f| display_path(&f.path) == site_file)
+        .and_then(|f| import_root(f, enum_name));
+    // A package `rdnf-conf` is spelled `rdnf_conf` in a path; its directory
+    // is usually the package name.
+    let named = |k: &str, want: &str| {
+        std::path::Path::new(k)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.replace('-', "_") == want)
+    };
+    let pick = |keep: &dyn Fn(&str) -> bool| {
+        defs.iter()
+            .filter(|(k, _)| keep(k))
+            .map(|(_, v)| *v)
+            .min_by_key(|v| v.len())
+    };
+    let resolved = match &root {
+        Some(ImportRoot::Extern(c)) => pick(&|k| named(k, c)),
+        Some(ImportRoot::Own) | None => pick(&|k| k == own),
+    };
+    resolved.or_else(|| defs.iter().map(|(_, v)| *v).max_by_key(|v| v.len()))
+}
+
 /// Walk every file and collect the match / `matches!` sites that mention the enum.
 pub(crate) fn collect_sites(
     files: &[ParsedFile],
@@ -1212,7 +1312,7 @@ fn coverage_one(
     // that enum's variant count.
     let owned_union = variant_names.to_vec();
     let set_of = |s: &Site| -> Vec<String> {
-        definition_for(&sets, &s.variants)
+        definition_at(ctx.files, enum_name, &sets, &s.file, &s.variants)
             .cloned()
             .unwrap_or_else(|| owned_union.clone())
     };

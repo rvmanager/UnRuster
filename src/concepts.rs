@@ -1511,6 +1511,19 @@ pub fn clusters(corpus: &Corpus, kind: Option<Kind>) -> Vec<(f64, Vec<&ItemFact>
 pub fn run_counted(ctx: &AnalysisCtx, corpus: &Corpus, opts: &Opts) -> anyhow::Result<Counts> {
     let mut clusters: Vec<Cluster> = collect(corpus, opts.kind);
 
+    // Every member in a file a program wrote (`@generated`): the one
+    // declaration the row asks for is an edit nobody can make, and the next
+    // regeneration would lose a waiver written there. bindgen writes four
+    // accessors per C bitfield, so a struct of five one-bit fields is five of
+    // each (FIELD_REPORTS 2026-12-09 #72). Counted in the summary, not
+    // listed; a cluster with one hand-written member stays.
+    let generated = ctx.generated_files();
+    let in_generated = {
+        let n = clusters.len();
+        clusters.retain(|c| !c.members.iter().all(|m| generated.contains(&m.file)));
+        n - clusters.len()
+    };
+
     // `--changed-since` keeps a cluster when *any* member is in the changed
     // set: the finding is the duplication, and it can be acted on from either
     // end. Same rule `clones` uses, for the same reason.
@@ -1618,7 +1631,7 @@ pub fn run_counted(ctx: &AnalysisCtx, corpus: &Corpus, opts: &Opts) -> anyhow::R
         .collect::<Vec<_>>()
         .join(", ");
     ctx.out.summary(&format!(
-        "({} declaration(s) across {} cluster(s){}{}; {}{}; {} item(s) scanned{}{}; \
+        "({} declaration(s) across {} cluster(s){}{}{}; {}{}; {} item(s) scanned{}{}; \
          explain: concept-drift)",
         decls,
         clusters.len(),
@@ -1632,6 +1645,14 @@ pub fn run_counted(ctx: &AnalysisCtx, corpus: &Corpus, opts: &Opts) -> anyhow::R
         },
         if below > 0 {
             format!("; {} below --min-score {:.2}", below, opts.min_score)
+        } else {
+            String::new()
+        },
+        if in_generated > 0 {
+            format!(
+                "; {in_generated} cluster(s) wholly in generated file(s) not listed \
+                 (`@generated`: a program writes them and nobody edits them)"
+            )
         } else {
             String::new()
         },

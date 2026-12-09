@@ -33,7 +33,7 @@ use crate::ast::{line_of, pat_is_ok, scope_visits, trait_fn_span, ScopeTracker};
 use crate::context::AnalysisCtx;
 use crate::emit::{row, site};
 use crate::parallel_matches::{
-    collect_sites, definition_for, enum_sealed, variant_names_of, variant_sets_of, Site,
+    collect_sites, definition_at, enum_sealed, variant_names_of, variant_sets_of, Site,
 };
 use crate::parse::display_path;
 
@@ -281,7 +281,7 @@ fn diverge_one<'s>(
     let sets = variant_sets_of(ctx.files, enum_name);
     let owned_union = variant_names.to_vec();
     let total_for = |s: &Site| -> usize {
-        definition_for(&sets, &s.variants)
+        definition_at(ctx.files, enum_name, &sets, &s.file, &s.variants)
             .unwrap_or(&owned_union)
             .len()
     };

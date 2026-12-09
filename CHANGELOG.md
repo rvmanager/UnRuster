@@ -3,6 +3,18 @@
 One line per user-visible change, newest release first. A fix for a field
 report names its entry in `FIELD_REPORTS.md`.
 
+## 0.1.114 — 2026-12-09
+
+- enum-coverage, divergence: when two crates define an enum of the same
+  name, a site is scored against the one its file imports (`use crate::…`
+  or `use other_crate::…`), else the one its own crate defines; no longer
+  against whichever smallest definition happens to hold its variants. An
+  unresolvable choice takes the largest, so a guess never lifts a row to
+  the gate (FIELD_REPORTS 2026-12-09 #71).
+- concepts: a cluster whose every member is in an `@generated` file is
+  counted in the summary, not listed: bindgen's bitfield accessors are no
+  declarations anybody can merge (FIELD_REPORTS 2026-12-09 #72).
+
 ## 0.1.113 — 2026-12-09
 
 - error-swallows: a directory listing whose failure is read as "no entries"
