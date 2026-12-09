@@ -17095,9 +17095,11 @@ fn reported_option_defaults_and_propagations_do_not_gate_and_real_swallows_still
     // fallbacks that are an `Err`, #65's unlistable directory a glob skips,
     // #67's two removals on a path that returns the real error, #68's cache
     // a `try_` fn cannot open, #70's three other shapes of an unlistable
-    // directory read as empty.
+    // directory read as empty, #76's removal in `Drop` and two removals
+    // clearing the way for a create, #77's curl callback returning 0, #78's
+    // read handed on as absent, #79's terminal write.
     let all = ur_all(&["--root", SWALLOWS_FIXTURE, "error-swallows", "--top", "0"]);
-    assert!(all.contains("32 of these are benign"), "{all}");
+    assert!(all.contains("38 of these are benign"), "{all}");
     for f in [
         "unlink",
         "write_cache",
@@ -17105,6 +17107,11 @@ fn reported_option_defaults_and_propagations_do_not_gate_and_real_swallows_still
         "modules_in",
         "add_defaults_from_disk",
         "yaml_filenames",
+        "TmpGuard::drop",
+        "remove_any",
+        "write_cb",
+        "countme_flag",
+        "message",
     ] {
         assert!(
             rows.iter()
@@ -18031,4 +18038,30 @@ fn a_use_resolves_by_package_name_and_an_unsettled_site_makes_no_row() {
             .any(|l| l.contains("crates/wire/src/command.rs") && l.contains("3/4")),
         "the generated enum is still the one its own crate imports:\n{out}"
     );
+}
+
+/// FIELD_REPORTS 2026-12-09 #74: `libc::unlink(…)` reaches the `libc`
+/// crate's fn, never the tree's own `unlink`, however unique that name is
+/// here: a lead, not a resolution, and gone under `--min-confidence`.
+#[test]
+fn a_call_through_another_crates_path_is_no_resolved_caller() {
+    let out = ur_all(&["--root", SWALLOWS_FIXTURE, "callers", "unlink"]);
+    assert!(
+        out.lines()
+            .any(|l| l.starts_with("tmpfile\tlibc::unlink\theuristic\t")),
+        "{out}"
+    );
+    assert!(
+        out.lines().any(|l| l.contains("\tunlink\tresolved\t")),
+        "the tree's own calls stay resolved:\n{out}"
+    );
+    let sure = ur_all(&[
+        "--root",
+        SWALLOWS_FIXTURE,
+        "callers",
+        "unlink",
+        "--min-confidence",
+        "resolved",
+    ]);
+    assert!(!sure.contains("libc::unlink"), "{sure}");
 }

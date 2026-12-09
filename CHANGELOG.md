@@ -3,6 +3,23 @@
 One line per user-visible change, newest release first. A fix for a field
 report names its entry in `FIELD_REPORTS.md`.
 
+## 0.1.116 — 2026-12-09
+
+- callers, error-swallows: a call written through a path whose first
+  segment names nothing in the tree (`libc::unlink`) is not a call of the
+  tree's own `unlink`: `callers` shows it as `heuristic`, and #67's
+  cleanup-helper rule no longer breaks on it (FIELD_REPORTS 2026-12-09 #74).
+- validation-drift: a `cond.then_some(v)` / `cond.then(|| v)` that is the
+  fn's answer counts as a `return None` guard (FIELD_REPORTS 2026-12-09 #75).
+- error-swallows: four more benign families, hidden in `audit`:
+  `drop-cleanup` (a removal in `Drop::drop`), and `error-path-cleanup` now
+  also covers a removal helper each of whose calls clears the way for a
+  create or rename that propagates its failure (#76); `returns-sentinel`
+  for an `Err(_) => 0` arm in an `extern "C"` fn (#77); `passed-as-absent`
+  for an `.ok()` handed to a workspace fn taking an `Option` (#78);
+  `terminal-write` for a write to `stdout()`/`stderr()` that locks, writes
+  and flushes only (#79).
+
 ## 0.1.115 — 2026-12-09
 
 - enum-coverage, divergence: a `use other_crate::Name` is resolved by the

@@ -527,3 +527,85 @@ pub fn yaml_filenames(dir: &std::path::Path) -> Vec<String> {
     names.sort();
     names
 }
+
+/// FIELD_REPORTS 2026-12-09 #74: a C function called through its crate's
+/// path is not a call of the workspace's own `unlink` above; #67's rule still
+/// holds for it.
+pub fn tmpfile(buf: &mut [u8]) -> i32 {
+    let fd = unsafe { libc::mkstemp(buf.as_mut_ptr().cast()) };
+    unsafe { libc::unlink(buf.as_ptr().cast()) };
+    fd
+}
+
+/// FIELD_REPORTS 2026-12-09 #76: a temporary directory removed when its
+/// guard drops, and a target cleared for a create or rename that reports
+/// its own failure.
+pub struct TmpGuard(String);
+impl Drop for TmpGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn remove_any(path: &std::path::Path) {
+    if path.is_dir() {
+        let _ = std::fs::remove_dir_all(path);
+    } else {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+pub fn replace_repo(repodir: &str, tmp: &std::path::Path, dest: &std::path::Path) -> Result<(), String> {
+    remove_any(std::path::Path::new(repodir));
+    std::fs::create_dir_all(repodir).map_err(|e| format!("Cannot create directory: {e}"))?;
+    for entry in std::fs::read_dir(tmp).map_err(|e| e.to_string())?.flatten() {
+        let target = dest.join(entry.file_name());
+        if target.symlink_metadata().is_ok() {
+            remove_any(&target);
+        }
+        let temp = tmp.join(entry.file_name());
+        std::fs::rename(&temp, &target).map_err(|e| format!("Cannot rename: {e}"))?;
+    }
+    Ok(())
+}
+
+/// FIELD_REPORTS 2026-12-09 #77: returning 0 is how a write callback tells
+/// curl the write failed.
+pub unsafe extern "C" fn write_cb(ptr: *mut u8, size: usize, nmemb: usize, data: *mut Xfer) -> usize {
+    let xfer = unsafe { &mut *data };
+    let bytes = unsafe { std::slice::from_raw_parts(ptr, size * nmemb) };
+    match xfer.file.write_all(bytes) {
+        Ok(()) => nmemb,
+        Err(_) => 0,
+    }
+}
+
+/// FIELD_REPORTS 2026-12-09 #78: a missing cookie is read as absent by a
+/// fn that takes an `Option`, which keeps the defaults.
+fn read_cookie(text: Option<&str>, values: &mut [i64; 3]) {
+    if let Some(t) = text {
+        values[0] = t.len() as i64;
+    }
+}
+
+pub fn countme_flag(fname: &str) -> [i64; 3] {
+    let mut values = [0; 3];
+    read_cookie(std::fs::read_to_string(fname).ok().as_deref(), &mut values);
+    values
+}
+
+/// FIELD_REPORTS 2026-12-09 #79: a progress meter's terminal output, as
+/// `writeln!(stdout)` is.
+pub fn message(to_stdout: bool, msg: &str) {
+    let _ = if to_stdout {
+        let mut out = std::io::stdout().lock();
+        out.write_all(msg.as_bytes()).and_then(|()| out.flush())
+    } else {
+        let mut err = std::io::stderr().lock();
+        err.write_all(msg.as_bytes()).and_then(|()| err.flush())
+    };
+}
+
+pub struct Xfer {
+    file: std::fs::File,
+}

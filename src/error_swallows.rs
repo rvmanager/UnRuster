@@ -629,6 +629,13 @@ struct SwallowVisitor<'a> {
     /// Fns called only as statements of blocks that return `Err`. See
     /// [`cleanup_helpers`].
     cleanup: &'a HashSet<String>,
+    /// Source lines of every `fn drop` in an `impl Drop for …` of this file.
+    drop_bodies: Vec<(usize, usize)>,
+    /// Workspace fn name → the argument positions every declaration of the
+    /// name types `Option<…>`.
+    option_args: &'a std::collections::HashMap<String, Vec<usize>>,
+    /// Method spans of `.ok()` calls passed as such an argument.
+    passed_absent: HashSet<(usize, usize)>,
     hits: Vec<Hit>,
 }
 
@@ -1636,6 +1643,11 @@ impl<'ast, 'a> Visit<'ast> for SwallowVisitor<'a> {
                 Some("unlisted-skip")
             } else if matches!(k, ".ok" | ".err") && self.is_propagated(&e.method) {
                 Some("propagated")
+            } else if k == ".ok" && {
+                let s = e.method.span().start();
+                self.passed_absent.contains(&(s.line, s.column))
+            } {
+                Some("passed-as-absent")
             } else if k == ".ok" && self.closure_tail.last().copied().unwrap_or(false) {
                 Some("combinator-ok")
             } else {
@@ -1658,6 +1670,29 @@ impl<'ast, 'a> Visit<'ast> for SwallowVisitor<'a> {
         self.closure_tail.pop();
     }
 
+    fn visit_expr_call(&mut self, c: &'ast syn::ExprCall) {
+        // `read_cookie(fs::read_to_string(p).ok().as_deref(), …)` hands the
+        // failure on as an absent value to a fn that takes one: the callee's
+        // `None` arm is the defined answer (FIELD_REPORTS 2026-12-09 #78).
+        if let syn::Expr::Path(p) = peel_grouping(&c.func) {
+            let positions = p
+                .path
+                .segments
+                .last()
+                .and_then(|s| self.option_args.get(&s.ident.to_string()));
+            if let Some(positions) = positions {
+                for (i, a) in c.args.iter().enumerate() {
+                    if positions.contains(&i) {
+                        if let Some(at) = ok_passed_as_is(a) {
+                            self.passed_absent.insert(at);
+                        }
+                    }
+                }
+            }
+        }
+        visit::visit_expr_call(self, c);
+    }
+
     fn visit_expr_match(&mut self, e: &'ast syn::ExprMatch) {
         for arm in &e.arms {
             if pat_is_err_swallow(&arm.pat) {
@@ -1676,7 +1711,17 @@ impl<'ast, 'a> Visit<'ast> for SwallowVisitor<'a> {
                 } else {
                     "match-err-wild"
                 };
-                self.record(kind, line, &e.expr);
+                let at = e.match_token.span.start();
+                // `Err(_) => 0` in curl's write callback: an `extern "C"` fn
+                // reports failure by what it returns, and returning fewer
+                // bytes is how curl learns of it (FIELD_REPORTS 2026-12-09 #77).
+                let benign = (arm_is_sentinel(&arm.body)
+                    && self
+                        .options
+                        .nullary_locals
+                        .in_extern_fn((at.line, at.column)))
+                .then_some("returns-sentinel");
+                self.record_tagged(kind, line, benign, &e.expr, false);
                 break; // one report per match site
             }
         }
@@ -1797,8 +1842,15 @@ impl<'ast, 'a> Visit<'ast> for SwallowVisitor<'a> {
         };
         if is_wild {
             if let Some(init) = &l.init {
+                let line = line_of(&l.let_token);
                 let benign = if is_infallible_write(&init.expr) {
                     Some("infallible-write")
+                } else if is_terminal_write(&init.expr) {
+                    // `stdout().lock().write_all(msg).and_then(|()| out.flush())`
+                    // is the terminal `writeln!(stdout)` writes, which is
+                    // already hidden: nobody to report a failure to
+                    // (FIELD_REPORTS 2026-12-09 #79).
+                    Some("terminal-write")
                 } else if matches!(peel_grouping(&init.expr), syn::Expr::Try(_)) {
                     // `let _ = call().map_err(..)?;` — the `?` sent the error
                     // to the caller; `let _` drops only the success value
@@ -1816,10 +1868,20 @@ impl<'ast, 'a> Visit<'ast> for SwallowVisitor<'a> {
                     // error: best-effort cleanup, whose own failure would
                     // only replace the cause (FIELD_REPORTS 2026-12-08 #67).
                     Some("error-path-cleanup")
+                } else if is_removal(&init.expr)
+                    && self
+                        .drop_bodies
+                        .iter()
+                        .any(|&(a, b)| (a..=b).contains(&line))
+                {
+                    // A guard removing its temporary in `Drop::drop`: there
+                    // is no caller to report to, and the real outcome was
+                    // already returned (FIELD_REPORTS 2026-12-09 #76).
+                    Some("drop-cleanup")
                 } else {
                     None
                 };
-                self.record_tagged("let-_", line_of(&l.let_token), benign, &init.expr, false);
+                self.record_tagged("let-_", line, benign, &init.expr, false);
             }
         }
         visit::visit_local(self, l);
@@ -1943,12 +2005,29 @@ fn block_returns_err(b: &syn::Block) -> bool {
 /// passes its error on (`|e| { unlink(&tmp); e }`): cleanup helpers, whose
 /// discarded removals are part of the error path (#67).
 fn cleanup_helpers(files: &[crate::parse::ParsedFile]) -> HashSet<String> {
-    #[derive(Default)]
     struct V {
         total: std::collections::HashMap<String, usize>,
         in_err: std::collections::HashMap<String, usize>,
         /// Inside a closure that hands back the error it was given.
         error_closure: usize,
+        /// The tree's own names a path may start with: modules, packages.
+        roots: HashSet<String>,
+    }
+    /// The bare name a path calls, unless the path is written through
+    /// another crate (`libc::unlink`), which can never reach the tree's
+    /// own `unlink` (FIELD_REPORTS 2026-12-09 #74).
+    fn own_name(p: &syn::Path, roots: &HashSet<String>) -> Option<String> {
+        let last = p.segments.last()?.ident.to_string();
+        if p.segments.len() > 1 {
+            let first = p.segments[0].ident.to_string();
+            let outside = !matches!(first.as_str(), "crate" | "self" | "super" | "Self")
+                && first.starts_with(|c: char| c.is_ascii_lowercase())
+                && !roots.contains(&first);
+            if outside {
+                return None;
+            }
+        }
+        Some(last)
     }
     /// `|e: String, …| { …; e }`: a closure whose tail is a parameter named
     /// as an error, an error handler that passes the failure on.
@@ -1976,10 +2055,10 @@ fn cleanup_helpers(files: &[crate::parse::ParsedFile]) -> HashSet<String> {
                 matches!(pat, syn::Pat::Ident(id) if id.ident == name)
             })
     }
-    fn callee(e: &syn::Expr) -> Option<String> {
+    fn callee(e: &syn::Expr, roots: &HashSet<String>) -> Option<String> {
         match peel_grouping(e) {
             syn::Expr::Call(c) => match peel_grouping(&c.func) {
-                syn::Expr::Path(p) => p.path.segments.last().map(|s| s.ident.to_string()),
+                syn::Expr::Path(p) => own_name(&p.path, roots),
                 _ => None,
             },
             _ => None,
@@ -1990,7 +2069,41 @@ fn cleanup_helpers(files: &[crate::parse::ParsedFile]) -> HashSet<String> {
             if self.error_closure > 0 || block_returns_err(b) {
                 for st in &b.stmts {
                     if let syn::Stmt::Expr(e, Some(_)) = st {
-                        if let Some(name) = callee(e) {
+                        if let Some(name) = callee(e, &self.roots) {
+                            *self.in_err.entry(name).or_default() += 1;
+                        }
+                    }
+                }
+            } else {
+                // `remove_any(&dir); DirBuilder::new().create(&dir).map_err(…)?;`
+                // clears the way for a create or rename whose own failure is
+                // propagated: a removal that failed is still reported, by the
+                // next step (FIELD_REPORTS 2026-12-09 #76). Also when the
+                // removal sits in an `if` with no `else` just before it, and
+                // past `let`s that only name the next step's paths.
+                for (i, st) in b.stmts.iter().enumerate() {
+                    let cleared = b.stmts[i + 1..]
+                        .iter()
+                        .find(|n| !matches!(n, syn::Stmt::Local(_)) || recreates_or_fails(n))
+                        .is_some_and(recreates_or_fails);
+                    if !cleared {
+                        continue;
+                    }
+                    let calls: Vec<&syn::Expr> = match st {
+                        syn::Stmt::Expr(syn::Expr::If(x), _) if x.else_branch.is_none() => x
+                            .then_branch
+                            .stmts
+                            .iter()
+                            .filter_map(|s| match s {
+                                syn::Stmt::Expr(e, Some(_)) => Some(e),
+                                _ => None,
+                            })
+                            .collect(),
+                        syn::Stmt::Expr(e, Some(_)) => vec![e],
+                        _ => Vec::new(),
+                    };
+                    for e in calls {
+                        if let Some(name) = callee(e, &self.roots) {
                             *self.in_err.entry(name).or_default() += 1;
                         }
                     }
@@ -2000,8 +2113,8 @@ fn cleanup_helpers(files: &[crate::parse::ParsedFile]) -> HashSet<String> {
         }
         fn visit_expr_call(&mut self, c: &'ast syn::ExprCall) {
             if let syn::Expr::Path(p) = peel_grouping(&c.func) {
-                if let Some(s) = p.path.segments.last() {
-                    *self.total.entry(s.ident.to_string()).or_default() += 1;
+                if let Some(name) = own_name(&p.path, &self.roots) {
+                    *self.total.entry(name).or_default() += 1;
                 }
             }
             visit::visit_expr_call(self, c);
@@ -2014,13 +2127,18 @@ fn cleanup_helpers(files: &[crate::parse::ParsedFile]) -> HashSet<String> {
         }
         fn visit_expr_path(&mut self, p: &'ast syn::ExprPath) {
             // A fn passed by name may run anywhere.
-            if let Some(s) = p.path.segments.last() {
-                *self.total.entry(s.ident.to_string()).or_default() += 1;
+            if let Some(name) = own_name(&p.path, &self.roots) {
+                *self.total.entry(name).or_default() += 1;
             }
             visit::visit_expr_path(self, p);
         }
     }
-    let mut v = V::default();
+    let mut v = V {
+        total: Default::default(),
+        in_err: Default::default(),
+        error_closure: 0,
+        roots: tree_roots(files),
+    };
     for f in files {
         v.visit_file(&f.ast);
     }
@@ -2034,6 +2152,79 @@ fn cleanup_helpers(files: &[crate::parse::ParsedFile]) -> HashSet<String> {
         })
         .map(|(name, _)| name)
         .collect()
+}
+
+/// The names a path written in the tree may start with and still mean the
+/// tree's own item: every module (file-derived or inline `mod`), every
+/// package name, hyphens as underscores. A first segment outside this set,
+/// such as `libc` or `std`, is another crate.
+fn tree_roots(files: &[crate::parse::ParsedFile]) -> HashSet<String> {
+    struct Mods<'r>(&'r mut HashSet<String>);
+    impl<'ast> Visit<'ast> for Mods<'_> {
+        fn visit_item_mod(&mut self, m: &'ast syn::ItemMod) {
+            self.0.insert(m.ident.to_string());
+            visit::visit_item_mod(self, m);
+        }
+    }
+    let mut roots = HashSet::new();
+    for f in files {
+        roots.extend(f.module.split("::").map(|s| s.replace('-', "_")));
+        if let Some(p) = crate::parse::crate_name_of(&f.path) {
+            roots.insert(p.replace('-', "_"));
+        }
+        Mods(&mut roots).visit_file(&f.ast);
+    }
+    roots
+}
+
+/// A statement that creates or renames a path and propagates its failure
+/// with `?`: `fs::rename(a, b).map_err(…)?;`, `DirBuilder::new().create(d)?;`.
+fn recreates_or_fails(st: &syn::Stmt) -> bool {
+    const CREATES: &[&str] = &[
+        "create",
+        "create_dir",
+        "create_dir_all",
+        "create_new",
+        "rename",
+        "write",
+        "copy",
+        "symlink",
+        "hard_link",
+        "persist",
+    ];
+    #[derive(Default)]
+    struct V {
+        tried: bool,
+        creates: bool,
+    }
+    impl<'ast> Visit<'ast> for V {
+        fn visit_expr_try(&mut self, t: &'ast syn::ExprTry) {
+            self.tried = true;
+            visit::visit_expr_try(self, t);
+        }
+        fn visit_expr_method_call(&mut self, m: &'ast syn::ExprMethodCall) {
+            self.creates |= CREATES.contains(&m.method.to_string().as_str());
+            visit::visit_expr_method_call(self, m);
+        }
+        fn visit_expr_call(&mut self, c: &'ast syn::ExprCall) {
+            if let syn::Expr::Path(p) = peel_grouping(&c.func) {
+                self.creates |= p
+                    .path
+                    .segments
+                    .last()
+                    .is_some_and(|s| CREATES.contains(&s.ident.to_string().as_str()));
+            }
+            visit::visit_expr_call(self, c);
+        }
+        fn visit_expr_closure(&mut self, _: &'ast syn::ExprClosure) {}
+    }
+    let mut v = V::default();
+    match st {
+        syn::Stmt::Expr(e, _) => v.visit_expr(e),
+        syn::Stmt::Local(l) => v.visit_local(l),
+        _ => return false,
+    }
+    v.tried && v.creates
 }
 
 /// `read_dir(d)`, or it under `.map(…)` calls only: the `Err` of the listing
@@ -2101,6 +2292,11 @@ fn returns_a_sentinel(els: &syn::Expr) -> bool {
     let Some(value) = ret.expr.as_deref().map(peel_grouping) else {
         return false;
     };
+    is_sentinel(value)
+}
+
+/// A failure sentinel: a literal, a null pointer, or a SCREAMING constant.
+fn is_sentinel(e: &syn::Expr) -> bool {
     fn sentinel(e: &syn::Expr) -> bool {
         match peel_grouping(e) {
             syn::Expr::Lit(_) => true,
@@ -2117,7 +2313,145 @@ fn returns_a_sentinel(els: &syn::Expr) -> bool {
             _ => false,
         }
     }
-    sentinel(value)
+    sentinel(e)
+}
+
+/// A match arm whose value is a failure sentinel: `0`, `{ -1 }`,
+/// `return ptr::null_mut()`.
+fn arm_is_sentinel(body: &syn::Expr) -> bool {
+    match peel_grouping(body) {
+        syn::Expr::Block(b) => match b.block.stmts.as_slice() {
+            [syn::Stmt::Expr(e, _)] => arm_is_sentinel(e),
+            _ => false,
+        },
+        syn::Expr::Return(r) => r.expr.as_deref().is_some_and(is_sentinel),
+        e => is_sentinel(e),
+    }
+}
+
+/// The span of an `.ok()` passed on as is, or through `.as_deref()` /
+/// `.as_ref()`: `read(p).ok()`, `read(p).ok().as_deref()`.
+fn ok_passed_as_is(a: &syn::Expr) -> Option<(usize, usize)> {
+    match peel_grouping(a) {
+        syn::Expr::MethodCall(m) if m.method == "ok" && m.args.is_empty() => {
+            let s = m.method.span().start();
+            Some((s.line, s.column))
+        }
+        syn::Expr::MethodCall(m)
+            if (m.method == "as_deref" || m.method == "as_ref") && m.args.is_empty() =>
+        {
+            ok_passed_as_is(&m.receiver)
+        }
+        _ => None,
+    }
+}
+
+/// Workspace fn name → the argument positions that every declaration of
+/// that name types `Option<…>` (receivers not counted).
+fn option_args(
+    files: &[crate::parse::ParsedFile],
+) -> std::collections::HashMap<String, Vec<usize>> {
+    struct V(std::collections::HashMap<String, Vec<usize>>);
+    impl<'ast> Visit<'ast> for V {
+        fn visit_signature(&mut self, sig: &'ast syn::Signature) {
+            let positions: Vec<usize> = sig
+                .inputs
+                .iter()
+                .filter(|a| matches!(a, syn::FnArg::Typed(_)))
+                .enumerate()
+                .filter(|(_, a)| match a {
+                    syn::FnArg::Typed(t) => matches!(&*t.ty, syn::Type::Path(p)
+                        if p.path.segments.last().is_some_and(|s| s.ident == "Option")),
+                    syn::FnArg::Receiver(_) => false,
+                })
+                .map(|(i, _)| i)
+                .collect();
+            self.0
+                .entry(sig.ident.to_string())
+                .and_modify(|seen| seen.retain(|i| positions.contains(i)))
+                .or_insert(positions);
+        }
+    }
+    let mut v = V(Default::default());
+    for f in files {
+        v.visit_file(&f.ast);
+    }
+    v.0.retain(|_, p| !p.is_empty());
+    v.0
+}
+
+/// Source lines of each `fn drop` in an `impl Drop for …`.
+fn drop_bodies(file: &syn::File) -> Vec<(usize, usize)> {
+    struct V(Vec<(usize, usize)>);
+    impl<'ast> Visit<'ast> for V {
+        fn visit_item_impl(&mut self, i: &'ast syn::ItemImpl) {
+            let is_drop = i
+                .trait_
+                .as_ref()
+                .is_some_and(|(_, p, _)| p.segments.last().is_some_and(|s| s.ident == "Drop"));
+            if is_drop {
+                for it in &i.items {
+                    if let syn::ImplItem::Fn(f) = it {
+                        if f.sig.ident == "drop" {
+                            let sp = syn::spanned::Spanned::span(f);
+                            self.0.push((sp.start().line, sp.end().line));
+                        }
+                    }
+                }
+            }
+            visit::visit_item_impl(self, i);
+        }
+    }
+    let mut v = V(Vec::new());
+    v.visit_file(file);
+    v.0
+}
+
+/// A write to the terminal and nothing else: the expression calls
+/// `stdout()`/`stderr()` and otherwise only locks, writes and flushes
+/// (`stdout().lock().write_all(m).and_then(|()| out.flush())`).
+fn is_terminal_write(init: &syn::Expr) -> bool {
+    #[derive(Default)]
+    struct V {
+        terminal: bool,
+        other: bool,
+    }
+    impl<'ast> Visit<'ast> for V {
+        fn visit_expr_call(&mut self, c: &'ast syn::ExprCall) {
+            match peel_grouping(&c.func) {
+                syn::Expr::Path(p)
+                    if p.path
+                        .segments
+                        .last()
+                        .is_some_and(|s| s.ident == "stdout" || s.ident == "stderr") =>
+                {
+                    self.terminal = true
+                }
+                _ => self.other = true,
+            }
+            visit::visit_expr_call(self, c);
+        }
+        fn visit_expr_method_call(&mut self, m: &'ast syn::ExprMethodCall) {
+            const TERMINAL: &[&str] = &[
+                "lock",
+                "write_all",
+                "write",
+                "write_fmt",
+                "flush",
+                "and_then",
+                "as_bytes",
+                "as_str",
+                "as_ref",
+            ];
+            if !TERMINAL.contains(&m.method.to_string().as_str()) {
+                self.other = true;
+            }
+            visit::visit_expr_method_call(self, m);
+        }
+    }
+    let mut v = V::default();
+    v.visit_expr(init);
+    v.terminal && !v.other
 }
 
 /// Does a hit survive the `--include-*` filters for its benign family?
@@ -2142,7 +2476,10 @@ fn benign_kept(benign: Option<&str>, opts: SwallowOpts) -> bool {
         | Some("converts-to-err")
         | Some("unlisted-skip")
         | Some("error-path-cleanup")
-        | Some("cache-miss") => opts.include_logged,
+        | Some("cache-miss")
+        | Some("drop-cleanup")
+        | Some("passed-as-absent")
+        | Some("terminal-write") => opts.include_logged,
         _ => true,
     }
 }
@@ -2196,6 +2533,7 @@ pub fn run_counted(ctx: &AnalysisCtx, opts: SwallowOpts) -> anyhow::Result<Count
     let diverging = diverging_fns(files);
     let pure = PureFns::build(files, ctx.sem);
     let cleanup = cleanup_helpers(files);
+    let option_args = option_args(files);
     for f in files {
         let (option_params, reactive) = file_option_names(&f.ast);
         let nullary_locals = LocalBindings::of(&f.ast);
@@ -2217,6 +2555,9 @@ pub fn run_counted(ctx: &AnalysisCtx, opts: SwallowOpts) -> anyhow::Result<Count
             uses: ctx.sem.uses_for(&f.path),
             err_blocks: Vec::new(),
             cleanup: &cleanup,
+            drop_bodies: drop_bodies(&f.ast),
+            option_args: &option_args,
+            passed_absent: HashSet::new(),
             hits: Vec::new(),
         };
         v.visit_file(&f.ast);
@@ -2344,8 +2685,9 @@ pub fn run_counted(ctx: &AnalysisCtx, opts: SwallowOpts) -> anyhow::Result<Count
                  fallbacks, fallbacks built from the error, fallbacks that exit, \
                  failure sentinels an extern fn returns, fallbacks that are an `Err`, \
                  directories that cannot be listed, read as having no entries, temporaries removed on a path \
-                 that returns the real error, caches a `try_`/`cached` fn cannot open and \
-                 answers without, infallible writes) and are \
+                 that returns the real error or in `Drop`, caches a `try_`/`cached` fn \
+                 cannot open and answers without, reads handed on as absent to a fn \
+                 taking an `Option`, terminal writes, infallible writes) and are \
                  hidden in `audit`",
                 benign_shown
             )

@@ -138,6 +138,10 @@ struct Current {
     public: bool,
     calls: std::collections::BTreeSet<String>,
     tail_ifs: std::collections::BTreeSet<(usize, usize)>,
+    /// `cond.then_some(v)` / `cond.then(|| v)` calls that are the fn's
+    /// answer, by method span: `if cond { Some(v) } else { None }` as an
+    /// expression (FIELD_REPORTS 2026-12-09 #75).
+    tail_thens: std::collections::BTreeSet<(usize, usize)>,
     params: Vec<(String, String)>,
     /// Local or parameter name → the parameters its value came from.
     tainted: BTreeMap<String, std::collections::BTreeSet<(String, String)>>,
@@ -174,6 +178,10 @@ impl Collector<'_> {
         let qpath = self.scope.qualify(&name);
         let mut tail_ifs = std::collections::BTreeSet::new();
         tail_ifs_of_block(block, &mut tail_ifs);
+        let mut tail_thens = std::collections::BTreeSet::new();
+        if let Some(syn::Stmt::Expr(e, None)) = block.stmts.last() {
+            tail_thens_of(e, &mut tail_thens);
+        }
         let params: Vec<(String, String)> = sig
             .inputs
             .iter()
@@ -196,6 +204,7 @@ impl Collector<'_> {
             public,
             calls: std::collections::BTreeSet::new(),
             tail_ifs,
+            tail_thens,
             params,
             tainted,
             sql_read: false,
@@ -453,6 +462,38 @@ fn tail_ifs_of(e: &syn::Expr, out: &mut std::collections::BTreeSet<(usize, usize
     }
 }
 
+/// The `bool::then_some` / `bool::then` calls that are this expression's
+/// value, through blocks, `if` branches and `match` arms: the fn answers
+/// `None` when the condition fails, which is the guard
+/// `if !cond { return None }` spelled as an expression (#75).
+fn tail_thens_of(e: &syn::Expr, out: &mut std::collections::BTreeSet<(usize, usize)>) {
+    match crate::ast::peel_expr(e) {
+        syn::Expr::MethodCall(m) if m.method == "then_some" || m.method == "then" => {
+            let s = m.method.span().start();
+            out.insert((s.line, s.column));
+        }
+        syn::Expr::Block(b) => {
+            if let Some(syn::Stmt::Expr(e, None)) = b.block.stmts.last() {
+                tail_thens_of(e, out);
+            }
+        }
+        syn::Expr::If(i) => {
+            if let Some(syn::Stmt::Expr(e, None)) = i.then_branch.stmts.last() {
+                tail_thens_of(e, out);
+            }
+            if let Some((_, els)) = &i.else_branch {
+                tail_thens_of(els, out);
+            }
+        }
+        syn::Expr::Match(m) => {
+            for arm in &m.arms {
+                tail_thens_of(&arm.body, out);
+            }
+        }
+        _ => {}
+    }
+}
+
 /// Does this block do nothing but leave the function empty-handed?
 ///
 /// `return Err(…)`, `bail!(…)`, `return None`, or any of those as the block's
@@ -553,6 +594,21 @@ impl<'ast> Visit<'ast> for Collector<'_> {
 
     fn visit_expr_method_call(&mut self, e: &'ast syn::ExprMethodCall) {
         self.call(e.method.to_string());
+        if e.method == "then_some" || e.method == "then" {
+            let s = e.method.span().start();
+            if self
+                .current
+                .last()
+                .is_some_and(|c| c.tail_thens.contains(&(s.line, s.column)))
+            {
+                self.hit(
+                    "guard-return-none",
+                    line_of_span(e.method.span()),
+                    Some(&e.receiver),
+                    None,
+                );
+            }
+        }
         if matches!(&*e.receiver, syn::Expr::Path(p) if p.path.is_ident("self")) {
             if let Some(c) = self.current.last_mut() {
                 c.own_calls.insert(e.method.to_string());
@@ -1206,6 +1262,27 @@ mod tests {
         );
         let t = sites_of("fn f(v: &[u8], i: usize) -> Option<u8> { if i >= v.len() { None } else { Some(v[i]) } }");
         assert_eq!(t.len(), 1, "the expression form counts too");
+    }
+
+    #[test]
+    fn a_then_some_answer_counts_as_a_return_none_guard() {
+        let s = sites_of(
+            "fn f(n: i64, w: W) -> Option<i64> { match w { W::A => (0..=9).contains(&n).then_some(n), W::B => Some(n) } }",
+        );
+        assert_eq!(
+            s.iter().map(|x| x.kind).collect::<Vec<_>>(),
+            ["guard-return-none"]
+        );
+        // Not the fn's answer: a filter inside a closure decides nothing the
+        // fn refuses.
+        let t = sites_of(
+            "fn f(v: &[i64]) -> Option<i64> { let w: Vec<_> = v.iter().filter_map(|n| (*n > 0).then_some(*n)).collect(); w.first().copied() }",
+        );
+        assert!(
+            t.is_empty(),
+            "{:?}",
+            t.iter().map(|x| x.kind).collect::<Vec<_>>()
+        );
     }
 
     #[test]

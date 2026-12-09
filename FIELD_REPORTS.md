@@ -1701,3 +1701,171 @@ String`: a certbot command for a lineage and its domains, a dnf `baseurl` list f
 - **Why it is wrong:** every match is exhaustive over the enum its file imports, as rustc proves. The rows passed under 0.1.113 on the same code: this is #71's resolution regressing here. Its rule "`use other_crate::…` picks the crate whose directory is that name" misses whenever the package name is not the directory's (`fleetpicket_state` → `crates/state`, the usual layout of a workspace with prefixed package names); the fallback "the largest" then picks the generated four-variant enum, which is what lifts the row to the gate — the opposite of "a guess cannot lift a row". Expected: map a `use` path's first segment to its crate by the package names in the workspace's `Cargo.toml`s (underscored), not by directory names; and when the name still cannot be settled, take the *smallest* candidate (or none), so that an unresolved guess can only lower a score, never raise it. A definition in an `@generated` file should not be the one a hand-written import is scored against when a hand-written one of the name exists.
 - **Waived meanwhile:** the six `--suggest-waivers` lines above the rows' sites, reason naming this report.
 - **Resolution (0.1.115):** the first segment of a `use` path is matched against each definition's package name (the nearest `Cargo.toml`'s `[package] name`, hyphens as underscores), and against its directory only when no manifest names one. Within the resolved crate a hand-written definition outranks an `@generated` one. A site that neither a `use` nor its own crate settles is now read as exhaustive over its own variants and makes no row: neither the smallest (#71) nor the largest (#73) candidate is safe, so an unsettled guess can no longer produce a row at all. fleetpicket's six rows are gone (6 gating → 0 on a copy with the waivers stripped); rdnf5 stays clean. Test: `a_use_resolves_by_package_name_and_an_unsettled_site_makes_no_row`.
+
+### 2026-12-09 #74 — callers / error-swallows (effect): a path-qualified `libc::unlink(…)` in another crate is resolved as a call of the workspace fn `unlink`, which undoes #67's `error-path-cleanup` and lifts it back to 0.90 — rdnf5   [fixed in 0.1.116]
+
+- **Version:** `unruster 0.1.115`
+- **Command:** `unruster audit --gating-only`, from `~/projects/rdnf5`; `unruster callers unlink`
+- **Row:** `error-swallows	let-_	0.90	mutation	crates::rdnf-solv::sack::unlink	crates/rdnf-solv/src/sack.rs:233`, and in `callers unlink`: `crates::rdnf-repo::remote::imp::tmpfile	libc::unlink	resolved	crates/rdnf-repo/src/remote.rs:229`
+- **Code:** `crates/rdnf-solv/src/sack.rs` is unchanged since #67 (whose fix took this row to 0.30); a new file in another crate calls the C function:
+
+  ```rust
+  // crates/rdnf-repo/src/remote.rs (crate rdnf-repo, which does not depend on rdnf-solv)
+  let fd = unsafe { libc::mkstemp(buf.as_mut_ptr().cast()) };
+  // …
+  unsafe { libc::unlink(buf.as_ptr().cast()) };
+
+  // crates/rdnf-solv/src/sack.rs
+  fn unlink(path: &str) {
+      let _ = std::fs::remove_file(path);
+  }
+  ```
+
+- **Why it is wrong:** `libc::unlink` names the `libc` crate's extern fn; it cannot reach a private fn of `rdnf-solv` (private, and not a dependency of `rdnf-repo`). Counting it as a caller makes `sack::unlink` "called outside an error path", so #67's rule no longer applies and the row gates again. A call whose path's first segment is an external crate (`libc::`, `std::`, a dependency in Cargo.toml) should not resolve to a workspace item, and a private fn cannot be called from another crate at all.
+- **Waived meanwhile:** the waiver `--suggest-waivers` prints, reason `cleanup after a failed cache write, as libdnf ignores unlink — unruster FIELD_REPORTS 2026-12-09 #74`, above `crates/rdnf-solv/src/sack.rs:233` in rdnf5.
+- **Resolution (0.1.116):** a call path whose first segment is lower-case and names no module, inline `mod` or package of the tree (`libc::`, `std::`) is another crate's item. `callers` shows such a site as `heuristic` (dropped under `--min-confidence resolved`), and `error-swallows`' cleanup-helper count no longer counts it as a call of the tree's own `unlink`, so #67's rule holds again: rdnf5's `sack.rs:233` is back at 0.30. Tests: the swallows fixture's `tmpfile`, `a_call_through_another_crates_path_is_no_resolved_caller`.
+
+### 2026-12-09 #75 — validation-drift: a parser that validates with `cond.then_some(v)` and `.ok()?` is the "unchecked sibling" among parsers that write `if … { return None; }` — rdnf5   [fixed in 0.1.116]
+
+- **Version:** `unruster 0.1.115`
+- **Command:** `unruster audit --gating-only`, from `~/projects/rdnf5`
+- **Row:** `validation-drift	0.79	crates::rdnf-conf::option::*parse*	crates/rdnf-conf/src/option.rs:127	crates::rdnf-conf::option::parse_stream_int	crates::rdnf-conf::option::parse_stod  crates::rdnf-conf::option::parse_seconds  crates::rdnf-conf::option::parse_stod_integer`
+- **Code:** `crates/rdnf-conf/src/option.rs:125-151` (unchanged; this row did not gate under 0.1.114):
+
+  ```rust
+  fn parse_stream_int(text: &str, width: Width) -> Option<i64> {
+      // …sign and digits…
+      let magnitude: u64 = digits[..len].parse().ok()?;          // no digits: None
+      match width {
+          Width::I32 => {
+              let v = if negative { -i64::try_from(magnitude).ok()? } else { i64::try_from(magnitude).ok()? };
+              (I32.0..=I32.1).contains(&v).then_some(v)             // out of range: None
+          }
+          Width::U32 => {
+              let m = u32::try_from(magnitude).ok()?;               // too large: None
+              Some(i64::from(if negative { m.wrapping_neg() } else { m }))
+          }
+      }
+  }
+  // the sibling it is compared with:
+  fn parse_stod_integer(text: &str) -> Option<(i64, usize)> {
+      // …
+      if len == 0 { return None; }
+      // …
+  }
+  ```
+
+- **Why it is wrong:** the function checks more than its siblings (no digits, overflow, the `int32` range), all deciding what it accepts; it spells the range guard as `cond.then_some(v)`, the expression form of `if cond { Some(v) } else { None }`, which the check already counts in its `if … { Err(e) } else { Ok(v) }` form. `bool::then_some`/`then` as a function's tail (and `filter(|v| range.contains(v))`) could count as a guard; with that, this cohort has no unchecked member.
+- **Waived meanwhile:** the waiver `--suggest-waivers` prints, reason `range and overflow are checked with then_some and ok()? — unruster FIELD_REPORTS 2026-12-09 #75`, above `crates/rdnf-conf/src/option.rs:127` in rdnf5.
+- **Resolution (0.1.116):** a `bool::then_some` / `bool::then` call that is the fn's answer (its tail, through blocks, `if` branches and `match` arms) counts as a `guard-return-none`: it is `if cond { Some(v) } else { None }` as an expression. One inside a closure (`filter_map(|n| c.then_some(n))`) does not. rdnf5's `parse_stream_int` now validates and its cohort has no unchecked member. Test: unit `a_then_some_answer_counts_as_a_return_none_guard`.
+
+### 2026-12-09 #76 — error-swallows (effect): removals that are cleanup — a temporary directory removed in `Drop::drop`, and a target removed before a create or rename that reports the failure itself — gate at 0.90 — rdnf5   [fixed in 0.1.116]
+
+- **Version:** `unruster 0.1.115`
+- **Command:** `unruster audit --gating-only`, from `~/projects/rdnf5`
+- **Row:** `error-swallows	let-_	0.90	mutation	crates::rdnf-core::repo::TmpDir::drop	crates/rdnf-core/src/repo.rs:579`, and `crates::rdnf-core::repo::remove_any` at `crates/rdnf-core/src/repo.rs:586` and `:588`
+- **Code:**
+
+  ```rust
+  /// Removes a temporary directory when dropped (libdnf's `Finalizer`).
+  struct TmpDir(String);
+  impl Drop for TmpDir {
+      fn drop(&mut self) {
+          let _ = std::fs::remove_dir_all(&self.0);
+      }
+  }
+
+  /// `dnf_remove_recursive`, `dnf_ensure_file_unlinked`: errors ignored.
+  fn remove_any(path: &Path) {
+      if path.is_dir() && !path.is_symlink() {
+          let _ = std::fs::remove_dir_all(path);
+      } else {
+          let _ = std::fs::remove_file(path);
+      }
+  }
+  // its callers, translating libdnf's Repo::Impl::fetch:
+  remove_any(Path::new(&repodir));
+  DirBuilder::new().recursive(true).mode(0o755).create(&repodir)
+      .map_err(|e| LoadError::Repo(format!("Cannot create directory \"{repodir}\": …")))?;
+  // …
+  if target.symlink_metadata().is_ok() { remove_any(&target); }
+  std::fs::rename(&temp, &target).map_err(|e| LoadError::Repo(format!("Cannot rename directory …")))?;
+  ```
+
+- **Why it is wrong:** libdnf calls `dnf_remove_recursive(…, NULL)` / `dnf_ensure_file_unlinked(…, NULL)` and ignores both. The `Drop` guard is a temporary directory's cleanup (the explain text itself names drop guards as intentional); there is no caller to report to from `drop`, and the real outcome (the download) was already returned. The other removal clears the way for a `create`/`rename` whose own error is what dnf reports ("Cannot create directory", "Cannot rename directory"), so a failed removal is still reported, by the next step, with libdnf's message. Same family as #67 (`error-path-cleanup`): a removal inside `impl Drop`, or in a helper each of whose calls is followed by a fallible create/rename of the same path whose error propagates, could rank below the gate.
+- **Waived meanwhile:** the waivers `--suggest-waivers` prints, reason `cleanup as libdnf's Finalizer / dnf_remove_recursive(…, NULL) — unruster FIELD_REPORTS 2026-12-09 #76`, above each of the three lines in rdnf5.
+- **Resolution (0.1.116):** two shapes, hidden in `audit`. A removal in `fn drop` of an `impl Drop for …` is the new benign family `drop-cleanup`. A helper each of whose calls is followed (past `let`s, and also from inside an `if` with no `else`) by a statement that creates or renames a path and propagates its failure with `?` is a cleanup helper, so its removals are `error-path-cleanup` as in #67. rdnf5's three rows drop to 0.30. Test: the swallows fixture's `TmpGuard::drop`, `remove_any` and `replace_repo`.
+
+### 2026-12-09 #77 — error-swallows (effect): an `extern "C"` write callback that returns 0 on `Err(_)` gates at 0.90, though returning 0 is how the failure reaches curl — rdnf5   [fixed in 0.1.116]
+
+- **Version:** `unruster 0.1.115`
+- **Command:** `unruster audit --gating-only`, from `~/projects/rdnf5`
+- **Row:** `error-swallows	match-err-wild	0.90	mutation	crates::rdnf-repo::download::write_cb	crates/rdnf-repo/src/download.rs:174`
+- **Code:**
+
+  ```rust
+  /// `lr_writecb`: the bytes curl received, written to the target's file.
+  unsafe extern "C" fn write_cb(ptr: *mut c_char, size: usize, nmemb: usize, data: *mut c_void) -> usize {
+      // …
+      match xfer.file.write_all(bytes) {
+          Ok(()) => nmemb,
+          Err(_) => 0,
+      }
+  }
+  ```
+
+- **Why it is wrong:** for `CURLOPT_WRITEFUNCTION`, returning fewer bytes than given *is* the error report: curl aborts the transfer with `CURLE_WRITE_ERROR`, which librepo (and rdnf5) turn into the transfer's failure and message. Nothing is swallowed; a callback cannot return a `Result` across the C boundary. An `Err(_)` arm returning `0`/`-1`/a literal from an `extern "C" fn` is the C side's error channel and could rank below the gate (as `match-err-return` does for an arm that returns an error).
+- **Waived meanwhile:** the waiver `--suggest-waivers` prints, reason `returning 0 is curl's write-error report — unruster FIELD_REPORTS 2026-12-09 #77`, above `crates/rdnf-repo/src/download.rs:174` in rdnf5.
+- **Resolution (0.1.116):** an `Err(_)` arm whose value is a failure sentinel (a literal, a null pointer or a SCREAMING constant, bare, in a block or returned) inside an `extern "…"` fn is `returns-sentinel`, as #51's `let … else` form already is; hidden in `audit`. rdnf5's `write_cb` drops to 0.30. Test: the swallows fixture's `write_cb`.
+
+### 2026-12-09 #78 — error-swallows (effect): a failed read whose fallback is the translated C's defined answer, acted on by the next statement, gates at 0.55–0.60 — rdnf5   [fixed in 0.1.116, in part]
+
+- **Version:** `unruster 0.1.115`
+- **Command:** `unruster audit --gating-only`, from `~/projects/rdnf5`
+- **Row:** `error-swallows	.ok	0.55	io	crates::rdnf-repo::remote::imp::download_repo	crates/rdnf-repo/src/remote.rs:524`, `error-swallows	.ok	0.55	io	crates::rdnf-core::repo::countme_flag	crates/rdnf-core/src/repo.rs:460`, `error-swallows	.unwrap_or_default	0.60	io	crates::rdnf-core::repo::is_in_sync	crates/rdnf-core/src/repo.rs:687`
+- **Code:**
+
+  ```rust
+  // librepo's prepare_repo_download_targets: realpath(destdir), NULL fails the prefix check
+  let dest_real = std::fs::canonicalize(&st.destdir).ok();
+  // …
+  let inside = match (&dest_real, parent) {
+      (Some(dest), Some(Ok(dir))) => dir.to_string_lossy().starts_with(dest.to_string_lossy().as_ref()),
+      _ => false,
+  };
+  if !inside { return Err(format!("Invalid path: {href}")); }
+
+  // libdnf's addCountmeFlag: std::ifstream(fname) >> …; a missing cookie keeps the defaults
+  read_cookie(std::fs::read_to_string(&fname).ok().as_deref(), &mut values);
+
+  // libdnf's isMetalinkInSync: std::ifstream(repomdFn).readsome(…); unreadable means no bytes
+  let data = std::fs::read(repomd_fn).unwrap_or_default();
+  ```
+
+- **Why it is wrong:** each fallback is what the C code defines for that failure, and the next statement acts on it: `None` from `canonicalize` makes the function return `Err("Invalid path: …")` (the error is not dropped, it is the result); `None` for the cookie is read by `read_cookie`, whose doc says a missing file keeps libdnf's defaults (a first run has no cookie); an unreadable `repomd.xml` hashes as no bytes, so the checksum mismatches and the repository is downloaded, as libdnf does. An `.ok()` whose `Option` is matched and whose `None` arm returns `Err` (or is passed to a fn taking `Option<…>`), could rank as `match-err-return`; a read's `unwrap_or_default()` feeding a comparison is a decode-class fallback.
+- **Waived meanwhile:** the waivers `--suggest-waivers` prints, reason `the C code's defined answer for an unreadable file — unruster FIELD_REPORTS 2026-12-09 #78`, above each of the three lines in rdnf5.
+- **Resolution (0.1.116, in part):** an `.ok()` passed (as is, or through `.as_deref()`/`.as_ref()`) as an argument that every declaration of the called workspace fn types `Option<…>` is the new benign family `passed-as-absent`, hidden in `audit`: rdnf5's `countme_flag` (`repo.rs:460`) drops to 0.20. Test: the swallows fixture's `countme_flag`. The other two stay on their waivers: `canonicalize(…).ok()` bound to a local whose `None` later makes the fn return `Err`, and `fs::read(…).unwrap_or_default()` feeding a checksum, each need the value followed through later statements to tell them from a lost failure, which this check does not do; a waiver naming the C code's answer is the right record for them.
+
+### 2026-12-09 #79 — error-swallows (effect): best-effort writes the translated code never checks — a progress meter's terminal output, a counter cookie — gate at 0.90, while `let _ = writeln!(stdout)` is hidden — rdnf5   [fixed in 0.1.116, in part]
+
+- **Version:** `unruster 0.1.115`
+- **Command:** `unruster audit --gating-only`, from `~/projects/rdnf5`
+- **Row:** `error-swallows	let-_	0.90	mutation	crates::rdnf::progress::MultiFileProgressMeter::message	crates/rdnf/src/progress.rs:143`, `error-swallows	let-_	0.90	mutation	crates::rdnf-core::repo::countme_flag	crates/rdnf-core/src/repo.rs:499`
+- **Code:**
+
+  ```rust
+  /// `message`: written and flushed.
+  fn message(&self, msg: &str) {
+      let _ = match self.sink {
+          Sink::Stdout => { let mut out = std::io::stdout().lock(); out.write_all(msg.as_bytes()).and_then(|()| out.flush()) }
+          Sink::Stderr => { let mut err = std::io::stderr().lock(); err.write_all(msg.as_bytes()).and_then(|()| err.flush()) }
+      };
+  }
+
+  // libdnf's addCountmeFlag: std::ofstream(fname) << COUNTME_VERSION << " " << epoch << …; (unchecked)
+  let _ = std::fs::write(&fname, format!("{VERSION} {epoch} {win} {budget}"));
+  ```
+
+- **Why it is wrong:** the same crate's `out()` (`let _ = writeln!(std::io::stdout().lock(), …)`) is not a row, but writing the same terminal through `write_all` + `flush` is a 0.90 "mutation": a progress bar's output to the terminal is the same effect, and has nobody to report to. The cookie is libdnf's `std::ofstream <<`, whose failure libdnf never checks: it only rate-limits a statistics flag, and reporting a failure would add output dnf does not print. Terminal writes (`stdout()`/`stderr()` handles) could share the `writeln!` family's treatment; for a best-effort file write, which the tool cannot tell from a lost effect, the waiver is the right tool, but then this is a rank question: a `let _ =` of `fs::write` to a path under a fn whose doc names it a cookie/cache/counter could rank below the gate.
+- **Waived meanwhile:** the waivers `--suggest-waivers` prints, reasons `terminal output, as dnf's progress meter — unruster FIELD_REPORTS 2026-12-09 #79` and `libdnf never checks the countme cookie write — unruster FIELD_REPORTS 2026-12-09 #79`, above each line in rdnf5.
+- **Resolution (0.1.116, in part):** a `let _ =` of an expression that calls `stdout()`/`stderr()` and otherwise only locks, writes, flushes and chains (`and_then`, `as_bytes`) is the new benign family `terminal-write`, hidden in `audit`, as `writeln!(stdout)` already is: rdnf5's `MultiFileProgressMeter::message` drops to 0.30. Test: the swallows fixture's `message`. The countme cookie's `let _ = fs::write(…)` stays on its waiver, as the report itself suggests: an unchecked file write is the class this check exists for, and nothing in the code tells this one apart.

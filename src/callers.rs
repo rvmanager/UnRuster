@@ -365,13 +365,37 @@ pub(crate) struct QueryMatcher<'a> {
     query: &'a str,
     target: Option<&'a crate::index::Defn>,
     key: crate::contract_drift::SearchKey<'a>,
+    /// Every path segment of every item in the tree, hyphens as underscores.
+    roots: std::collections::HashSet<String>,
 }
 
 impl<'a> QueryMatcher<'a> {
     pub(crate) fn new(index: &'a NameIndex, query: &'a str) -> Self {
         let target = single_indexed_fn(index, query);
         let key = crate::contract_drift::search_key_for(index, query, target);
-        Self { query, target, key }
+        let roots = index
+            .iter()
+            .flat_map(|d| d.qpath.split("::").map(|s| s.replace('-', "_")))
+            .collect();
+        Self {
+            query,
+            target,
+            key,
+            roots,
+        }
+    }
+
+    /// Is the call written through a path whose first segment names nothing
+    /// in the tree, such as `libc::unlink`? It reaches another crate's item
+    /// (`libc`'s extern fn), never the tree's own `unlink`, however unique
+    /// that name is here (FIELD_REPORTS 2026-12-09 #74).
+    pub(crate) fn written_outside(&self, target: &str) -> bool {
+        let Some((first, _)) = target.trim_start_matches("::").split_once("::") else {
+            return false;
+        };
+        !matches!(first, "crate" | "self" | "super" | "Self")
+            && first.starts_with(|c: char| c.is_ascii_lowercase())
+            && !self.roots.contains(first)
     }
 
     /// True when the match came from widening a method by name — a lead rather
@@ -506,6 +530,9 @@ fn widened_confidence(
     // A name captured by a local `let` or closure parameter is not this item,
     // however well the module and the spelling line up — the compiler resolves
     // the binding. Certainty must not outrank shadowing.
+    if matcher.written_outside(&s.target) {
+        return Confidence::Heuristic;
+    }
     if !s.shadowed
         && matcher.is_certain(
             &s.target,
@@ -598,14 +625,16 @@ pub fn run_callers(
                     .unwrap_or(false)
         })
         .collect();
-    if let Some(min) = min_confidence {
-        direct.retain(|s| site_confidence(s, query, unique_name) >= min);
-    }
-    ctx.retain_changed(&mut direct, |s| &s.file);
-
     // Resolve the query to the *item* where that is unambiguous. Without this
     // a qualified query sees only the sites that spell the path out.
     let matcher = QueryMatcher::new(index, query);
+    if let Some(min) = min_confidence {
+        direct.retain(|s| {
+            !matcher.written_outside(&s.target) && site_confidence(s, query, unique_name) >= min
+        });
+    }
+    ctx.retain_changed(&mut direct, |s| &s.file);
+
     let method_widened = matcher.is_method_widened();
     let widened: Vec<&CallSite> = sites
         .iter()
