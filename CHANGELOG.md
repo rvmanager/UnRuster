@@ -3,6 +3,20 @@
 One line per user-visible change, newest release first. A fix for a field
 report names its entry in `FIELD_REPORTS.md`.
 
+## 0.1.112 — 2026-12-09
+
+- concepts: a signature cluster formed on a name word 24+ fns carry across
+  signatures (a `*_cmd` convention) is a family, `via taxonomy`, under the
+  gate (FIELD_REPORTS 2026-12-08 #66).
+- error-swallows: `let _ = remove_file(…)` on a path that returns the real
+  error, or in a helper called only there, is benign `error-path-cleanup`
+  (FIELD_REPORTS 2026-12-08 #67). `let Ok(f) = open(…) else { return
+  Ok(false) }` in a `try_`/`cached` fn is benign `cache-miss` (#68). Both are
+  hidden in `audit`.
+- gate --hook: the retry that acknowledges a warning still goes through
+  after an unrelated edit moves a listed declaration's line (FIELD_REPORTS
+  2026-12-08 #69).
+
 ## 0.1.111 — 2026-12-09
 
 - `clones --cascade`: clones modulo clones. Unifies the names of functions with one body, then regroups bottom-up to a fixed point, and reports three sections: `groups` (callers identical once the unified names count as one, with the `depth` it took), `near` (pairs that differ in a unified name plus at most `--max-diff` other leaves) and `seeds` (one body under several names, at any size, with how many rows above each `unlocks`). APPROXIMATE, advisory, never gates.

@@ -17046,13 +17046,21 @@ fn reported_option_defaults_and_propagations_do_not_gate_and_real_swallows_still
     // Only the controls: `let _ = remove_file`, `Err(_) => {}` after a write,
     // a substituting fallback on a read, #34's let-else on `Ok`, and #36's
     // two workspace `read`s that do reach outside (through a helper; async),
-    // and #51's let-else outside an extern fn.
-    assert_eq!(gating.len(), 7, "{out}");
+    // and #51's let-else outside an extern fn; #67's removal that is the
+    // work and #68's open in a fn whose name promises no file.
+    assert_eq!(gating.len(), 9, "{out}");
     assert!(
         gating.iter().all(|r| r.contains("\tcontrols\t")
-            || ["gather", "shown", "fetched", "session_open_rust"]
-                .iter()
-                .any(|f| r.starts_with(&format!("let-else-ok\t0.55\tio\t{f}\t")))),
+            || r.starts_with("let-_\t0.90\tmutation\tforget\t")
+            || [
+                "gather",
+                "shown",
+                "fetched",
+                "session_open_rust",
+                "load_settings"
+            ]
+            .iter()
+            .any(|f| r.starts_with(&format!("let-else-ok\t0.55\tio\t{f}\t")))),
         "{out}"
     );
     // #36: a pure workspace fn named `read` is a decode, below the gate.
@@ -17084,9 +17092,23 @@ fn reported_option_defaults_and_propagations_do_not_gate_and_real_swallows_still
     // #16's three fallbacks exit; #40's map lookup default, #41's two closures,
     // #42's two fallbacks built from the error, #46's local `get` closure,
     // #51's two extern fns returning their failure sentinel, #62's two
-    // fallbacks that are an `Err`, #65's unlistable directory a glob skips.
+    // fallbacks that are an `Err`, #65's unlistable directory a glob skips,
+    // #67's two removals on a path that returns the real error, #68's cache
+    // a `try_` fn cannot open.
     let all = ur_all(&["--root", SWALLOWS_FIXTURE, "error-swallows", "--top", "0"]);
-    assert!(all.contains("26 of these are benign"), "{all}");
+    assert!(all.contains("29 of these are benign"), "{all}");
+    for f in ["unlink", "write_cache", "try_to_use_cached_solvfile"] {
+        assert!(
+            rows.iter()
+                .filter(|r| r.contains(&format!("\t{f}\t")))
+                .all(|r| r
+                    .split('\t')
+                    .nth(1)
+                    .and_then(|s| s.parse::<f64>().ok())
+                    .is_some_and(|s| s < 0.55)),
+            "{f}:\n{out}"
+        );
+    }
     assert!(
         rows.iter()
             .any(|r| r.starts_with("let-else-ok\t0.20\tio\tglob_nosort\t")),
@@ -17798,4 +17820,38 @@ fn a_call_on_a_local_of_known_type_keeps_only_that_types_method() {
         "{out}"
     );
     assert!(!out.contains("::wants_server_input\t"), "{out}");
+}
+
+/// FIELD_REPORTS 2026-12-08 #66: a project that names every host-command
+/// builder `<what>_cmd` splits that convention by signature; four unrelated
+/// builders that happen to share one signature are its members, not a
+/// duplicated concept, once the word's family across signatures is large.
+#[test]
+fn a_small_signature_of_a_large_name_word_family_does_not_gate() {
+    let (dir, cache) = scratch_cached("concepts-cmd-family");
+    let mut src = String::new();
+    for m in ["apply", "probe", "collect"] {
+        src.push_str(&format!("pub mod {m} {{\n"));
+        for i in 0..9 {
+            src.push_str(&format!(
+                "    pub fn {m}_step{i}_cmd(unit: &str) -> String {{ format!(\"{m} {i} {{unit}}\") }}\n"
+            ));
+        }
+        src.push_str("}\n");
+    }
+    src.push_str(
+        "pub mod certs { pub fn issue_cmd(lineage: &str, domains: &[String]) -> String { format!(\"certbot {lineage} {}\", domains.join(\",\")) } }\n\
+         pub mod repos { pub fn mirrors_cmd(repo: &str, urls: &[String]) -> String { format!(\"dnf {repo} {}\", urls.len()) } }\n\
+         pub mod files { pub fn remove_cmd(root: &str, names: &[String]) -> String { format!(\"rm {root} {}\", names.concat()) } }\n\
+         pub mod tools { pub fn check_cmd(tool: &str, sums: &[String]) -> String { format!(\"sha256sum {tool} {}\", sums.first().map_or(\"\", |s| s)) } }\n",
+    );
+    std::fs::write(dir.join("src/lib.rs"), src).unwrap();
+    let text = run_in(&dir, &cache, &["concepts", "--kind", "signature"]);
+    let row = text
+        .lines()
+        .find(|l| l.starts_with("signature\t") && l.contains("&[String]"))
+        .unwrap_or_else(|| panic!("expected the four-member cluster, listed:\n{text}"));
+    let score: f64 = row.split('\t').nth(1).unwrap().parse().unwrap();
+    assert!(score < 0.70, "{row}");
+    assert!(row.contains("\ttaxonomy\t"), "{row}");
 }

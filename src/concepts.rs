@@ -258,6 +258,17 @@ const TAXONOMY_SIZE: usize = 6;
 /// added and where a drifted one would show.
 const SHAPE_FAMILY: usize = TAXONOMY_SIZE * 2;
 
+/// Tree-wide population of a fn *name word* past which a signature cluster
+/// formed on it is a family. A project that names every builder of a host
+/// command `<what>_cmd` has a hundred of them, split by signature into
+/// clusters of 45, 18, 11, 7 … and 4: the large ones were `via taxonomy`, and
+/// four unrelated builders sharing `(&str, &[String]) -> String` gated at
+/// 0.84 (FIELD_REPORTS 2026-12-08 #66). Splitting a convention by signature
+/// makes its small signatures look like duplicates. Twice [`SHAPE_FAMILY`]: a
+/// name word is a weaker grouping than a whole signature, so it takes more
+/// fns to say "convention".
+const WORD_FAMILY: usize = SHAPE_FAMILY * 2;
+
 /// The highest score a demoted family can reach: under [`GATING_SCORE`], so a
 /// cluster the tool itself calls a family is listed and never gates.
 const TAXONOMY_CEILING: f64 = 0.65;
@@ -286,6 +297,9 @@ struct Cluster<'a> {
     /// `members.len()` for the kinds whose grouping is not split, which is why
     /// reading it is always safe.
     family: usize,
+    /// For a `signature` cluster, how many fns tree-wide carry its name word
+    /// in the same place, whatever their signature. See [`WORD_FAMILY`].
+    word_family: usize,
 }
 
 impl Cluster<'_> {
@@ -315,6 +329,7 @@ impl Cluster<'_> {
     fn taxonomy(&self) -> bool {
         self.members.len() >= TAXONOMY_SIZE
             || self.family >= SHAPE_FAMILY
+            || self.word_family >= WORD_FAMILY
             || self.dispatch_family()
             || self.role_family()
     }
@@ -496,11 +511,14 @@ impl Cluster<'_> {
 /// existed, filed it under the wrong criterion.
 fn demotion_note(clusters: &[Cluster]) -> String {
     let (mut by_size, mut by_shape, mut families, mut roles) = (0usize, 0usize, 0usize, 0usize);
+    let mut by_word = 0usize;
     for c in clusters.iter().filter(|c| c.taxonomy()) {
         if c.members.len() >= TAXONOMY_SIZE {
             by_size += 1;
         } else if c.family >= SHAPE_FAMILY {
             by_shape += 1;
+        } else if c.word_family >= WORD_FAMILY {
+            by_word += 1;
         } else if c.role_family() {
             roles += 1;
         } else {
@@ -522,6 +540,11 @@ fn demotion_note(clusters: &[Cluster]) -> String {
         parts.push(format!(
             "{} carved out of a shape {}+ declaration(s) wear (`via shape`)",
             by_shape, SHAPE_FAMILY
+        ));
+    }
+    if by_word > 0 {
+        parts.push(format!(
+            "{by_word} of a name word {WORD_FAMILY}+ fn(s) carry across signatures (`via taxonomy`)"
         ));
     }
     if families > 0 {
@@ -785,6 +808,7 @@ where
                 word: Some(word),
                 agreement,
                 family,
+                word_family: 0,
                 members: g,
             }
         })
@@ -849,6 +873,7 @@ fn struct_shape_clusters<'a>(c: &'a Corpus) -> Vec<Cluster<'a>> {
             agreement: overlap,
             // Not split by word, so the cluster is the whole family.
             family: members.len(),
+            word_family: 0,
             members,
         });
     }
@@ -943,6 +968,7 @@ fn enum_shape_clusters<'a>(c: &'a Corpus) -> Vec<Cluster<'a>> {
                 word,
                 agreement: sim,
                 family: members.len(),
+                word_family: 0,
                 members,
             });
         }
@@ -1096,6 +1122,7 @@ fn signature_clusters<'a>(c: &'a Corpus) -> Vec<Cluster<'a>> {
         .map(|b| (b.file.as_str(), b.line))
         .collect();
     let mut by_sig: BTreeMap<String, (String, Vec<&ItemFact>)> = BTreeMap::new();
+    let mut eligible: Vec<Vec<String>> = Vec::new();
     for i in c.declarations() {
         if i.kind != "fn" && i.kind != "impl-fn" {
             continue;
@@ -1138,6 +1165,7 @@ fn signature_clusters<'a>(c: &'a Corpus) -> Vec<Cluster<'a>> {
         if exact_cloned.contains(&(i.file.as_str(), i.line)) {
             continue;
         }
+        eligible.push(words_of(&i.name));
         let sig = format!("({}) -> {}", params.join(", "), ret);
         by_sig
             .entry(types.qualify(&sig, &i.file))
@@ -1169,6 +1197,28 @@ fn signature_clusters<'a>(c: &'a Corpus) -> Vec<Cluster<'a>> {
                 )
             },
         ));
+    }
+    // The name word's population across every signature (#66), counted in
+    // the place the members carry it: last, first, or anywhere.
+    for cl in &mut out {
+        let Some(word) = cl.word.clone() else {
+            continue;
+        };
+        let names: Vec<Vec<String>> = cl.members.iter().map(|m| words_of(&m.name)).collect();
+        let last = names.iter().all(|w| w.last() == Some(&word));
+        let first = names.iter().all(|w| w.first() == Some(&word));
+        cl.word_family = eligible
+            .iter()
+            .filter(|w| {
+                if last {
+                    w.last() == Some(&word)
+                } else if first {
+                    w.first() == Some(&word)
+                } else {
+                    w.contains(&word)
+                }
+            })
+            .count();
     }
     out
 }
@@ -1220,6 +1270,7 @@ fn doc_clusters<'a>(c: &'a Corpus) -> Vec<Cluster<'a>> {
             word,
             agreement: 1.0,
             family: members.len(),
+            word_family: 0,
             members,
         });
     }

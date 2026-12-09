@@ -445,3 +445,55 @@ pub fn glob_nosort(dirs: &[std::path::PathBuf], suffix: &str) -> Vec<std::path::
     }
     out
 }
+
+/// FIELD_REPORTS 2026-12-08 #67: `unlink(path)` after a failed cache write;
+/// the write's error is the one reported.
+fn unlink(path: &str) {
+    let _ = std::fs::remove_file(path);
+}
+
+pub fn write_cache(tmp: &str, rc: i32) -> Result<(), String> {
+    if rc != 0 {
+        let msg = format!("While writing cache {tmp} write failed: {rc}");
+        unlink(tmp);
+        return Err(msg);
+    }
+    if rc > 100 {
+        let _ = std::fs::remove_file(tmp);
+        return Err("too large".into());
+    }
+    let fail = |e: String, writer_failed: bool| {
+        if writer_failed {
+            unlink(tmp);
+        }
+        e
+    };
+    if rc < 0 {
+        return Err(fail("negative".into(), true));
+    }
+    Ok(())
+}
+
+/// Still a swallow: the removal is the work, and nothing reports it.
+pub fn forget(tmp: &str) {
+    let _ = std::fs::remove_file(tmp);
+}
+
+/// FIELD_REPORTS 2026-12-08 #68: `Ok(false)` when the cache is missing; an
+/// error only when a cache whose header matched cannot be read.
+pub fn try_to_use_cached_solvfile(path: &str) -> Result<bool, String> {
+    let Ok(fp) = std::fs::File::open(path) else {
+        return Ok(false);
+    };
+    fp.sync_all().map_err(|e| e.to_string())?;
+    Ok(true)
+}
+
+/// Still a swallow: no name says the file may be absent.
+pub fn load_settings(path: &str) -> Result<bool, String> {
+    let Ok(fp) = std::fs::File::open(path) else {
+        return Ok(false);
+    };
+    drop(fp);
+    Ok(true)
+}

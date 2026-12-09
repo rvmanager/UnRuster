@@ -224,7 +224,7 @@ pub fn seen_before(root: &std::path::Path, key_text: &str) -> bool {
     if std::fs::create_dir_all(&dir).is_err() {
         return false;
     }
-    let key = crate::cache::Cache::key(key_text.as_bytes());
+    let key = crate::cache::Cache::key(without_line_numbers(key_text).as_bytes());
     let path = dir.join(key);
     if let Ok(m) = std::fs::metadata(&path) {
         if let Ok(age) = m
@@ -240,9 +240,54 @@ pub fn seen_before(root: &std::path::Path, key_text: &str) -> bool {
     false
 }
 
+/// `key_text` with the line of every `file.rs:123` (or `:123-140`) left
+/// out. The findings list existing declarations by `file:line`, and an edit
+/// anywhere that moves one of them must not turn the same proposal into a new
+/// one, or the retry the message promises is refused (FIELD_REPORTS
+/// 2026-12-08 #69).
+fn without_line_numbers(key_text: &str) -> String {
+    let mut out = String::with_capacity(key_text.len());
+    let mut rest = key_text;
+    while let Some(at) = rest.find(".rs:") {
+        let (head, tail) = rest.split_at(at + 3);
+        out.push_str(head);
+        let after = &tail[1..];
+        let digits = after
+            .char_indices()
+            .find(|(_, c)| !(c.is_ascii_digit() || *c == '-'))
+            .map_or(after.len(), |(i, _)| i);
+        if digits > 0 && after.as_bytes()[0].is_ascii_digit() {
+            rest = &after[digits..];
+        } else {
+            out.push(':');
+            rest = after;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// FIELD_REPORTS 2026-12-08 #69: the same proposal, its matches moved
+    /// by an unrelated edit, is the same acknowledgment.
+    #[test]
+    fn line_numbers_do_not_make_a_proposal_new() {
+        let a = "struct Opts [shape] NearClonesArgs — same fields (src/main.rs:939)\nfn run (src/a.rs:10-20)";
+        let b = "struct Opts [shape] NearClonesArgs — same fields (src/main.rs:947)\nfn run (src/a.rs:12-22)";
+        assert_eq!(without_line_numbers(a), without_line_numbers(b));
+        assert_eq!(
+            without_line_numbers(a),
+            "struct Opts [shape] NearClonesArgs — same fields (src/main.rs)\nfn run (src/a.rs)"
+        );
+        assert_ne!(
+            without_line_numbers(a),
+            without_line_numbers("struct Other (src/main.rs:939)")
+        );
+        assert_eq!(without_line_numbers("a.rs: note"), "a.rs: note");
+    }
 
     const WRITE_EVENT: &str = r#"{
       "session_id": "abc",

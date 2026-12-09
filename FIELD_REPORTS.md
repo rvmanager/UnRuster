@@ -1506,7 +1506,7 @@ adds the case to its tests (a not-a-finding case for a false positive, a seeded 
 - **Waived meanwhile:** `// unruster: ok(error-swallows/let-else-ok) 2026-12-08 — glibc glob without GLOB_ERR skips unreadable directories — unruster FIELD_REPORTS 2026-12-08 #65`, above `crates/rdnf-conf/src/option.rs:316` in rdnf5.
 - **Resolution (0.1.110):** `let Ok(x) = read_dir(…)` (or `metadata`/`symlink_metadata`, as a fn or a method) whose `else` is a bare `continue` is benign `unlisted-skip`: a search skipping what it cannot list. It is hidden in `audit` and listed with `--include-logged`. Test: the swallows fixture's `glob_nosort`.
 
-### 2026-12-08 #66 — concepts (signature): command-string builders named `*_cmd` are clustered per signature, so four unrelated ones gate at 0.84 while the same family at 45 and 18 members is demoted as a taxonomy — FleetCptn (vpsmanager)   [open]
+### 2026-12-08 #66 — concepts (signature): command-string builders named `*_cmd` are clustered per signature, so four unrelated ones gate at 0.84 while the same family at 45 and 18 members is demoted as a taxonomy — FleetCptn (vpsmanager)   [fixed in 0.1.112]
 
 - **Version:** `unruster 0.1.110`
 - **Command:** `unruster audit --gating-only`, from `~/projects/FleetCptn/vpsmanager`
@@ -1529,8 +1529,9 @@ String`: a certbot command for a lineage and its domains, a dnf `baseurl` list f
   demote every cluster under it. A waiver for another signature of the same family has been in
   `src/probe.rs` since 2026-10-19.
 - **Waived meanwhile:** `// unruster: ok(concepts/signature:cmd) 2026-12-08 — four unrelated command builders of the *_cmd family; nothing to share — unruster FIELD_REPORTS 2026-12-08 #66`, above `src/apply.rs:1096` (`apply::standalone_issue_cmd`).
+- **Resolution (0.1.112):** a `signature` cluster formed on a name word that at least 24 fns of the tree carry in the same place, whatever their signature (`WORD_FAMILY`, twice `SHAPE_FAMILY`), is a family: `via taxonomy`, capped under the gate, and counted in the summary as "of a name word 24+ fn(s) carry across signatures". vpsmanager's four `(&str, &[String]) -> String` builders of the ~100-strong `*_cmd` family drop from 0.84 to 0.59. Test: `a_small_signature_of_a_large_name_word_family_does_not_gate`.
 
-### 2026-12-08 #67 — error-swallows (effect): removing a temporary file on a function's error path, after the real error was built, gates at 0.90 as a swallowed mutation — rdnf5   [open]
+### 2026-12-08 #67 — error-swallows (effect): removing a temporary file on a function's error path, after the real error was built, gates at 0.90 as a swallowed mutation — rdnf5   [fixed in 0.1.112]
 
 - **Version:** `unruster 0.1.110`
 - **Command:** `unruster audit --gating-only`, from `~/projects/rdnf5`
@@ -1562,8 +1563,9 @@ String`: a certbot command for a lineage and its domains, a dnf `baseurl` list f
   `remove_dir_all`) reached only from `Err`-returning branches, or in a helper whose every caller
   is such a branch, is cleanup, like a drop guard, and could rank below the gate.
 - **Waived meanwhile:** `// unruster: ok(error-swallows/let-_) 2026-12-08 — cleanup after a failed cache write, as libdnf ignores unlink — unruster FIELD_REPORTS 2026-12-08 #67`, above `crates/rdnf-solv/src/sack.rs:207` in rdnf5.
+- **Resolution (0.1.112):** a `let _ =` of a removal (`remove_file`, `remove_dir`, `remove_dir_all`) is benign `error-path-cleanup` in either of two places. First, in a block that returns `Err` (`return Err(…)`, an `Err` tail, `bail!`). Second, in a fn called only as a statement of such blocks, or of an error handler that passes its own error on (`|e, …| { unlink(&tmp); e }`). It is hidden in `audit`. rdnf5's `sack::unlink` drops from 0.90 to 0.30. Test: the swallows fixture's `unlink`/`write_cache`, with `forget` as the control that still gates.
 
-### 2026-12-08 #68 — error-swallows (effect): a failed `fopen` of a cache file whose `else` returns the function's defined "not cached" answer gates at 0.55 — rdnf5   [open]
+### 2026-12-08 #68 — error-swallows (effect): a failed `fopen` of a cache file whose `else` returns the function's defined "not cached" answer gates at 0.55 — rdnf5   [fixed in 0.1.112]
 
 - **Version:** `unruster 0.1.110`
 - **Command:** `unruster audit --gating-only`, from `~/projects/rdnf5`
@@ -1592,8 +1594,9 @@ String`: a certbot command for a lineage and its domains, a dnf `baseurl` list f
   from a function whose doc or name says "try"/"cached"/"if present" could rank as a benign
   cache miss, below the gate.
 - **Waived meanwhile:** `// unruster: ok(error-swallows/let-else-ok) 2026-12-08 — a cache that cannot be opened is not used, as libdnf's fopen check — unruster FIELD_REPORTS 2026-12-08 #68`, above `crates/rdnf-solv/src/sack.rs:240` in rdnf5.
+- **Resolution (0.1.112):** `let Ok(f) = …open(…) else { return Ok(false) }` is benign `cache-miss`. The `else` must return `Ok(<bool or int literal>)`, `Ok(None)`, `None` or a literal, and the enclosing fn's name must say the read may find nothing (`try`, `cached`/`cache`, `maybe`, `optional`, `…if_present`, `…if_exists`). It is hidden in `audit`. Test: the swallows fixture's `try_to_use_cached_solvfile`, with `load_settings` as the control.
 
-### 2026-12-08 #69 — gate --hook: "repeat the write and it will go through" does not hold once an unrelated edit shifts the line of any listed declaration — UnRuster   [open]
+### 2026-12-08 #69 — gate --hook: "repeat the write and it will go through" does not hold once an unrelated edit shifts the line of any listed declaration — UnRuster   [fixed in 0.1.112]
 
 - **Version:** `unruster 0.1.110` (the release binary the repository's `PreToolUse` hook runs)
 - **Command:** the `Write|Edit` hook `"$CLAUDE_PROJECT_DIR/target/release/unruster gate --hook"`, writing a new `src/cascade.rs` (a check module: `pub struct Opts`, `pub fn run`, private helpers)
@@ -1601,3 +1604,53 @@ String`: a certbot command for a lineage and its domains, a dnf `baseurl` list f
 - **Code:** `seen_before` (`src/hook.rs:217`) keys the acknowledgment on the finding *text*, and the text carries `file:line` of every existing declaration it lists. Any edit anywhere that moves one of them (here: adding a `mod` line and a flag to `main.rs`) gives the same proposal a new key, so the retry the message promises is refused. With 127 rows the chance that some listed line moves between two writes is high.
 - **Why it is wrong:** the message says the retry is the acknowledgment; the key should be the proposal (its declarations, their kinds and the matched existing items by qualified path), not the line numbers of the matches, which the findings elsewhere in this tool already leave out of their fingerprints. Secondary, and the reason the list was long enough for this to bite: 120 of the 127 rows were `run` and `Opts` matching the same name in every other check module, the per-module convention the tree is built on; a name declared in more than N sibling modules could fold into one `convention` row.
 - **Waived meanwhile:** nothing; the third, unchanged retry went through.
+- **Resolution (0.1.112):** `gate --hook`'s warn-once store keys a proposal with the line of every `file.rs:N` (and `:N-M`) left out, so an unrelated edit that moves a listed declaration no longer turns the same proposal into a new one. The secondary suggestion, folding a name declared in many sibling modules into one `convention` row, is not done. Test: `hook::tests::line_numbers_do_not_make_a_proposal_new`.
+
+### 2026-12-09 #70 — error-swallows (effect): listing a directory whose absence or unreadability is the defined answer "no entries" (C's `if ((dir = opendir(p)))`) gates at 0.55–0.60 when the fallback is not a bare `continue` — rdnf5   [open]
+
+- **Version:** `unruster 0.1.111`
+- **Command:** `unruster audit --gating-only`, from `~/projects/rdnf5`
+- **Rows:**
+  - `error-swallows	if-let-ok	0.55	io	crates::rdnf-module::container::Container::new	crates/rdnf-module/src/container.rs:91`
+  - `error-swallows	let-else-ok	0.55	io	crates::rdnf-module::container::Container::add_defaults_from_disk	crates/rdnf-module/src/container.rs:368`
+  - `error-swallows	.unwrap_or_default	0.60	io	crates::rdnf-module::container::yaml_filenames	crates/rdnf-module/src/container.rs:532`
+- **Code:**
+
+  ```rust
+  // libdnf ModulePackageContainer's constructor: `std::unique_ptr<DIR> dir(opendir(path)); if (dir) { … }`
+  if let Ok(dir) = std::fs::read_dir(&path) {
+      for ent in dir.flatten() { /* insert each *.module */ }
+  }
+
+  // libdnf addDefaultsFromDisk over getDirContent, which returns {} when opendir fails
+  pub fn add_defaults_from_disk(&mut self) -> Result<(), String> {
+      let Ok(entries) = std::fs::read_dir(&dir) else {
+          return Ok(());
+      };
+      for ent in entries.flatten() { /* add each file */ }
+      Ok(())
+  }
+
+  // libdnf getYamlFilenames: an empty vector when opendir fails
+  fn yaml_filenames(dir: &Path) -> Vec<String> {
+      let mut names: Vec<String> = std::fs::read_dir(dir)
+          .map(|d| d.flatten().map(/* name */).filter(/* *.yaml */).collect())
+          .unwrap_or_default();
+      names.sort();
+      names
+  }
+  ```
+
+- **Why it is wrong:** the same family as #65, in the three other shapes a translation of
+  `opendir` takes. Each translates C code that checks `opendir`'s result and treats a missing or
+  unreadable directory as having no entries: `/etc/dnf/modules.d`, `/etc/dnf/modules.defaults.d`
+  and `/var/lib/dnf/modulefailsafe` are optional, and most hosts have no defaults directory at
+  all. A listing is a pure read, so no effect's only report is lost, and the empty result is the
+  specified one. #65's fix recognises `let Ok(x) = read_dir(…) else { continue }` only. The
+  shapes here are an `if let Ok(dir) = read_dir(…)` with no `else`, a `let … else` returning the
+  function's empty success (`Ok(())`), and `read_dir(…).map(collect).unwrap_or_default()`. A
+  `read_dir` (or `opendir`-like listing) whose `Err` arm yields the empty value of the function's
+  result could be benign `unlisted-skip` in all of them.
+- **Waived meanwhile:** the three `--suggest-waivers` lines with the reason `a missing or
+  unreadable directory has no entries, as libdnf's opendir check — unruster FIELD_REPORTS
+  2026-12-09 #70`, above `crates/rdnf-module/src/container.rs:91`, `:368` and `:532` in rdnf5.

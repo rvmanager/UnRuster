@@ -623,6 +623,12 @@ struct SwallowVisitor<'a> {
     pure: &'a PureFns,
     /// This file's `use` lines, to resolve a bare callee against `pure`.
     uses: Option<&'a UseMap>,
+    /// Per block being walked, innermost last: does it end in `return Err(…)`
+    /// (or an `Err(…)` tail)? See [`block_returns_err`].
+    err_blocks: Vec<bool>,
+    /// Fns called only as statements of blocks that return `Err`. See
+    /// [`cleanup_helpers`].
+    cleanup: &'a HashSet<String>,
     hits: Vec<Hit>,
 }
 
@@ -1558,6 +1564,12 @@ impl<'ast, 'a> Visit<'ast> for SwallowVisitor<'a> {
         expr_closure_tail
     );
 
+    fn visit_block(&mut self, b: &'ast syn::Block) {
+        self.err_blocks.push(block_returns_err(b));
+        visit::visit_block(self, b);
+        self.err_blocks.pop();
+    }
+
     fn visit_expr_try(&mut self, e: &'ast syn::ExprTry) {
         // Runs before the child method call is visited, so the mark is in
         // place by the time the `.ok` arm asks about it.
@@ -1740,6 +1752,19 @@ impl<'ast, 'a> Visit<'ast> for SwallowVisitor<'a> {
                         // no match, which is the defined answer (glibc `glob`
                         // without `GLOB_ERR`, FIELD_REPORTS 2026-12-08 #65).
                         Some("unlisted-skip")
+                    } else if is_open(&init.expr)
+                        && returns_an_answer(els)
+                        && self
+                            .scope
+                            .fn_stack
+                            .last()
+                            .is_some_and(|f| names_an_optional_read(f))
+                    {
+                        // `let Ok(fp) = CFile::open(path, "r") else { return
+                        // Ok(false) }` in `try_to_use_cached_solvfile`: a cache
+                        // that cannot be opened is not used, the function's
+                        // defined answer (FIELD_REPORTS 2026-12-08 #68).
+                        Some("cache-miss")
                     } else {
                         None
                     };
@@ -1768,6 +1793,18 @@ impl<'ast, 'a> Visit<'ast> for SwallowVisitor<'a> {
                     // to the caller; `let _` drops only the success value
                     // (FIELD_REPORTS 2026-12-06 #13).
                     Some("propagated")
+                } else if is_removal(&init.expr)
+                    && (self.err_blocks.last() == Some(&true)
+                        || self
+                            .scope
+                            .fn_stack
+                            .last()
+                            .is_some_and(|f| self.cleanup.contains(f)))
+                {
+                    // Removing a temporary on a path that returns the real
+                    // error: best-effort cleanup, whose own failure would
+                    // only replace the cause (FIELD_REPORTS 2026-12-08 #67).
+                    Some("error-path-cleanup")
                 } else {
                     None
                 };
@@ -1807,6 +1844,185 @@ fn is_listing_read(e: &syn::Expr) -> bool {
         syn::Expr::MethodCall(m) => LISTING.contains(&m.method.to_string().as_str()),
         _ => false,
     }
+}
+
+/// An open of a path: a fn or method named `open` (`File::open(p)`,
+/// `CFile::open(p, "r")`, `opts.open(p)`).
+fn is_open(e: &syn::Expr) -> bool {
+    match peel_grouping(e) {
+        syn::Expr::Call(c) => matches!(peel_grouping(&c.func), syn::Expr::Path(p)
+            if p.path.segments.last().is_some_and(|s| s.ident == "open")),
+        syn::Expr::MethodCall(m) => m.method == "open",
+        _ => false,
+    }
+}
+
+/// Is `els` a `return` of a defined answer rather than of a failure:
+/// `Ok(false)`, `Ok(0)`, `Ok(None)`, `None`, or `false`?
+fn returns_an_answer(els: &syn::Expr) -> bool {
+    fn answer(e: &syn::Expr) -> bool {
+        match peel_grouping(e) {
+            syn::Expr::Lit(l) => matches!(l.lit, syn::Lit::Bool(_) | syn::Lit::Int(_)),
+            syn::Expr::Path(p) => p.path.is_ident("None"),
+            _ => false,
+        }
+    }
+    let ret = match peel_grouping(els) {
+        syn::Expr::Block(b) => match b.block.stmts.as_slice() {
+            [syn::Stmt::Expr(syn::Expr::Return(r), _)] => r.expr.as_deref(),
+            _ => None,
+        },
+        syn::Expr::Return(r) => r.expr.as_deref(),
+        _ => None,
+    };
+    match ret.map(peel_grouping) {
+        Some(syn::Expr::Call(c)) => {
+            c.args.len() == 1
+                && matches!(peel_grouping(&c.func), syn::Expr::Path(p) if p.path.is_ident("Ok"))
+                && answer(&c.args[0])
+        }
+        Some(e) => answer(e),
+        None => false,
+    }
+}
+
+/// Does a fn's name say the read it does may find nothing: `try_…`,
+/// `…cached…`, `maybe_…`, `…if_present`, `…if_exists`, `optional…`?
+fn names_an_optional_read(name: &str) -> bool {
+    let words: Vec<String> = name.split('_').map(str::to_lowercase).collect();
+    words.iter().any(|w| {
+        matches!(
+            w.as_str(),
+            "try" | "cached" | "cache" | "maybe" | "optional"
+        )
+    }) || name.ends_with("if_present")
+        || name.ends_with("if_exists")
+}
+
+/// A removal of a path: `remove_file`, `remove_dir`, `remove_dir_all`, as a
+/// fn or a method.
+fn is_removal(e: &syn::Expr) -> bool {
+    const REMOVAL: &[&str] = &["remove_file", "remove_dir", "remove_dir_all"];
+    match peel_grouping(e) {
+        syn::Expr::Call(c) => matches!(peel_grouping(&c.func), syn::Expr::Path(p)
+            if p.path.segments.last().is_some_and(|s| REMOVAL.contains(&s.ident.to_string().as_str()))),
+        syn::Expr::MethodCall(m) => REMOVAL.contains(&m.method.to_string().as_str()),
+        _ => false,
+    }
+}
+
+/// Does `b` end by returning an `Err`: `return Err(…);`, an `Err(…)` tail,
+/// or `bail!`?
+fn block_returns_err(b: &syn::Block) -> bool {
+    match b.stmts.last() {
+        Some(syn::Stmt::Expr(tail, None)) => arm_yields_err(tail),
+        Some(syn::Stmt::Expr(tail @ syn::Expr::Return(_), Some(_))) => arm_yields_err(tail),
+        Some(syn::Stmt::Macro(m)) => m
+            .mac
+            .path
+            .segments
+            .last()
+            .is_some_and(|s| s.ident == "bail"),
+        _ => false,
+    }
+}
+
+/// The tree's fns that are called only as statements of blocks that return
+/// an `Err` (`unlink(&tmp); return Err(msg);`) or of an error handler that
+/// passes its error on (`|e| { unlink(&tmp); e }`): cleanup helpers, whose
+/// discarded removals are part of the error path (#67).
+fn cleanup_helpers(files: &[crate::parse::ParsedFile]) -> HashSet<String> {
+    #[derive(Default)]
+    struct V {
+        total: std::collections::HashMap<String, usize>,
+        in_err: std::collections::HashMap<String, usize>,
+        /// Inside a closure that hands back the error it was given.
+        error_closure: usize,
+    }
+    /// `|e: String, …| { …; e }`: a closure whose tail is a parameter named
+    /// as an error, an error handler that passes the failure on.
+    fn passes_its_error(c: &syn::ExprClosure) -> bool {
+        let tail = match peel_grouping(&c.body) {
+            syn::Expr::Block(b) => match b.block.stmts.last() {
+                Some(syn::Stmt::Expr(e, None)) => e,
+                _ => return false,
+            },
+            e => e,
+        };
+        let syn::Expr::Path(p) = peel_grouping(tail) else {
+            return false;
+        };
+        let Some(name) = p.path.get_ident().map(|i| i.to_string()) else {
+            return false;
+        };
+        let erring = name == "e" || name.contains("err");
+        erring
+            && c.inputs.iter().any(|i| {
+                let pat = match i {
+                    syn::Pat::Type(t) => &*t.pat,
+                    other => other,
+                };
+                matches!(pat, syn::Pat::Ident(id) if id.ident == name)
+            })
+    }
+    fn callee(e: &syn::Expr) -> Option<String> {
+        match peel_grouping(e) {
+            syn::Expr::Call(c) => match peel_grouping(&c.func) {
+                syn::Expr::Path(p) => p.path.segments.last().map(|s| s.ident.to_string()),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+    impl<'ast> Visit<'ast> for V {
+        fn visit_block(&mut self, b: &'ast syn::Block) {
+            if self.error_closure > 0 || block_returns_err(b) {
+                for st in &b.stmts {
+                    if let syn::Stmt::Expr(e, Some(_)) = st {
+                        if let Some(name) = callee(e) {
+                            *self.in_err.entry(name).or_default() += 1;
+                        }
+                    }
+                }
+            }
+            visit::visit_block(self, b);
+        }
+        fn visit_expr_call(&mut self, c: &'ast syn::ExprCall) {
+            if let syn::Expr::Path(p) = peel_grouping(&c.func) {
+                if let Some(s) = p.path.segments.last() {
+                    *self.total.entry(s.ident.to_string()).or_default() += 1;
+                }
+            }
+            visit::visit_expr_call(self, c);
+        }
+        fn visit_expr_closure(&mut self, c: &'ast syn::ExprClosure) {
+            let erring = passes_its_error(c);
+            self.error_closure += usize::from(erring);
+            visit::visit_expr_closure(self, c);
+            self.error_closure -= usize::from(erring);
+        }
+        fn visit_expr_path(&mut self, p: &'ast syn::ExprPath) {
+            // A fn passed by name may run anywhere.
+            if let Some(s) = p.path.segments.last() {
+                *self.total.entry(s.ident.to_string()).or_default() += 1;
+            }
+            visit::visit_expr_path(self, p);
+        }
+    }
+    let mut v = V::default();
+    for f in files {
+        v.visit_file(&f.ast);
+    }
+    v.in_err
+        .into_iter()
+        .filter(|(name, n)| {
+            // A call `unlink(&tmp)` counts once as a call and once as the
+            // path `unlink`: called only from error paths when the totals
+            // are twice the error-path count.
+            v.total.get(name) == Some(&(2 * n))
+        })
+        .map(|(name, _)| name)
+        .collect()
 }
 
 /// `continue`, alone or as the one statement of a block.
@@ -1871,7 +2087,9 @@ fn benign_kept(benign: Option<&str>, opts: SwallowOpts) -> bool {
         | Some("handled-else")
         | Some("returns-sentinel")
         | Some("converts-to-err")
-        | Some("unlisted-skip") => opts.include_logged,
+        | Some("unlisted-skip")
+        | Some("error-path-cleanup")
+        | Some("cache-miss") => opts.include_logged,
         _ => true,
     }
 }
@@ -1924,6 +2142,7 @@ pub fn run_counted(ctx: &AnalysisCtx, opts: SwallowOpts) -> anyhow::Result<Count
     let nullary = nullary_fns(files);
     let diverging = diverging_fns(files);
     let pure = PureFns::build(files, ctx.sem);
+    let cleanup = cleanup_helpers(files);
     for f in files {
         let (option_params, reactive) = file_option_names(&f.ast);
         let nullary_locals = LocalBindings::of(&f.ast);
@@ -1943,6 +2162,8 @@ pub fn run_counted(ctx: &AnalysisCtx, opts: SwallowOpts) -> anyhow::Result<Count
             diverging: &diverging,
             pure: &pure,
             uses: ctx.sem.uses_for(&f.path),
+            err_blocks: Vec::new(),
+            cleanup: &cleanup,
             hits: Vec::new(),
         };
         v.visit_file(&f.ast);
@@ -2069,7 +2290,9 @@ pub fn run_counted(ctx: &AnalysisCtx, opts: SwallowOpts) -> anyhow::Result<Count
                 "; {} of these are benign (Option defaults, propagated `?`, logged \
                  fallbacks, fallbacks built from the error, fallbacks that exit, \
                  failure sentinels an extern fn returns, fallbacks that are an `Err`, \
-                 directories a search cannot list and skips, infallible writes) and are \
+                 directories a search cannot list and skips, temporaries removed on a path \
+                 that returns the real error, caches a `try_`/`cached` fn cannot open and \
+                 answers without, infallible writes) and are \
                  hidden in `audit`",
                 benign_shown
             )
