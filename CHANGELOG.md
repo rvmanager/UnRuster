@@ -3,6 +3,16 @@
 One line per user-visible change, newest release first. A fix for a field
 report names its entry in `FIELD_REPORTS.md`.
 
+## 0.1.115 — 2026-12-09
+
+- enum-coverage, divergence: a `use other_crate::Name` is resolved by the
+  workspace's package names (`fleetpicket_state` is the package in
+  `crates/state`), not by directory; within the resolved crate a
+  hand-written enum outranks an `@generated` one; and a site no `use` or
+  crate settles is read as exhaustive and makes no row, where 0.1.114 took
+  the largest definition and lifted correct matches to the gate
+  (FIELD_REPORTS 2026-12-09 #73).
+
 ## 0.1.114 — 2026-12-09
 
 - enum-coverage, divergence: when two crates define an enum of the same

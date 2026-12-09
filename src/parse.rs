@@ -616,7 +616,7 @@ pub fn is_unanchored_file(root: &Path) -> bool {
 }
 
 /// `[package] name` of the nearest ancestor `Cargo.toml`, cached per directory.
-fn crate_name_of(p: &Path) -> Option<String> {
+pub(crate) fn crate_name_of(p: &Path) -> Option<String> {
     use std::collections::HashMap;
     use std::sync::Mutex;
     static CACHE: Mutex<Option<HashMap<PathBuf, Option<String>>>> = Mutex::new(None);

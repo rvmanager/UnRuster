@@ -680,62 +680,86 @@ fn import_root(f: &ParsedFile, name: &str) -> Option<ImportRoot> {
 }
 
 /// The definition one site dispatches on, when two crates define an enum of
-/// the same name (FIELD_REPORTS 2026-12-09 #71). [`definition_for`] alone
-/// picks the smallest definition holding every variant the site names, and a
-/// site naming only `Int` then fits another crate's two-variant `Value` best:
-/// its own five-variant enum lost to a stranger that merely shares a variant.
-/// The site's own file says which one it means: a `use` of the name roots it
-/// in this crate or in a named one, and with no `use` an enum the site's own
-/// crate defines is the one in scope. Only when neither settles it does the
-/// smallest fit stand, and then among definitions in different crates the
-/// largest is taken: a guess must not be what lifts a row to the gate.
-pub(crate) fn definition_at<'a>(
-    files: &'a [ParsedFile],
+/// the same name (FIELD_REPORTS 2026-12-09 #71, #73). [`definition_for`]
+/// alone picks the smallest definition holding every variant the site names,
+/// and a site naming only `Int` then fits another crate's two-variant `Value`
+/// best: its own five-variant enum lost to a stranger that merely shares a
+/// variant. The site's own file says which one it means: a `use` of the name
+/// roots it in this crate or in a named one (matched by package name, as a
+/// path spells it, or else by directory), and with no `use` an enum the
+/// site's own crate defines is the one in scope. Within that crate a
+/// hand-written definition outranks an `@generated` one.
+///
+/// When neither settles it there is no right guess: the smaller definition
+/// raised #71's row from 0.20 to 0.50, the larger lifted #73's exhaustive
+/// matches to 0.75. So an unsettled site is given its own variants as its
+/// definition: read as exhaustive, it makes no row, and a guess can never be
+/// what brings one to the gate.
+pub(crate) fn definition_at(
+    files: &[ParsedFile],
     enum_name: &str,
-    sets: &'a [Vec<String>],
+    sets: &[Vec<String>],
     site_file: &str,
     covered: &[String],
-) -> Option<&'a Vec<String>> {
-    let defs: Vec<(String, &'a Vec<String>)> = files
+) -> Option<Vec<String>> {
+    struct Def<'a> {
+        dir: String,
+        package: Option<String>,
+        generated: bool,
+        variants: &'a Vec<String>,
+    }
+    let defs: Vec<Def> = files
         .iter()
         .flat_map(|f| {
-            let krate = crate::concepts::crate_of(&display_path(&f.path));
+            let dir = crate::concepts::crate_of(&display_path(&f.path));
             f.enums()
                 .iter()
                 .filter(|e| e.name == enum_name)
-                .map(move |e| (krate.clone(), &e.variants))
+                .filter(|e| covered.iter().all(|c| e.variants.contains(c)))
+                .map(|e| Def {
+                    dir: dir.clone(),
+                    package: crate::parse::crate_name_of(&f.path).map(|n| n.replace('-', "_")),
+                    generated: f.is_generated(),
+                    variants: &e.variants,
+                })
                 .collect::<Vec<_>>()
         })
-        .filter(|(_, v)| covered.iter().all(|c| v.contains(c)))
         .collect();
-    let crates: HashSet<&str> = defs.iter().map(|(k, _)| k.as_str()).collect();
+    let crates: HashSet<&str> = defs.iter().map(|d| d.dir.as_str()).collect();
     if crates.len() < 2 {
-        return definition_for(sets, covered);
+        return definition_for(sets, covered).cloned();
     }
     let own = crate::concepts::crate_of(site_file);
     let root = files
         .iter()
         .find(|f| display_path(&f.path) == site_file)
         .and_then(|f| import_root(f, enum_name));
-    // A package `rdnf-conf` is spelled `rdnf_conf` in a path; its directory
-    // is usually the package name.
-    let named = |k: &str, want: &str| {
-        std::path::Path::new(k)
+    // `use fleetpicket_state::Level` names the package `fleetpicket-state`,
+    // which may live in `crates/state`: the package name decides, the
+    // directory only when no manifest names one.
+    let named = |d: &Def, want: &str| match &d.package {
+        Some(p) => p == want,
+        None => std::path::Path::new(&d.dir)
             .file_name()
             .and_then(|n| n.to_str())
-            .is_some_and(|n| n.replace('-', "_") == want)
+            .is_some_and(|n| n.replace('-', "_") == want),
     };
-    let pick = |keep: &dyn Fn(&str) -> bool| {
-        defs.iter()
-            .filter(|(k, _)| keep(k))
-            .map(|(_, v)| *v)
-            .min_by_key(|v| v.len())
-    };
-    let resolved = match &root {
-        Some(ImportRoot::Extern(c)) => pick(&|k| named(k, c)),
-        Some(ImportRoot::Own) | None => pick(&|k| k == own),
-    };
-    resolved.or_else(|| defs.iter().map(|(_, v)| *v).max_by_key(|v| v.len()))
+    let resolved: Vec<&Def> = defs
+        .iter()
+        .filter(|d| match &root {
+            Some(ImportRoot::Extern(c)) => named(d, c),
+            Some(ImportRoot::Own) | None => d.dir == own,
+        })
+        .collect();
+    let written = resolved.iter().any(|d| !d.generated);
+    match resolved
+        .iter()
+        .filter(|d| !(written && d.generated))
+        .min_by_key(|d| d.variants.len())
+    {
+        Some(d) => Some(d.variants.clone()),
+        None => Some(covered.to_vec()),
+    }
 }
 
 /// Walk every file and collect the match / `matches!` sites that mention the enum.
@@ -1313,7 +1337,6 @@ fn coverage_one(
     let owned_union = variant_names.to_vec();
     let set_of = |s: &Site| -> Vec<String> {
         definition_at(ctx.files, enum_name, &sets, &s.file, &s.variants)
-            .cloned()
             .unwrap_or_else(|| owned_union.clone())
     };
 

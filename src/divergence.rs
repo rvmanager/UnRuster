@@ -282,8 +282,7 @@ fn diverge_one<'s>(
     let owned_union = variant_names.to_vec();
     let total_for = |s: &Site| -> usize {
         definition_at(ctx.files, enum_name, &sets, &s.file, &s.variants)
-            .unwrap_or(&owned_union)
-            .len()
+            .map_or(owned_union.len(), |d| d.len())
     };
     // Only partial sites can diverge: an exhaustive match covers everything by
     // construction, so it can't be the lean side, and as the rich side it says
