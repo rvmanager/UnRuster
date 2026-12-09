@@ -63,8 +63,11 @@ Top-level flags:
   scaffolding too) and it beats the crate's name in both directions: a
   `foo-tests` that production depends on normally stays in scope. When no
   manifest in the tree depends on a crate at all — `-r crates/foo-test` — the
-  graph has no evidence and the name decides. The scope note names the crates
-  it removed and which rule removed them.
+  graph has no evidence and the name decides. A crate nothing depends on
+  whose only users are its own tests (a process rig) can say so in its
+  `Cargo.toml`: `[package.metadata.unruster] role = "test-support"`; a
+  normal edge from production still outranks it. The scope note names the
+  crates it removed and which rule removed them.
 - --cfg KEY[=VALUE]: repeatable. Items whose cfg evaluates to definitively
   False under this env are stripped. Unknown keys leave items in.
 - --summary: skip per-row output, keep summary line.

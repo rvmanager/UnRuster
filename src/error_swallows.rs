@@ -2,7 +2,9 @@ use std::collections::HashSet;
 
 use syn::visit::{self, Visit};
 
-use crate::ast::{line_of, line_of_span, pat_is_ok, peel_grouping, scope_visits, ScopeTracker};
+use crate::ast::{
+    line_of, line_of_span, pat_is_variant, peel_grouping, scope_visits, ScopeTracker,
+};
 use crate::context::{AnalysisCtx, Counts};
 use crate::emit::{row, site};
 use crate::parse::display_path;
@@ -636,6 +638,11 @@ struct SwallowVisitor<'a> {
     option_args: &'a std::collections::HashMap<String, Vec<usize>>,
     /// Method spans of `.ok()` calls passed as such an argument.
     passed_absent: HashSet<(usize, usize)>,
+    /// Fns of this file that have called `mkstemp` so far.
+    made_temps: HashSet<String>,
+    /// `(fn, local)` pairs bound to a terminal handle:
+    /// `let mut out = stdout().lock();` (FIELD_REPORTS 2026-12-09 #81).
+    terminal_locals: HashSet<(String, String)>,
     hits: Vec<Hit>,
 }
 
@@ -1675,6 +1682,16 @@ impl<'ast, 'a> Visit<'ast> for SwallowVisitor<'a> {
         // failure on as an absent value to a fn that takes one: the callee's
         // `None` arm is the defined answer (FIELD_REPORTS 2026-12-09 #78).
         if let syn::Expr::Path(p) = peel_grouping(&c.func) {
+            if p.path.segments.last().is_some_and(|s| {
+                matches!(
+                    s.ident.to_string().as_str(),
+                    "mkstemp" | "mkostemp" | "mkstemps"
+                )
+            }) {
+                if let Some(f) = self.scope.fn_stack.last() {
+                    self.made_temps.insert(f.clone());
+                }
+            }
             let positions = p
                 .path
                 .segments
@@ -1731,7 +1748,7 @@ impl<'ast, 'a> Visit<'ast> for SwallowVisitor<'a> {
     fn visit_expr_if(&mut self, e: &'ast syn::ExprIf) {
         if e.else_branch.is_none() {
             if let syn::Expr::Let(le) = &*e.cond {
-                if pat_is_ok(&le.pat) {
+                if pat_is_variant(&le.pat, "Ok") {
                     // `if let Ok(v) = … { return v }` is a strategy in a
                     // cascade: control diverges on success, so *falling
                     // through is the error handler*, not a silent drop. Only a
@@ -1756,7 +1773,7 @@ impl<'ast, 'a> Visit<'ast> for SwallowVisitor<'a> {
 
     fn visit_expr_while(&mut self, e: &'ast syn::ExprWhile) {
         if let syn::Expr::Let(le) = &*e.cond {
-            if pat_is_ok(&le.pat) {
+            if pat_is_variant(&le.pat, "Ok") {
                 self.record("while-let-ok", line_of(&e.while_token), &le.expr);
             }
         }
@@ -1773,6 +1790,19 @@ impl<'ast, 'a> Visit<'ast> for SwallowVisitor<'a> {
     }
 
     fn visit_local(&mut self, l: &'ast syn::Local) {
+        // `let mut out = stdout().lock();`: a later `out.write_all(…)` writes
+        // the terminal. Any other binding of the name ends that.
+        if let (Some(init), syn::Pat::Ident(id)) = (&l.init, peel_pat_type(&l.pat)) {
+            let key = (
+                self.scope.fn_stack.last().cloned().unwrap_or_default(),
+                id.ident.to_string(),
+            );
+            if is_terminal_handle(&init.expr) {
+                self.terminal_locals.insert(key);
+            } else {
+                self.terminal_locals.remove(&key);
+            }
+        }
         // `let Ok(x) = expr else { continue };` drops the `Err` exactly as
         // `if let Ok(x) = expr { … }` does — and a rewrite from one to the
         // other used to silence the check (FIELD_REPORTS 2026-12-06 #34). The
@@ -1780,7 +1810,7 @@ impl<'ast, 'a> Visit<'ast> for SwallowVisitor<'a> {
         // to log; a logged `else` is the logged-fallback family.
         if let Some(init) = &l.init {
             if let Some((_, els)) = &init.diverge {
-                if pat_is_ok(&l.pat) {
+                if pat_is_variant(&l.pat, "Ok") {
                     // An `else` that does anything before it leaves — logs,
                     // notes, records a refusal — has made the failure
                     // observable; a bare `else { continue }` has not.
@@ -1845,7 +1875,7 @@ impl<'ast, 'a> Visit<'ast> for SwallowVisitor<'a> {
                 let line = line_of(&l.let_token);
                 let benign = if is_infallible_write(&init.expr) {
                     Some("infallible-write")
-                } else if is_terminal_write(&init.expr) {
+                } else if is_terminal_write(&init.expr, &self.terminal_handles()) {
                     // `stdout().lock().write_all(msg).and_then(|()| out.flush())`
                     // is the terminal `writeln!(stdout)` writes, which is
                     // already hidden: nobody to report a failure to
@@ -1878,6 +1908,17 @@ impl<'ast, 'a> Visit<'ast> for SwallowVisitor<'a> {
                     // is no caller to report to, and the real outcome was
                     // already returned (FIELD_REPORTS 2026-12-09 #76).
                     Some("drop-cleanup")
+                } else if is_removal(&init.expr)
+                    && self
+                        .scope
+                        .fn_stack
+                        .last()
+                        .is_some_and(|f| self.made_temps.contains(f))
+                {
+                    // `fd = mkstemp(t); unlink(t);`: the unlinked temp file,
+                    // gone when the descriptor closes; a failed unlink only
+                    // leaves a temp file behind (FIELD_REPORTS 2026-12-09 #82).
+                    Some("unlinked-temp")
                 } else {
                     None
                 };
@@ -2118,6 +2159,34 @@ fn cleanup_helpers(files: &[crate::parse::ParsedFile]) -> HashSet<String> {
                 }
             }
             visit::visit_expr_call(self, c);
+        }
+        fn visit_expr_loop(&mut self, l: &'ast syn::ExprLoop) {
+            // `loop { match op() { Ok(v) => break v, Err(BadGpg) => {
+            // import_keys()?; remove_any(&repodata); } Err(e) => return
+            // Err(e) } }`: an `Err` arm that falls through retries the
+            // operation, whose own failure is what the loop reports; a
+            // removal there clears the way for the retry (#82).
+            for st in &l.body.stmts {
+                let syn::Stmt::Expr(syn::Expr::Match(m), _) = st else {
+                    continue;
+                };
+                for arm in &m.arms {
+                    let syn::Expr::Block(b) = peel_grouping(&arm.body) else {
+                        continue;
+                    };
+                    if !pat_is_variant(&arm.pat, "Err") || block_diverges(&b.block) {
+                        continue;
+                    }
+                    for st in &b.block.stmts {
+                        if let syn::Stmt::Expr(e, Some(_)) = st {
+                            if let Some(name) = callee(e, &self.roots) {
+                                *self.in_err.entry(name).or_default() += 1;
+                            }
+                        }
+                    }
+                }
+            }
+            visit::visit_expr_loop(self, l);
         }
         fn visit_expr_closure(&mut self, c: &'ast syn::ExprClosure) {
             let erring = passes_its_error(c);
@@ -2407,16 +2476,49 @@ fn drop_bodies(file: &syn::File) -> Vec<(usize, usize)> {
     v.0
 }
 
+/// `let x: T = …` or `let x = …`: the ident pattern under a type ascription.
+fn peel_pat_type(p: &syn::Pat) -> &syn::Pat {
+    match p {
+        syn::Pat::Type(t) => &t.pat,
+        other => other,
+    }
+}
+
+/// `stdout()`, `std::io::stderr().lock()`: a terminal handle and nothing else.
+fn is_terminal_handle(e: &syn::Expr) -> bool {
+    match peel_grouping(e) {
+        syn::Expr::MethodCall(m) if m.method == "lock" && m.args.is_empty() => {
+            is_terminal_handle(&m.receiver)
+        }
+        syn::Expr::Call(c) if c.args.is_empty() => matches!(peel_grouping(&c.func),
+            syn::Expr::Path(p) if p.path.segments.last().is_some_and(|s| s.ident == "stdout" || s.ident == "stderr")),
+        _ => false,
+    }
+}
+
+impl SwallowVisitor<'_> {
+    /// The locals of the current fn bound to a terminal handle.
+    fn terminal_handles(&self) -> HashSet<String> {
+        let f = self.scope.fn_stack.last().cloned().unwrap_or_default();
+        self.terminal_locals
+            .iter()
+            .filter(|(g, _)| *g == f)
+            .map(|(_, n)| n.clone())
+            .collect()
+    }
+}
+
 /// A write to the terminal and nothing else: the expression calls
-/// `stdout()`/`stderr()` and otherwise only locks, writes and flushes
+/// `stdout()`/`stderr()`, or writes through a local bound to one, and
+/// otherwise only locks, writes and flushes
 /// (`stdout().lock().write_all(m).and_then(|()| out.flush())`).
-fn is_terminal_write(init: &syn::Expr) -> bool {
-    #[derive(Default)]
-    struct V {
+fn is_terminal_write(init: &syn::Expr, handles: &HashSet<String>) -> bool {
+    struct V<'h> {
         terminal: bool,
         other: bool,
+        handles: &'h HashSet<String>,
     }
-    impl<'ast> Visit<'ast> for V {
+    impl<'ast> Visit<'ast> for V<'_> {
         fn visit_expr_call(&mut self, c: &'ast syn::ExprCall) {
             match peel_grouping(&c.func) {
                 syn::Expr::Path(p)
@@ -2446,10 +2548,22 @@ fn is_terminal_write(init: &syn::Expr) -> bool {
             if !TERMINAL.contains(&m.method.to_string().as_str()) {
                 self.other = true;
             }
+            if let syn::Expr::Path(p) = peel_grouping(&m.receiver) {
+                if p.path
+                    .get_ident()
+                    .is_some_and(|i| self.handles.contains(&i.to_string()))
+                {
+                    self.terminal = true;
+                }
+            }
             visit::visit_expr_method_call(self, m);
         }
     }
-    let mut v = V::default();
+    let mut v = V {
+        terminal: false,
+        other: false,
+        handles,
+    };
     v.visit_expr(init);
     v.terminal && !v.other
 }
@@ -2478,6 +2592,7 @@ fn benign_kept(benign: Option<&str>, opts: SwallowOpts) -> bool {
         | Some("error-path-cleanup")
         | Some("cache-miss")
         | Some("drop-cleanup")
+        | Some("unlinked-temp")
         | Some("passed-as-absent")
         | Some("terminal-write") => opts.include_logged,
         _ => true,
@@ -2558,6 +2673,8 @@ pub fn run_counted(ctx: &AnalysisCtx, opts: SwallowOpts) -> anyhow::Result<Count
             drop_bodies: drop_bodies(&f.ast),
             option_args: &option_args,
             passed_absent: HashSet::new(),
+            terminal_locals: HashSet::new(),
+            made_temps: HashSet::new(),
             hits: Vec::new(),
         };
         v.visit_file(&f.ast);
@@ -2685,7 +2802,8 @@ pub fn run_counted(ctx: &AnalysisCtx, opts: SwallowOpts) -> anyhow::Result<Count
                  fallbacks, fallbacks built from the error, fallbacks that exit, \
                  failure sentinels an extern fn returns, fallbacks that are an `Err`, \
                  directories that cannot be listed, read as having no entries, temporaries removed on a path \
-                 that returns the real error or in `Drop`, caches a `try_`/`cached` fn \
+                 that returns the real error, retries or in `Drop`, unlinked `mkstemp` \
+                 files, caches a `try_`/`cached` fn \
                  cannot open and answers without, reads handed on as absent to a fn \
                  taking an `Option`, terminal writes, infallible writes) and are \
                  hidden in `audit`",

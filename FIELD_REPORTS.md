@@ -1869,3 +1869,89 @@ String`: a certbot command for a lineage and its domains, a dnf `baseurl` list f
 - **Why it is wrong:** the same crate's `out()` (`let _ = writeln!(std::io::stdout().lock(), …)`) is not a row, but writing the same terminal through `write_all` + `flush` is a 0.90 "mutation": a progress bar's output to the terminal is the same effect, and has nobody to report to. The cookie is libdnf's `std::ofstream <<`, whose failure libdnf never checks: it only rate-limits a statistics flag, and reporting a failure would add output dnf does not print. Terminal writes (`stdout()`/`stderr()` handles) could share the `writeln!` family's treatment; for a best-effort file write, which the tool cannot tell from a lost effect, the waiver is the right tool, but then this is a rank question: a `let _ =` of `fs::write` to a path under a fn whose doc names it a cookie/cache/counter could rank below the gate.
 - **Waived meanwhile:** the waivers `--suggest-waivers` prints, reasons `terminal output, as dnf's progress meter — unruster FIELD_REPORTS 2026-12-09 #79` and `libdnf never checks the countme cookie write — unruster FIELD_REPORTS 2026-12-09 #79`, above each line in rdnf5.
 - **Resolution (0.1.116, in part):** a `let _ =` of an expression that calls `stdout()`/`stderr()` and otherwise only locks, writes, flushes and chains (`and_then`, `as_bytes`) is the new benign family `terminal-write`, hidden in `audit`, as `writeln!(stdout)` already is: rdnf5's `MultiFileProgressMeter::message` drops to 0.30. Test: the swallows fixture's `message`. The countme cookie's `let _ = fs::write(…)` stays on its waiver, as the report itself suggests: an unchecked file write is the class this check exists for, and nothing in the code tells this one apart.
+
+### 2026-12-09 #80 — scope (production): a test-harness crate that nothing depends on (its library used only by its own `tests/` and a test-only binary) is scanned as production, and its harness code gates; a repository has no way to declare it test support — fleetpicket   [fixed in 0.1.117]
+
+- **Version:** `unruster 0.1.115`
+- **Command:** `unruster audit --gating-only`, from `~/projects/fleetpicket` (in `buildtools/check.sh`)
+- **Row:** ten rows in `crates/rig`, among them
+  `error-swallows	.ok	0.80	mutation	crates::rig::Daemon::drop	crates/rig/src/lib.rs:77`,
+  `error-swallows	match-err-wild	0.65	io	crates::rig::proxy::pump	crates/rig/src/proxy.rs:139`,
+  `error-swallows	let-else-ok	0.55	io	crates::rig::proxy::accept	crates/rig/src/proxy.rs:105`,
+  `panics	.expect	0.55	decode	crates::rig::Group::command	crates/rig/src/lib.rs:142`; the digest's `not scanned, as test-support crate(s):` names `fleetpicket-sim` and not `fleetpicket-rig`.
+- **Code:** `crates/rig` (package `fleetpicket-rig`) is fleetpicket's process rig (its DESIGN_THOUGHTS D44): it runs real daemons as processes for its own integration tests in `crates/rig/tests/`, which the repository counts as a test kind of their own. Its `Cargo.toml` has `[dependencies] fleetpicket` and one `[[bin]] name = "fleetpicket-rigged" … test = false`, the daemon as the tests run it; no crate of the workspace names `fleetpicket-rig` in any dependency table. Smallest shape:
+  ```toml
+  # crates/harness/Cargo.toml
+  [package]
+  name = "harness"
+  [[bin]]
+  name = "harness-daemon"
+  path = "src/bin/daemon.rs"
+  [dependencies]
+  app = { path = "../app" }
+  ```
+  with `src/lib.rs` holding `impl Drop for Daemon { fn drop(&mut self) { self.child.kill().ok(); } }` and `tests/it.rs` using it; `unruster audit --gating-only` gates the `.ok()`.
+- **Why it is wrong:** the crate is test support by what it is — nothing in production reaches it, its only consumers are its own tests, and its binary exists only for them — but the rule of #50's resolution (a `[dev-dependencies]` edge, or a word of the name such as `test`, `mock`) sees neither, so its harness code is held to production's rules: `Drop` code that ends a process and closes sockets, a proxy that treats a failed read or accept as a closed connection, and `.expect` that fails the test, which is what a harness should do. The only way out today would be to rename the crate or invent a dev-dependency edge, which is reshaping correct code to dodge the tool. Expected, either: (a) a declaration the repository can make, e.g. `[package.metadata.unruster] role = "test-support"` in the crate's `Cargo.toml`, honoured by every scope and named in the digest like `fleetpicket-sim`; or (b) a crate that no other package depends on and whose library is used only by its own `tests/`, `benches/` and binaries marked `test = false`, read as test support. (a) is explicit and cannot misclassify a real leaf binary crate, so it seems the safer of the two.
+- **Waived meanwhile:** the seven rows that are harness code doing what a harness does carry the `--suggest-waivers` line, reason naming this report; the dead-code row (`Group::stream`, used by the next tests) and two real swallows (`Group::found`'s and `Group::journal`'s, which hid every failure where only "not there" is expected) were fixed in the repository.
+- **Resolution (0.1.117):** option (a). A package whose manifest says `[package.metadata.unruster] role = "test-support"` is test support in every scope and named in the digest's `not scanned, as test-support crate(s):`, like `fleetpicket-sim`. It is no root that production grows from, so its normal dependencies are still production when a root reaches them; a production crate that depends on it normally overrules the declaration. On a copy of fleetpicket with the seven #80 waivers stripped and the two lines added to `crates/rig/Cargo.toml`, the audit goes from 7 gating rows to 0. Tests: unit `a_crate_that_declares_itself_test_support_is`, `a_crate_declared_test_support_is_out_of_the_production_scan`.
+
+### 2026-12-09 #81 — error-swallows (effect): a terminal write through a bound `stdout().lock()` (`let mut out = stdout().lock(); let _ = out.write_all(…); let _ = out.flush();`) gates at 0.90, while 0.1.116's `terminal-write` family hides the same write when `stdout()` is inside the `let _ =` — rdnf5   [fixed in 0.1.117]
+
+- **Version:** `unruster 0.1.116`
+- **Command:** `unruster audit --gating-only`, from `~/projects/rdnf5`
+- **Row:** `error-swallows	let-_	0.90	mutation	crates::rdnf::confirm::ucd_input	crates/rdnf/src/confirm.rs:83` and the same at `:84`
+- **Code:**
+
+  ```rust
+  /// dnf's `ucd_input(msg)`: `print(msg, end='')`, then `input()`, which flushes stdout.
+  fn ucd_input(msg: &str) -> Input {
+      let mut out = std::io::stdout().lock();
+      let _ = out.write_all(msg.as_bytes());
+      let _ = out.flush();
+      drop(out);
+      // … read a line from fd 0
+  }
+  ```
+
+- **Why it is wrong:** this is the effect #79's resolution made benign — a prompt written to the terminal, with nobody to report a failure to (the Python it translates ignores it too) — spelled with the lock bound to a local first, the ordinary way to write and then flush the same handle. The `terminal-write` family looks for `stdout()`/`stderr()` inside the swallowed expression, so the binding hides the handle's origin; following a local that is initialised from `stdout()`/`stderr()` (`.lock()` included) would cover it.
+- **Waived meanwhile:** the waiver `--suggest-waivers` prints, reason `a prompt to the terminal, as dnf's ucd_input — unruster FIELD_REPORTS 2026-12-09 #81`, above both lines in rdnf5.
+- **Resolution (0.1.117):** the visitor remembers, per fn, the locals bound to a terminal handle (`stdout()`, `stderr()`, either `.lock()`ed), and `terminal-write` counts a write, flush or `write_fmt` through one of them; any later binding of the name ends it. rdnf5's two `ucd_input` rows drop to 0.30. Test: the swallows fixture's `ucd_input`.
+
+### 2026-12-09 #82 — error-swallows (effect): a best-effort cleanup helper (`let _ = fs::remove_dir_all` / `remove_file`, doc "errors ignored") rises from 0.30 to 0.90 when it gains a caller in a retry path, though its own code is unchanged; and the unlink of a just-created `mkstemp` file gates at 0.90 — rdnf5   [fixed in 0.1.117]
+
+- **Version:** `unruster 0.1.116`
+- **Command:** `unruster audit --gating-only`, from `~/projects/rdnf5`
+- **Row:** `error-swallows	let-_	0.90	mutation	crates::rdnf-core::repo::remove_any	crates/rdnf-core/src/repo.rs:739` (and `:741`), `error-swallows	let-_	0.90	mutation	crates::rdnf-core::repo::retrieve	crates/rdnf-core/src/repo.rs:637`
+- **Code:**
+
+  ```rust
+  /// `dnf_remove_recursive`, `dnf_ensure_file_unlinked`: errors ignored.
+  fn remove_any(path: &Path) {
+      if path.is_dir() && !path.is_symlink() {
+          let _ = std::fs::remove_dir_all(path);
+      } else {
+          let _ = std::fs::remove_file(path);
+      }
+  }
+
+  // the new caller: libdnf's lrHandlePerform, `dnf_remove_recursive((destDirectory + "/repodata").c_str(), NULL)`
+  loop {
+      match perform() {
+          Ok(f) => return Ok(f),
+          Err(e) if e.code == Code::BadGpg && !bad_gpg => {
+              bad_gpg = true;
+              import_repo_keys()?;
+              remove_any(&destdir.join("repodata"));
+          }
+          Err(e) => return Err(e.into()),
+      }
+  }
+
+  // libdnf's retrieve: `fd = mkstemp(tmpKeyFile); unlink(tmpKeyFile);` (unchecked)
+  let fd = unsafe { libc::mkstemp(template.as_mut_ptr().cast()) };
+  let _ = std::fs::remove_file(&name);
+  ```
+
+- **Why it is wrong:** at the previous commit `remove_any`, byte for byte the same, scored 0.30 (`unruster error-swallows`); adding either of the two retry-path callers alone (the other one is in `loadCache`'s local-mode retry) makes both of its lines 0.90, and removing both brings them back to 0.30 — a row's score moves with code the row does not point at, and nothing in the output says why, so the reader cannot see what to fix. The helper's swallow is the translation of a C call that passes `NULL` for its `GError` on purpose; if the caller context is meant to matter, the row should name the caller that raised it. The `remove_file` right after `mkstemp` is the "unlinked temp file" idiom: the file vanishes when the descriptor closes, and a failed unlink only leaves a temp file behind — a cleanup, like the helper at 0.30.
+- **Waived meanwhile:** the waivers `--suggest-waivers` prints, reasons `libdnf's dnf_remove_recursive(…, NULL), unchecked — unruster FIELD_REPORTS 2026-12-09 #82` and `libdnf's unlink of its mkstemp key file, unchecked — unruster FIELD_REPORTS 2026-12-09 #82`, above the three lines in rdnf5.
+- **Resolution (0.1.117):** two shapes. A call statement in an `Err(…)` arm of a `match` that is a statement of a `loop`, where the arm does not diverge, is now counted as an error-path call: the loop retries the operation, whose own failure is what it reports. So a removal helper whose callers are retries (as well as #67's `Err`-returning blocks and #76's create/rename) stays `error-path-cleanup`; rdnf5's `remove_any` is back at 0.30 with both retry callers in place. A removal in a fn that has already called `mkstemp`/`mkostemp`/`mkstemps` is the new benign family `unlinked-temp`; rdnf5's `retrieve` drops to 0.30. Both are hidden in `audit`. The helper's score still depends on its callers by design, since a removal helper called on the success path is the lost effect this check exists for; naming the caller that raised it is not done yet. Tests: the swallows fixture's `clear_repodata`/`fetch_with_keys` and `key_file`.

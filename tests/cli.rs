@@ -17097,9 +17097,11 @@ fn reported_option_defaults_and_propagations_do_not_gate_and_real_swallows_still
     // a `try_` fn cannot open, #70's three other shapes of an unlistable
     // directory read as empty, #76's removal in `Drop` and two removals
     // clearing the way for a create, #77's curl callback returning 0, #78's
-    // read handed on as absent, #79's terminal write.
+    // read handed on as absent, #79's terminal write, #81's two writes
+    // through a bound terminal lock, #82's two removals before a retry and
+    // its unlinked `mkstemp` file.
     let all = ur_all(&["--root", SWALLOWS_FIXTURE, "error-swallows", "--top", "0"]);
-    assert!(all.contains("38 of these are benign"), "{all}");
+    assert!(all.contains("43 of these are benign"), "{all}");
     for f in [
         "unlink",
         "write_cache",
@@ -17112,6 +17114,9 @@ fn reported_option_defaults_and_propagations_do_not_gate_and_real_swallows_still
         "write_cb",
         "countme_flag",
         "message",
+        "ucd_input",
+        "clear_repodata",
+        "key_file",
     ] {
         assert!(
             rows.iter()
@@ -18064,4 +18069,59 @@ fn a_call_through_another_crates_path_is_no_resolved_caller() {
         "resolved",
     ]);
     assert!(!sure.contains("libc::unlink"), "{sure}");
+}
+
+/// FIELD_REPORTS 2026-12-09 #80: a process rig nothing depends on, used only
+/// by its own tests, declares itself test support in its manifest and is
+/// left out of a production scan, named like a dev-dependency harness.
+#[test]
+fn a_crate_declared_test_support_is_out_of_the_production_scan() {
+    let (dir, cache) = scratch_cached("declared-test-support");
+    let put = |p: &str, src: &str| {
+        let path = dir.join(p);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, src).unwrap();
+    };
+    std::fs::remove_file(dir.join("src/lib.rs")).ok();
+    put(
+        "Cargo.toml",
+        "[workspace]\nmembers = [\"crates/app\", \"crates/rig\"]\n",
+    );
+    put(
+        "crates/app/Cargo.toml",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n",
+    );
+    put(
+        "crates/app/src/main.rs",
+        "fn main() {\n    let _ = std::fs::remove_file(\"/tmp/app.lock\");\n}\n",
+    );
+    let rig_manifest = |declared: bool| {
+        format!(
+            "[package]\nname = \"rig\"\nversion = \"0.1.0\"\n{}\
+             [dependencies]\napp = {{ path = \"../app\" }}\n",
+            if declared {
+                "[package.metadata.unruster]\nrole = \"test-support\"\n"
+            } else {
+                ""
+            }
+        )
+    };
+    put("crates/rig/Cargo.toml", &rig_manifest(false));
+    put(
+        "crates/rig/src/lib.rs",
+        "pub struct Daemon { pub child: std::process::Child }\n\
+         impl Drop for Daemon {\n    fn drop(&mut self) {\n        self.child.kill().ok();\n    }\n}\n",
+    );
+    let before = run_in(&dir, &cache, &["error-swallows", "--top", "0"]);
+    assert!(before.contains("crates/rig/src/lib.rs"), "{before}");
+    put("crates/rig/Cargo.toml", &rig_manifest(true));
+    let after = run_in(&dir, &cache, &["error-swallows", "--top", "0"]);
+    assert!(!after.contains("crates/rig/src/lib.rs"), "{after}");
+    assert!(after.contains("crates/app/src/main.rs"), "{after}");
+    let all = run_in(
+        &dir,
+        &cache,
+        &["error-swallows", "--top", "0", "--scope", "all"],
+    );
+    assert!(all.contains("crates/rig/src/lib.rs"), "{all}");
 }

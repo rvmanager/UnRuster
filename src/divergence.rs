@@ -29,7 +29,7 @@ use std::collections::BTreeMap;
 
 use syn::visit::{self, Visit};
 
-use crate::ast::{line_of, pat_is_ok, scope_visits, trait_fn_span, ScopeTracker};
+use crate::ast::{line_of, pat_is_variant, scope_visits, trait_fn_span, ScopeTracker};
 use crate::context::AnalysisCtx;
 use crate::emit::{row, site};
 use crate::parallel_matches::{
@@ -821,7 +821,7 @@ impl<'ast> Visit<'ast> for HandlingVisitor<'_> {
         // tree a "careless" sibling of every `.expect()` on the same method.
         if e.else_branch.is_none() {
             if let syn::Expr::Let(le) = &*e.cond {
-                if pat_is_ok(&le.pat) {
+                if pat_is_variant(&le.pat, "Ok") {
                     if let syn::Expr::MethodCall(inner) = &*le.expr {
                         let subject = receiver_root(&inner.receiver);
                         self.push(

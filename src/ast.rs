@@ -1297,18 +1297,15 @@ pub fn peel_expr(mut e: &syn::Expr) -> &syn::Expr {
     }
 }
 
-/// An `Ok(..)` pattern head, through references and parens — what makes an
-/// `if let` / `while let` an error path rather than an optional lookup.
-pub fn pat_is_ok(p: &syn::Pat) -> bool {
+/// Does the pattern's head name `variant` — `Ok(..)`, `Err(..)` — through
+/// references and parens? `Ok` is what makes an `if let` / `while let` an
+/// error path rather than an optional lookup; `Err` is an arm that handles a
+/// failure.
+pub fn pat_is_variant(p: &syn::Pat, variant: &str) -> bool {
     match p {
-        syn::Pat::TupleStruct(ts) => ts
-            .path
-            .segments
-            .last()
-            .map(|s| s.ident == "Ok")
-            .unwrap_or(false),
-        syn::Pat::Reference(r) => pat_is_ok(&r.pat),
-        syn::Pat::Paren(p) => pat_is_ok(&p.pat),
+        syn::Pat::TupleStruct(ts) => ts.path.segments.last().is_some_and(|s| s.ident == variant),
+        syn::Pat::Reference(r) => pat_is_variant(&r.pat, variant),
+        syn::Pat::Paren(p) => pat_is_variant(&p.pat, variant),
         _ => false,
     }
 }
@@ -1410,11 +1407,11 @@ mod shared_predicate_tests {
                 _ => unreachable!("built an if"),
             }
         };
-        assert!(pat_is_ok(&pat("Ok(v)")));
-        assert!(pat_is_ok(&pat("&Ok(v)")));
-        assert!(pat_is_ok(&pat("io::Result::Ok(v)")));
-        assert!(!pat_is_ok(&pat("Err(e)")));
-        assert!(!pat_is_ok(&pat("Some(v)")));
+        assert!(pat_is_variant(&pat("Ok(v)"), "Ok"));
+        assert!(pat_is_variant(&pat("&Ok(v)"), "Ok"));
+        assert!(pat_is_variant(&pat("io::Result::Ok(v)"), "Ok"));
+        assert!(!pat_is_variant(&pat("Err(e)"), "Ok"));
+        assert!(!pat_is_variant(&pat("Some(v)"), "Ok"));
     }
 
     #[test]

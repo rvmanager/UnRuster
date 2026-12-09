@@ -609,3 +609,45 @@ pub fn message(to_stdout: bool, msg: &str) {
 pub struct Xfer {
     file: std::fs::File,
 }
+
+/// FIELD_REPORTS 2026-12-09 #81: a prompt written through a bound lock.
+pub fn ucd_input(msg: &str) -> String {
+    let mut out = std::io::stdout().lock();
+    let _ = out.write_all(msg.as_bytes());
+    let _ = out.flush();
+    drop(out);
+    String::new()
+}
+
+/// FIELD_REPORTS 2026-12-09 #82: a removal helper whose only caller clears
+/// the way for a retry, and the unlink of a just-made `mkstemp` file.
+fn clear_repodata(path: &std::path::Path) {
+    if path.is_dir() {
+        let _ = std::fs::remove_dir_all(path);
+    } else {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+pub fn fetch_with_keys(dest: &std::path::Path) -> Result<u32, String> {
+    let mut imported = false;
+    loop {
+        match fetch_once(dest) {
+            Ok(n) => return Ok(n),
+            Err(Fetch::BadGpg) if !imported => {
+                imported = true;
+                import_keys()?;
+                clear_repodata(&dest.join("repodata"));
+            }
+            Err(e) => return Err(format!("{e:?}")),
+        }
+    }
+}
+
+pub fn key_file() -> i32 {
+    let mut template = *b"/tmp/repokey.XXXXXX\0";
+    let fd = unsafe { libc::mkstemp(template.as_mut_ptr().cast()) };
+    let name = String::from_utf8_lossy(&template[..template.len() - 1]).into_owned();
+    let _ = std::fs::remove_file(&name);
+    fd
+}

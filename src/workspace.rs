@@ -99,6 +99,9 @@ struct Package {
     normal: HashSet<String>,
     /// `[dev-dependencies]`, including the `[target.…]` form. Never followed.
     dev: HashSet<String>,
+    /// `[package.metadata.unruster] role = "test-support"`: the repository
+    /// says so (FIELD_REPORTS 2026-12-09 #80).
+    declared: bool,
 }
 
 pub struct Workspace {
@@ -183,6 +186,7 @@ impl Workspace {
             }
             e.normal.extend(m.normal);
             e.dev.extend(m.dev);
+            e.declared |= m.declared;
         }
         Self::classify(packages)
     }
@@ -212,8 +216,16 @@ impl Workspace {
             return Self::unknown();
         }
 
+        // A package that declares itself test support is no root production
+        // grows from; it is still production if another production crate
+        // depends on it normally, since that edge outranks what it says.
+        let declared = |n: &str| packages.get(n).is_some_and(|p| p.declared);
         let mut production: HashSet<String> = HashSet::new();
-        let mut queue: VecDeque<String> = roots.iter().map(|s| s.to_string()).collect();
+        let mut queue: VecDeque<String> = roots
+            .iter()
+            .filter(|n| !declared(n))
+            .map(|s| s.to_string())
+            .collect();
         while let Some(n) = queue.pop_front() {
             if !production.insert(n.clone()) {
                 continue;
@@ -241,7 +253,11 @@ impl Workspace {
         let test_support: HashSet<String> = packages
             .keys()
             .filter(|n| !production.contains(*n))
-            .filter(|n| dev_named.contains(n.as_str()) || crate::parse::name_says_test_support(n))
+            .filter(|n| {
+                declared(n)
+                    || dev_named.contains(n.as_str())
+                    || crate::parse::name_says_test_support(n)
+            })
             .cloned()
             .collect();
         if test_support.len() == packages.len() {
@@ -352,6 +368,7 @@ struct Manifest {
     name: Option<String>,
     normal: HashSet<String>,
     dev: HashSet<String>,
+    declared: bool,
 }
 
 impl Manifest {
@@ -371,6 +388,15 @@ impl Manifest {
                 .and_then(|p| p.get("name"))
                 .and_then(|n| n.as_str())
                 .map(str::to_string),
+            // A crate nothing depends on whose only users are its own tests
+            // (a process rig) has no edge that says so; the manifest can.
+            declared: doc
+                .get("package")
+                .and_then(|p| p.get("metadata"))
+                .and_then(|m| m.get("unruster"))
+                .and_then(|u| u.get("role"))
+                .and_then(|r| r.as_str())
+                == Some("test-support"),
             ..Default::default()
         };
         collect_deps(doc.as_table(), &mut m);
@@ -431,8 +457,34 @@ mod tests {
                 dirs: vec![PathBuf::from(name)],
                 normal: normal.iter().map(|s| s.to_string()).collect(),
                 dev: dev.iter().map(|s| s.to_string()).collect(),
+                declared: false,
             },
         )
+    }
+
+    /// FIELD_REPORTS 2026-12-09 #80: a process rig nothing depends on, used
+    /// only by its own tests, says what it is in its manifest. Its normal
+    /// dependency stays production; a declaration a production crate
+    /// contradicts by depending on it normally is overruled.
+    #[test]
+    fn a_crate_that_declares_itself_test_support_is() {
+        let toml =
+            "[package]\nname = \"rig\"\n[package.metadata.unruster]\nrole = \"test-support\"\n\
+                    [dependencies]\napp = { path = \"../app\" }\n";
+        let m = Manifest::parse(toml).expect("parses");
+        assert!(m.declared);
+        let mut rig = pkg("rig", &["app"], &[]);
+        rig.1.declared = true;
+        let ws = classify(vec![pkg("app", &[], &[]), rig, pkg("tool", &[], &[])]);
+        assert_eq!(ws.test_support_crates(), vec!["rig"]);
+        assert_eq!(
+            ws.verdict(Path::new("rig/src/lib.rs")),
+            Verdict::TestSupport
+        );
+        let mut lib = pkg("lib", &[], &[]);
+        lib.1.declared = true;
+        let ws = classify(vec![pkg("app", &["lib"], &[]), lib]);
+        assert!(ws.test_support_crates().is_empty());
     }
 
     fn classify(pkgs: Vec<(String, Package)>) -> Workspace {

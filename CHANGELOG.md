@@ -3,6 +3,19 @@
 One line per user-visible change, newest release first. A fix for a field
 report names its entry in `FIELD_REPORTS.md`.
 
+## 0.1.117 — 2026-12-09
+
+- scope: a crate can declare itself test support in its manifest,
+  `[package.metadata.unruster] role = "test-support"`, and is then left out
+  of a production scan and named in the digest like a dev-dependency
+  harness; a normal edge from a production crate still outranks it
+  (FIELD_REPORTS 2026-12-09 #80).
+- error-swallows: `terminal-write` also covers writes through a local bound
+  to `stdout()`/`stderr()` (`.lock()` included) (#81); `error-path-cleanup`
+  also covers a removal in an `Err` arm of a `loop` that retries, and the
+  new `unlinked-temp` family covers a removal in a fn that made the file
+  with `mkstemp` (#82). All hidden in `audit`.
+
 ## 0.1.116 — 2026-12-09
 
 - callers, error-swallows: a call written through a path whose first
