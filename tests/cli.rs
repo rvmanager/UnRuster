@@ -18333,3 +18333,70 @@ fn a_qualified_query_through_a_hyphenated_package_keeps_every_site() {
     assert!(!out.contains("media"), "{out}");
     assert!(out.contains("every caller is outside"), "{out}");
 }
+
+/// FIELD_REPORTS 2026-12-09 #90: a helper a dispatcher calls only from the
+/// arm naming exactly the helper's variants is its delegate, not a sibling
+/// that forgot the rest; a helper called from an arm naming a variant it does
+/// not handle still pairs.
+#[test]
+fn a_delegate_called_only_for_its_own_variants_is_no_divergence() {
+    let (dir, cache) = scratch_cached("delegate-divergence");
+    std::fs::write(
+        dir.join("src/lib.rs"),
+        "pub enum Stmt { Select, Insert, Update, Delete, Merge, Other }\n\
+         pub struct Planner;\n\
+         impl Planner {\n\
+         \x20   fn select(&mut self) -> u8 { 1 }\n\
+         \x20   /// Writes: `INSERT`, `UPDATE`, `DELETE`.\n\
+         \x20   fn write(&mut self, s: &Stmt) -> u8 {\n\
+         \x20       match s {\n\
+         \x20           Stmt::Insert => 2,\n\
+         \x20           Stmt::Update => 3,\n\
+         \x20           Stmt::Delete => 4,\n\
+         \x20           _ => 0,\n\
+         \x20       }\n\
+         \x20   }\n\
+         }\n\
+         pub fn plan(s: &Stmt) -> u8 {\n\
+         \x20   let mut p = Planner;\n\
+         \x20   match s {\n\
+         \x20       Stmt::Select => p.select(),\n\
+         \x20       Stmt::Insert | Stmt::Update | Stmt::Delete => p.write(s),\n\
+         \x20       _ => 0,\n\
+         \x20   }\n\
+         }\n\
+         pub enum Op { Read, Add, Sub, Mul, Other }\n\
+         /// Sums, differences and reads.\n\
+         fn arith(op: &Op) -> u8 {\n\
+         \x20   match op {\n\
+         \x20       Op::Add => 1,\n\
+         \x20       Op::Sub => 2,\n\
+         \x20       Op::Read => 4,\n\
+         \x20       _ => 0,\n\
+         \x20   }\n\
+         }\n\
+         pub fn eval(op: &Op) -> u8 {\n\
+         \x20   match op {\n\
+         \x20       Op::Read => 3,\n\
+         \x20       Op::Add | Op::Sub | Op::Mul => arith(op),\n\
+         \x20       _ => 0,\n\
+         \x20   }\n\
+         }\n",
+    )
+    .unwrap();
+    let out = run_in(&dir, &cache, &["divergence", "Stmt"]);
+    assert!(
+        !rows_of(out.as_bytes())
+            .iter()
+            .any(|r| r.contains("Planner::write")),
+        "{out}"
+    );
+    // `Mul` reaches `arith`, which does not handle it.
+    let out = run_in(&dir, &cache, &["divergence", "Op"]);
+    assert!(
+        rows_of(out.as_bytes())
+            .iter()
+            .any(|r| r.contains("\tarith\t") && r.contains("\teval")),
+        "{out}"
+    );
+}

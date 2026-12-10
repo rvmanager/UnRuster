@@ -3,6 +3,18 @@
 One line per user-visible change, newest release first. A fix for a field
 report names its entry in `FIELD_REPORTS.md`.
 
+## 0.1.123 — 2026-12-10
+
+- divergence: a helper that a dispatcher hands the matched value to, only
+  from arms naming nothing but the helper's own variants, is its delegate
+  rather than a sibling, and is not paired with it (`plan` routing
+  `Insert|Update|Delete|Merge` to `write(statement)`) (FIELD_REPORTS
+  2026-12-09 #90).
+- doc-drift: a call that resolves, through the file's `use` lines, to a
+  crate outside the tree (not `std`, `core` or `alloc`) may panic, and backs
+  the `# Panics` section of the fn that makes it; it is not propagated
+  further (FIELD_REPORTS 2026-12-10 #91).
+
 ## 0.1.122 — 2026-12-09
 
 - doc-drift: `panics-doc-unbacked` follows a panic through any depth of

@@ -271,6 +271,7 @@ fn diverge_one<'s>(
     min_score: f64,
     sites: &'s [Site],
     common: &CommonWords,
+    arms: &mut MatchArms,
 ) -> Vec<Pair<'s>> {
     let sealed = enum_sealed(ctx.files, enum_name);
     // Per-definition sets, as in `scan_groups` and `coverage_one`: with two
@@ -334,6 +335,14 @@ fn diverge_one<'s>(
             if s < min_score {
                 continue;
             }
+            // `plan` routes `Insert|Update|Delete|Merge` to `write` and handles
+            // `Select` itself: the helper is the dispatcher's delegate for
+            // exactly its own variants, and the one it "misses" never reaches
+            // it (FIELD_REPORTS 2026-12-09 #90). Asked last, of the pairs that
+            // would be reported: it reads the rich side's file.
+            if delegates_only_its_own(ctx.files, arms, rich, lean) {
+                continue;
+            }
             pairs.push(Pair {
                 score: s,
                 kinship: k,
@@ -350,6 +359,160 @@ fn diverge_one<'s>(
         }
     }
     pairs
+}
+
+/// One arm of a `match`: the fns its body and guard hand the matched value
+/// to (the scrutinee, or a binding of the arm's pattern, as an argument), and
+/// the variants its pattern names (`None` when it also takes what it does
+/// not name: `_`, a binding, a range).
+struct Arm {
+    calls: std::collections::HashSet<String>,
+    variants: Option<Vec<String>>,
+}
+
+/// Every `match` of a file, by the line of its `match` keyword, read once per
+/// file and only for files a reportable pair's rich side is in.
+#[derive(Default)]
+struct MatchArms(std::collections::HashMap<String, std::collections::HashMap<usize, Vec<Arm>>>);
+
+impl MatchArms {
+    fn of(
+        &mut self,
+        files: &[crate::parse::ParsedFile],
+        file: &str,
+        line: usize,
+    ) -> Option<&[Arm]> {
+        if !self.0.contains_key(file) {
+            let by_line = files
+                .iter()
+                .find(|f| display_path(&f.path) == file)
+                .map(|f| {
+                    let mut v = Matches(Default::default());
+                    v.visit_file(&f.ast);
+                    v.0
+                })
+                .unwrap_or_default();
+            self.0.insert(file.to_string(), by_line);
+        }
+        self.0.get(file)?.get(&line).map(Vec::as_slice)
+    }
+}
+
+/// The calls that hand on the matched value: `planner.write(statement)` in
+/// `match statement`, or `insert(s)` in `Node::Insert(s) => …`. A call that
+/// reads something else (`self.typedef()` reading the next token) says
+/// nothing about which variants reach the callee.
+struct Calls<'a> {
+    /// The scrutinee and the arm's bindings, as tokens.
+    matched: &'a [String],
+    out: std::collections::HashSet<String>,
+}
+impl Calls<'_> {
+    fn hands_on<'e>(&self, args: impl IntoIterator<Item = &'e syn::Expr>) -> bool {
+        args.into_iter().any(|a| {
+            let t = quote::ToTokens::to_token_stream(crate::ast::peel_expr(a)).to_string();
+            self.matched.contains(&t)
+        })
+    }
+}
+impl<'ast> Visit<'ast> for Calls<'_> {
+    fn visit_expr_call(&mut self, c: &'ast syn::ExprCall) {
+        if let syn::Expr::Path(p) = &*c.func {
+            if let Some(s) = p.path.segments.last() {
+                if self.hands_on(&c.args) {
+                    self.out.insert(s.ident.to_string());
+                }
+            }
+        }
+        visit::visit_expr_call(self, c);
+    }
+    fn visit_expr_method_call(&mut self, c: &'ast syn::ExprMethodCall) {
+        if self.hands_on(&c.args) {
+            self.out.insert(c.method.to_string());
+        }
+        visit::visit_expr_method_call(self, c);
+    }
+}
+
+/// The variants a pattern names; false when it also takes what it does not.
+fn pat_names(p: &syn::Pat, out: &mut Vec<String>) -> bool {
+    let last = |path: &syn::Path| path.segments.last().map(|s| s.ident.to_string());
+    match p {
+        syn::Pat::Or(o) => o.cases.iter().all(|c| pat_names(c, out)),
+        syn::Pat::Paren(p) => pat_names(&p.pat, out),
+        syn::Pat::Reference(r) => pat_names(&r.pat, out),
+        syn::Pat::TupleStruct(t) => last(&t.path).map(|v| out.push(v)).is_some(),
+        syn::Pat::Struct(s) => last(&s.path).map(|v| out.push(v)).is_some(),
+        syn::Pat::Path(p) if p.path.segments.len() > 1 => {
+            last(&p.path).map(|v| out.push(v)).is_some()
+        }
+        _ => false,
+    }
+}
+
+struct Matches(std::collections::HashMap<usize, Vec<Arm>>);
+impl<'ast> Visit<'ast> for Matches {
+    fn visit_expr_match(&mut self, m: &'ast syn::ExprMatch) {
+        let scrutinee =
+            quote::ToTokens::to_token_stream(crate::ast::peel_expr(&m.expr)).to_string();
+        let arms = m
+            .arms
+            .iter()
+            .map(|arm| {
+                let mut binds = std::collections::BTreeSet::new();
+                crate::callers::pat_idents(&arm.pat, &mut binds);
+                let mut matched: Vec<String> = binds.into_iter().collect();
+                matched.push(scrutinee.clone());
+                let mut c = Calls {
+                    matched: &matched,
+                    out: Default::default(),
+                };
+                c.visit_expr(&arm.body);
+                if let Some((_, g)) = &arm.guard {
+                    c.visit_expr(g);
+                }
+                let mut vs = Vec::new();
+                let variants = (pat_names(&arm.pat, &mut vs) && !vs.is_empty()).then_some(vs);
+                Arm {
+                    calls: c.out,
+                    variants,
+                }
+            })
+            .collect();
+        self.0.insert(m.match_token.span.start().line, arms);
+        visit::visit_expr_match(self, m);
+    }
+}
+
+/// Is `lean`'s fn the callee of `rich`'s match only from arms that name
+/// nothing but variants `lean` handles? Then the variants `lean` lacks are
+/// routed elsewhere by the match that calls it, by construction. An arm
+/// `A | B | C` calling a helper that handles `A` and `B` is not this: `C`
+/// reaches the helper, and the pair stands.
+fn delegates_only_its_own(
+    files: &[crate::parse::ParsedFile],
+    arms: &mut MatchArms,
+    rich: &Site,
+    lean: &Site,
+) -> bool {
+    let callee = lean
+        .context
+        .split('@')
+        .next()
+        .unwrap_or(&lean.context)
+        .rsplit("::")
+        .next()
+        .unwrap_or_default();
+    let Some(arms) = arms.of(files, &rich.file, rich.line) else {
+        return false;
+    };
+    let calling: Vec<&Arm> = arms.iter().filter(|a| a.calls.contains(callee)).collect();
+    !calling.is_empty()
+        && calling.iter().all(|a| {
+            a.variants
+                .as_ref()
+                .is_some_and(|vs| vs.iter().all(|v| lean.variants.contains(v)))
+        })
 }
 
 /// Order pairs loudest-first, with a stable tiebreak so two runs agree.
@@ -484,6 +647,8 @@ pub fn run(ctx: &AnalysisCtx, target: Option<&str>, min_score: f64) -> anyhow::R
 
     let mut all: Vec<Pair> = Vec::new();
     let common = CommonWords::of(ctx.idx);
+    // One reading of each file's matches for every enum's pairs.
+    let mut arms = MatchArms::default();
     for (name, variant_names, sites) in &per_enum {
         all.extend(diverge_one(
             ctx,
@@ -492,6 +657,7 @@ pub fn run(ctx: &AnalysisCtx, target: Option<&str>, min_score: f64) -> anyhow::R
             min_score,
             sites,
             &common,
+            &mut arms,
         ));
     }
     // Variant-keyed waivers attach to the *lean* side and read "this fn's

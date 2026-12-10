@@ -2086,3 +2086,72 @@ String`: a certbot command for a lineage and its domains, a dnf `baseurl` list f
 - **Still in 0.1.121**, with a third case: `cms::sign_detached` (`src/cms.rs`) calls `signer.sign(&to_sign)` (a method on a `&CmsSigner` parameter), whose body calls `rng_failed()`, a private `fn rng_failed() -> ! { panic!(…) }`. Gating row: `doc-drift	panics-doc-unbacked	0.80	src/cms.rs:248	cms::sign_detached`.
 - **Waived meanwhile:** the `--suggest-waivers` lines, reason `unruster FIELD_REPORTS 2026-12-09 #89`, above `src/jwt.rs` `ProviderToken::token` and `SessionKey::generate`, and `src/cms.rs` `sign_detached`.
 - **Resolution (0.1.122):** the check asked one question of a body's callees: is *every* fn of that name able to panic, on its own? So a panic two calls down never counted, and neither did one behind a name like `sign` (five declarations in fleetcrypt) or `generate` (four). It now builds the tree's call graph and propagates panic-reach to a fixpoint. A call is tied to its declaration where the code says which: `Key32::generate()`, `Self::f()`, a method on `self`, on a field of `self` (`self.key.sign(…)` with `key: Es256Key`, through `&`, `Box`, `Arc`, `Rc`), or on a typed parameter (`signer: &CmsSigner`). A call it cannot tie to one still counts by name, as before, so no section that was backed loses its backing. On fleetcrypt with waivers ignored, the three rows (`ProviderToken::token`, `SessionKey::generate`, `cms::sign_detached`) are gone. A field whose type's `sign` cannot panic still leaves its section unbacked. Test: unit `a_panic_reached_through_a_typed_receiver_or_two_calls_down_is_backed`.
+
+### 2026-12-09 #90 — divergence (`scope`): a write-only helper is paired with the statement-level dispatcher that calls it only for writes, and gates at 0.48 for not handling `SelectStmt` — pg_vitess   [fixed in 0.1.123]
+
+- **Version:** `unruster 0.1.122`
+- **Command:** `unruster audit --gating-only`, from `~/projects/pg_vitess`
+- **Row:** `divergence	Node	0.48	scope	SelectStmt	crates::plan::route::Planner::write	crates/plan/src/route.rs:635	crates::plan::route::plan [5/223]	crates/plan/src/route.rs:316` (and the same at `:648`, the second match of the same fn)
+- **Code:** `crates/plan/src/route.rs`, in short:
+
+  ```rust
+  pub fn plan(statement: &Node, …) -> Plan {
+      …
+      let summary = match statement {
+          Node::SelectStmt(s) => planner.select(s, None).0,
+          Node::InsertStmt(_) | Node::UpdateStmt(_) | Node::DeleteStmt(_) | Node::MergeStmt(_) => {
+              planner.write(statement)
+          }
+          _ => Summary::default(),
+      };
+  }
+
+  impl Planner<'_> {
+      /// `INSERT`, `UPDATE`, `DELETE`, `MERGE`.
+      fn write(&mut self, statement: &Node) -> Summary {
+          let (with, target) = match statement {
+              Node::InsertStmt(s) => …, Node::UpdateStmt(s) => …,
+              Node::DeleteStmt(s) => …, Node::MergeStmt(s) => …,
+              _ => return Summary::default(),
+          };
+          …
+          match statement { /* the same four */ _ => {} }
+      }
+  }
+  ```
+
+- **Why it is wrong:** `write` is not a sibling of `plan` but its callee for exactly the
+  four write variants: both of its call sites (`plan`'s arm above, and a data-modifying
+  `WITH` guarded by `!matches!(query, Node::SelectStmt(_))`) hand it only writes, and
+  its doc says so. The variant it "misses" is the one its caller routes elsewhere. A
+  free fn and a method of another role sharing no name word, where one calls the other
+  from the arm that names exactly the callee's variant set, should not pair (or at
+  least not gate).
+- **Waived meanwhile:** the line `--suggest-waivers` prints, above both matches of
+  `Planner::write` (`crates/plan/src/route.rs`).
+- **Resolution (0.1.123):** a pair is skipped when the lean side's fn is the rich side's delegate. Every arm of the rich match that hands the matched value to that fn (the scrutinee, or a binding of the arm's pattern, as an argument: `planner.write(statement)` in `match statement`) names nothing but variants the lean side handles. Then the variants the lean side lacks are routed elsewhere by the match that calls it. A helper reached from an arm naming a variant it does not handle (`Add | Sub | Mul => arith(op)` where `arith` lacks `Mul`) still pairs. So does a call that reads something other than the matched value: a first draft without that condition also dropped four `Tok` pairs in `sql-gen/src/cdecl.rs`, where `top` calls `self.typedef()`, which reads the *next* token. The check runs last, only on pairs that would be reported, and reads each file's matches once. On pg_vitess with waivers ignored, the two `Planner::write` rows are the only change. Test: `a_delegate_called_only_for_its_own_variants_is_no_divergence`.
+
+### 2026-12-10 #91 — doc-drift (`panics-doc-unbacked`): a `# Panics` section is called unbacked when the panic is in a dependency (a git or registry crate), which unruster never reads — KeyMoot   [fixed in 0.1.123]
+
+- **Version:** `unruster 0.1.122`
+- **Command:** `unruster audit --changed-since HEAD`, from `/Users/alois/projects/KeyMoot/Server` (the same row gates `unruster audit --gating-only` from the repository root)
+- **Row:** `doc-drift	panics-doc-unbacked	0.80	Keyring/keymoot-keys/src/lib.rs:86	Keyring::keymoot-keys::issue	documents a ``# Panics`` section over a body with no panic, index, or assertion site`
+- **Code:**
+
+  ```rust
+  // Cargo.toml: fleetcrypt = { git = "https://github.com/rvmanager/fleetcrypt.git", tag = "v0.3.0" }
+  use fleetcrypt::token::{self, KeyedPrefix};
+
+  /// # Panics
+  ///
+  /// If the operating system's random number generator fails.
+  pub fn issue(prefix: &'static str) -> Result<Issued, KeyError> {
+      let minted = token::mint_keyed(&keyed_prefix(prefix)?); // fleetcrypt documents `# Panics` here
+      Ok(Issued { /* … */ })
+  }
+  ```
+
+  `fleetcrypt::token::mint_keyed` → `random::array` → `random::fill`, whose body panics; `mint_keyed`'s own rustdoc carries the same `# Panics` section.
+- **Why it is wrong:** `issue` panics exactly as documented, through a function of a dependency. The dependency's source is on disk (`cargo metadata` gives each package's `manifest_path`, here under `~/.cargo/git/checkouts/fleetcrypt-…`), but the panic-reach graph of #89 covers only the tree being audited. Removing the section would hide a real change of contract from keymoot-keys' consumers (it used to return `KeyError::Random`). Every adopter of fleetcrypt (PLAN step 8) that wraps a minting or random call will hit this. Either follow calls into dependencies (their source, or at least their rustdoc `# Panics` sections), or count a call that resolves to a path outside the tree as possibly panicking, so a section above it is not called unbacked.
+- **Waived meanwhile:** the `--suggest-waivers` line above `issue` in `Server/Keyring/keymoot-keys/src/lib.rs`, reason `unruster FIELD_REPORTS 2026-12-10 #91`.
+- **Resolution (0.1.123):** a call whose path resolves, through the file's `use` lines, to a crate outside the tree now counts as possibly panicking: `token::mint_keyed(…)` with `use fleetcrypt::token::{self, …}`, or a bare `mint_keyed(…)` imported by name. This excludes `std`, `core`, `alloc` and the primitive types; the tree's own crates and modules are recognised by name. The dependency's source is not read, so this is "may panic". It backs the `# Panics` section of the fn that makes the call and is not propagated through the call graph: otherwise every section over a fn that reaches any dependency, however indirectly, would be backed. On KeyMoot with waivers ignored, the `issue` row is gone, and no other repository's count moves. Test: unit `a_direct_call_into_a_dependency_backs_a_panics_section` (a `std` call and a dependency call one helper down stay unbacked).

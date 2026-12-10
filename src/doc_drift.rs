@@ -616,6 +616,10 @@ enum Callee {
     Typed { ty: String, name: String },
     /// `f(…)`, `module::f(…)`, or a method on a receiver of unknown type.
     Named(String),
+    /// A path that resolves, through the file's `use` lines, to a crate
+    /// outside the tree and the standard library: `token::mint_keyed(…)` with
+    /// `use fleetcrypt::token`. Its source is not read, so it may panic.
+    Outside,
 }
 
 /// One fn of the tree: whether it panics on its own (a panic site, or a
@@ -652,11 +656,15 @@ struct PanicReach {
 impl PanicReach {
     fn of(files: &[ParsedFile]) -> Self {
         let fields = struct_fields(files);
+        let tree = tree_names(files);
         let mut nodes: Vec<FnNode> = Vec::new();
         for f in files {
+            let imports = import_heads(&f.ast);
             let mut v = FnCollector {
                 file: display_path(&f.path),
                 fields: &fields,
+                tree: &tree,
+                imports: &imports,
                 impls: Vec::new(),
                 out: &mut nodes,
             };
@@ -690,6 +698,10 @@ impl PanicReach {
                     }
                 }
                 Callee::Named(name) => by_name.get(name.as_str()).copied().unwrap_or(false),
+                // Backs the fn that makes the call, and goes no further: a
+                // dependency is not known to panic, and propagating "may"
+                // through the graph would back every section in the tree.
+                Callee::Outside => false,
             };
             let next: Vec<bool> = nodes
                 .iter()
@@ -699,7 +711,11 @@ impl PanicReach {
             if next == panics {
                 let backed = nodes
                     .iter()
-                    .filter(|n| n.calls.iter().any(reaches))
+                    .filter(|n| {
+                        n.calls
+                            .iter()
+                            .any(|c| matches!(c, Callee::Outside) || reaches(c))
+                    })
                     .map(|n| (n.file.clone(), n.line))
                     .collect();
                 return Self { backed };
@@ -736,6 +752,79 @@ fn type_name(t: &syn::Type) -> Option<String> {
     }
 }
 
+/// Every module and package name of the tree, hyphens as underscores: the
+/// path heads that are not another crate.
+fn tree_names(files: &[ParsedFile]) -> std::collections::HashSet<String> {
+    struct V(std::collections::HashSet<String>);
+    impl<'ast> Visit<'ast> for V {
+        fn visit_item_mod(&mut self, m: &'ast syn::ItemMod) {
+            self.0.insert(m.ident.to_string());
+            visit::visit_item_mod(self, m);
+        }
+    }
+    let mut v = V(Default::default());
+    for f in files {
+        v.0.extend(f.module.split("::").map(|s| s.replace('-', "_")));
+        v.visit_file(&f.ast);
+    }
+    v.0
+}
+
+/// A file's `use`d names → the first segment of the path each one names:
+/// `use fleetcrypt::token::{self, mint_keyed}` gives `token` and
+/// `mint_keyed` → `fleetcrypt`.
+fn import_heads(file: &syn::File) -> std::collections::HashMap<String, String> {
+    fn walk(
+        t: &syn::UseTree,
+        first: Option<&str>,
+        last: Option<&str>,
+        out: &mut std::collections::HashMap<String, String>,
+    ) {
+        match t {
+            syn::UseTree::Path(p) => {
+                let seg = p.ident.to_string();
+                walk(&p.tree, Some(first.unwrap_or(&seg)), Some(&seg), out);
+            }
+            syn::UseTree::Name(n) => {
+                let id = n.ident.to_string();
+                if id == "self" {
+                    if let (Some(f), Some(l)) = (first, last) {
+                        out.insert(l.to_string(), f.to_string());
+                    }
+                } else {
+                    out.insert(id.clone(), first.unwrap_or(&id).to_string());
+                }
+            }
+            syn::UseTree::Rename(r) => {
+                let id = r.ident.to_string();
+                let head = if id == "self" {
+                    last
+                } else {
+                    Some(id.as_str())
+                };
+                if let Some(h) = first.or(head) {
+                    out.insert(r.rename.to_string(), h.to_string());
+                }
+            }
+            syn::UseTree::Group(g) => {
+                for t in &g.items {
+                    walk(t, first, last, out);
+                }
+            }
+            syn::UseTree::Glob(_) => {}
+        }
+    }
+    struct V(std::collections::HashMap<String, String>);
+    impl<'ast> Visit<'ast> for V {
+        fn visit_item_use(&mut self, u: &'ast syn::ItemUse) {
+            walk(&u.tree, None, None, &mut self.0);
+        }
+    }
+    let mut v = V(Default::default());
+    v.visit_file(file);
+    v.0
+}
+
 /// Struct name → its named fields' types.
 type Fields = std::collections::HashMap<String, std::collections::HashMap<String, String>>;
 
@@ -762,6 +851,10 @@ fn struct_fields(files: &[ParsedFile]) -> Fields {
 struct FnCollector<'a> {
     file: String,
     fields: &'a Fields,
+    /// Every module and package name of the tree, hyphens as underscores.
+    tree: &'a std::collections::HashSet<String>,
+    /// This file's `use`d names → the first segment of the path they name.
+    imports: &'a std::collections::HashMap<String, String>,
     /// The `Self` type of each enclosing `impl`, innermost last.
     impls: Vec<Option<String>>,
     out: &'a mut Vec<FnNode>,
@@ -783,6 +876,8 @@ impl FnCollector<'_> {
                 let mut c = CallCollector {
                     self_ty: self_ty.as_deref(),
                     fields: self.fields,
+                    tree: self.tree,
+                    imports: self.imports,
                     params: &params,
                     out: Vec::new(),
                 };
@@ -834,11 +929,57 @@ impl<'ast> Visit<'ast> for FnCollector<'_> {
 struct CallCollector<'a> {
     self_ty: Option<&'a str>,
     fields: &'a Fields,
+    tree: &'a std::collections::HashSet<String>,
+    imports: &'a std::collections::HashMap<String, String>,
     params: &'a std::collections::HashMap<String, String>,
     out: Vec<Callee>,
 }
 
 impl CallCollector<'_> {
+    /// Does a call path start in a crate outside the tree and the standard
+    /// library? Its head is resolved through the file's `use` lines first, so
+    /// `token::mint_keyed` with `use fleetcrypt::token` and a bare `mint_keyed`
+    /// with `use fleetcrypt::token::mint_keyed` both are.
+    fn is_outside(&self, segs: &[String]) -> bool {
+        let Some(head) = segs.first() else {
+            return false;
+        };
+        let first = match self.imports.get(head) {
+            Some(f) => f.as_str(),
+            // A bare name nothing imports is a fn of this module.
+            None if segs.len() == 1 => return false,
+            None => head.as_str(),
+        };
+        first.starts_with(|c: char| c.is_ascii_lowercase())
+            && !matches!(
+                first,
+                "crate"
+                    | "self"
+                    | "super"
+                    | "std"
+                    | "core"
+                    | "alloc"
+                    | "u8"
+                    | "u16"
+                    | "u32"
+                    | "u64"
+                    | "u128"
+                    | "usize"
+                    | "i8"
+                    | "i16"
+                    | "i32"
+                    | "i64"
+                    | "i128"
+                    | "isize"
+                    | "f32"
+                    | "f64"
+                    | "bool"
+                    | "char"
+                    | "str"
+            )
+            && !self.tree.contains(first)
+    }
+
     /// The written type of a receiver: `self`, `self.field`, a parameter.
     fn receiver_type(&self, e: &syn::Expr) -> Option<String> {
         match e {
@@ -884,6 +1025,7 @@ impl<'ast> Visit<'ast> for CallCollector<'_> {
                 };
                 self.out.push(match ty {
                     Some(ty) => Callee::Typed { ty, name },
+                    None if self.is_outside(&segs) => Callee::Outside,
                     None => Callee::Named(name),
                 });
             }
@@ -1032,6 +1174,32 @@ mod tests {
             .map(|h| h.item.as_str())
             .collect();
         assert_eq!(unbacked, ["t::ProviderToken::tag"], "{unbacked:?}");
+    }
+
+    /// FIELD_REPORTS 2026-12-10 #91: a call into a dependency, whose source
+    /// is not read, may panic, so it backs the section over the fn that makes
+    /// it; a call into `std` does not, and neither does a tree helper that
+    /// makes such a call, since "may" is not propagated.
+    #[test]
+    fn a_direct_call_into_a_dependency_backs_a_panics_section() {
+        let src = "use fleetcrypt::token::{self, KeyedPrefix};\n\
+             use fleetcrypt::random::array;\n\
+             /// Issues.\n///\n/// # Panics\n///\n/// If the rng fails.\n\
+             pub fn issue(p: &KeyedPrefix) -> String { token::mint_keyed(p) }\n\
+             /// Bytes.\n///\n/// # Panics\n///\n/// If the rng fails.\n\
+             pub fn bytes() -> [u8; 32] { array() }\n\
+             /// Reads.\n///\n/// # Panics\n///\n/// Never, actually.\n\
+             pub fn load() -> Vec<u8> { std::fs::read(\"x\").unwrap_or_default() }\n\
+             /// Wraps.\n///\n/// # Panics\n///\n/// Never, actually.\n\
+             pub fn wraps() -> [u8; 32] { helper() }\n\
+             fn helper() -> [u8; 32] { array() }\n";
+        let hits = hits_of(src, false);
+        let unbacked: Vec<&str> = hits
+            .iter()
+            .filter(|h| h.kind == "panics-doc-unbacked")
+            .map(|h| h.item.as_str())
+            .collect();
+        assert_eq!(unbacked, ["t::load", "t::wraps"], "{unbacked:?}");
     }
 
     #[test]
