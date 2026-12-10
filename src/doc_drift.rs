@@ -366,8 +366,8 @@ struct DocVisitor<'a> {
     scope: ScopeTracker,
     idx: &'a crate::index::NameIndex,
     check_names: bool,
-    /// Crate fns that can panic, or say they do. See [`panicking_fns`].
-    panicking: &'a std::collections::HashSet<String>,
+    /// Which fns call something that can panic. See [`PanicReach`].
+    reach: &'a PanicReach,
     /// The tree's aliases of a fallible type. See [`fallible_aliases`].
     aliases: &'a std::collections::HashSet<String>,
     hits: Vec<Hit>,
@@ -393,7 +393,8 @@ impl DocVisitor<'_> {
         let can_panic = body.map(panics).unwrap_or(Panic::None);
 
         if has_section(&docs, "Panics")
-            && body.is_some_and(|b| !calls_any(b, self.panicking))
+            && body.is_some()
+            && !self.reach.backed(self.file, line)
             && can_panic == Panic::None
         {
             self.hits.push(Hit {
@@ -510,7 +511,7 @@ pub fn run(ctx: &AnalysisCtx, opts: &Opts) -> anyhow::Result<usize> {
 
 pub fn run_counted(ctx: &AnalysisCtx, opts: &Opts) -> anyhow::Result<Counts> {
     let mut hits: Vec<Hit> = Vec::new();
-    let panicking = panicking_fns(ctx.files);
+    let reach = PanicReach::of(ctx.files);
     let aliases = fallible_aliases(ctx.files);
     for f in ctx.files {
         let mut v = DocVisitor {
@@ -518,7 +519,7 @@ pub fn run_counted(ctx: &AnalysisCtx, opts: &Opts) -> anyhow::Result<Counts> {
             scope: ScopeTracker::new(f.module.as_str()).with_spans(ctx.spans),
             idx: ctx.idx,
             check_names: opts.names,
-            panicking: &panicking,
+            reach: &reach,
             aliases: &aliases,
             hits: Vec::new(),
         };
@@ -607,78 +608,301 @@ pub fn run_counted(ctx: &AnalysisCtx, opts: &Opts) -> anyhow::Result<Counts> {
     })
 }
 
-/// How many fns carry a doc comment — the denominator this check works over.
-/// Reported so a zero result reads as "nothing disagreed" rather than
-/// "nothing was looked at".
-/// The crate's fns, by last name, that can panic or document that they do:
-/// every declaration of the name has a panic site in its body or a `# Panics`
-/// section. A `# Panics` section over a body that calls one is backed: `new`
-/// whose whole body is `Node::with_snapshot(..)`, which asserts, panics as its
-/// section says (FIELD_REPORTS 2026-12-07 #49). A name some declaration of
-/// which cannot panic is left out, so a call is evidence only when the name
-/// means one thing.
-fn panicking_fns(files: &[ParsedFile]) -> std::collections::HashSet<String> {
-    struct V(std::collections::HashMap<String, bool>);
-    impl V {
-        fn note(
-            &mut self,
-            attrs: &[syn::Attribute],
-            sig: &syn::Signature,
-            body: Option<&syn::Block>,
-            _is_pub: bool,
-        ) {
-            let panics_here = body.is_some_and(|b| panics(b) != Panic::None)
-                || has_section(&doc_lines(attrs), "Panics");
-            self.0
-                .entry(sig.ident.to_string())
-                .and_modify(|p| *p &= panics_here)
-                .or_insert(panics_here);
+/// A call, as far as the code says which fn it reaches.
+enum Callee {
+    /// `Type::f(…)`, `Self::f(…)`, or `x.f(…)` where `x`'s type is written
+    /// down (`self`, a field of `self`, a parameter): the type's own `f`, when
+    /// the tree declares one, else `f` by name.
+    Typed { ty: String, name: String },
+    /// `f(…)`, `module::f(…)`, or a method on a receiver of unknown type.
+    Named(String),
+}
+
+/// One fn of the tree: whether it panics on its own (a panic site, or a
+/// `# Panics` section saying so) and what it calls.
+struct FnNode {
+    file: String,
+    line: usize,
+    /// `Type::f` for a fn in an `impl Type`, `None` otherwise.
+    typed: Option<String>,
+    name: String,
+    panics_here: bool,
+    calls: Vec<Callee>,
+}
+
+/// Which fns call something that can panic, through any depth of calls.
+///
+/// A `# Panics` section over a body that calls a panicking fn is backed:
+/// `new` whose whole body is `Node::with_snapshot(..)`, which asserts, panics
+/// as its section says (FIELD_REPORTS 2026-12-07 #49). And so is one reached
+/// two calls down (`Key32::generate()` → `random::array()` → `random::fill`'s
+/// `panic!`), or through a method on a typed field or parameter
+/// (`self.key.sign(…)`, `signer.sign(…)` with `signer: &CmsSigner`), where
+/// the type picks the one `sign` of five (FIELD_REPORTS 2026-12-09 #89).
+///
+/// A call the code does not tie to a declaration counts by name, and only
+/// when every declaration of the name can panic, so a call is evidence only
+/// when the name means one thing.
+struct PanicReach {
+    /// `(file, line of the fn's name)` of every fn whose body calls a fn that
+    /// can panic.
+    backed: std::collections::HashSet<(String, usize)>,
+}
+
+impl PanicReach {
+    fn of(files: &[ParsedFile]) -> Self {
+        let fields = struct_fields(files);
+        let mut nodes: Vec<FnNode> = Vec::new();
+        for f in files {
+            let mut v = FnCollector {
+                file: display_path(&f.path),
+                fields: &fields,
+                impls: Vec::new(),
+                out: &mut nodes,
+            };
+            v.visit_file(&f.ast);
+        }
+        let typed_known: std::collections::HashSet<&str> =
+            nodes.iter().filter_map(|n| n.typed.as_deref()).collect();
+        let mut panics: Vec<bool> = nodes.iter().map(|n| n.panics_here).collect();
+        loop {
+            // A name is evidence when every declaration of it can panic.
+            let mut by_name: std::collections::HashMap<&str, bool> = Default::default();
+            let mut by_type: std::collections::HashSet<&str> = Default::default();
+            for (n, &p) in nodes.iter().zip(&panics) {
+                by_name
+                    .entry(n.name.as_str())
+                    .and_modify(|all| *all &= p)
+                    .or_insert(p);
+                if p {
+                    if let Some(t) = n.typed.as_deref() {
+                        by_type.insert(t);
+                    }
+                }
+            }
+            let reaches = |c: &Callee| match c {
+                Callee::Typed { ty, name } => {
+                    let key = format!("{ty}::{name}");
+                    if typed_known.contains(key.as_str()) {
+                        by_type.contains(key.as_str())
+                    } else {
+                        by_name.get(name.as_str()).copied().unwrap_or(false)
+                    }
+                }
+                Callee::Named(name) => by_name.get(name.as_str()).copied().unwrap_or(false),
+            };
+            let next: Vec<bool> = nodes
+                .iter()
+                .zip(&panics)
+                .map(|(n, &p)| p || n.calls.iter().any(reaches))
+                .collect();
+            if next == panics {
+                let backed = nodes
+                    .iter()
+                    .filter(|n| n.calls.iter().any(reaches))
+                    .map(|n| (n.file.clone(), n.line))
+                    .collect();
+                return Self { backed };
+            }
+            panics = next;
         }
     }
-    impl<'ast> Visit<'ast> for V {
-        fn_visits!(before note; item_fn, impl_item_fn, trait_item_fn);
+
+    /// Does the fn named at `file:line` call something that can panic?
+    fn backed(&self, file: &str, line: usize) -> bool {
+        self.backed.contains(&(file.to_string(), line))
     }
-    let mut v = V(std::collections::HashMap::new());
+}
+
+/// The type a written type stands for, by its last segment, through
+/// references and the smart pointers that only hold it.
+fn type_name(t: &syn::Type) -> Option<String> {
+    match t {
+        syn::Type::Reference(r) => type_name(&r.elem),
+        syn::Type::Paren(p) => type_name(&p.elem),
+        syn::Type::Path(p) => {
+            let last = p.path.segments.last()?;
+            let id = last.ident.to_string();
+            if matches!(id.as_str(), "Box" | "Arc" | "Rc") {
+                if let syn::PathArguments::AngleBracketed(a) = &last.arguments {
+                    if let Some(syn::GenericArgument::Type(inner)) = a.args.first() {
+                        return type_name(inner);
+                    }
+                }
+            }
+            Some(id)
+        }
+        _ => None,
+    }
+}
+
+/// Struct name → its named fields' types.
+type Fields = std::collections::HashMap<String, std::collections::HashMap<String, String>>;
+
+fn struct_fields(files: &[ParsedFile]) -> Fields {
+    struct V(Fields);
+    impl<'ast> Visit<'ast> for V {
+        fn visit_item_struct(&mut self, s: &'ast syn::ItemStruct) {
+            let fields = s
+                .fields
+                .iter()
+                .filter_map(|f| Some((f.ident.as_ref()?.to_string(), type_name(&f.ty)?)))
+                .collect();
+            self.0.insert(s.ident.to_string(), fields);
+            visit::visit_item_struct(self, s);
+        }
+    }
+    let mut v = V(Fields::new());
     for f in files {
         v.visit_file(&f.ast);
     }
-    v.0.into_iter()
-        .filter(|(_, p)| *p)
-        .map(|(n, _)| n)
-        .collect()
+    v.0
 }
 
-/// Does this body call (as a fn or a method) any of `names`?
-fn calls_any(body: &syn::Block, names: &std::collections::HashSet<String>) -> bool {
-    struct V<'a>(&'a std::collections::HashSet<String>, bool);
-    impl<'ast> Visit<'ast> for V<'_> {
-        fn visit_expr_call(&mut self, c: &'ast syn::ExprCall) {
-            if let syn::Expr::Path(p) = &*c.func {
-                if p.path
-                    .segments
-                    .last()
-                    .is_some_and(|s| self.0.contains(&s.ident.to_string()))
-                {
-                    self.1 = true;
+struct FnCollector<'a> {
+    file: String,
+    fields: &'a Fields,
+    /// The `Self` type of each enclosing `impl`, innermost last.
+    impls: Vec<Option<String>>,
+    out: &'a mut Vec<FnNode>,
+}
+
+impl FnCollector<'_> {
+    fn note(&mut self, attrs: &[syn::Attribute], sig: &syn::Signature, body: Option<&syn::Block>) {
+        let self_ty = self.impls.last().cloned().flatten();
+        let mut params: std::collections::HashMap<String, String> = Default::default();
+        for a in &sig.inputs {
+            if let syn::FnArg::Typed(t) = a {
+                if let (syn::Pat::Ident(i), Some(ty)) = (&*t.pat, type_name(&t.ty)) {
+                    params.insert(i.ident.to_string(), ty);
                 }
             }
-            visit::visit_expr_call(self, c);
         }
-        fn visit_expr_method_call(&mut self, c: &'ast syn::ExprMethodCall) {
-            if self.0.contains(&c.method.to_string()) {
-                self.1 = true;
-            }
-            visit::visit_expr_method_call(self, c);
-        }
+        let calls = body
+            .map(|b| {
+                let mut c = CallCollector {
+                    self_ty: self_ty.as_deref(),
+                    fields: self.fields,
+                    params: &params,
+                    out: Vec::new(),
+                };
+                c.visit_block(b);
+                c.out
+            })
+            .unwrap_or_default();
+        let name = sig.ident.to_string();
+        self.out.push(FnNode {
+            file: self.file.clone(),
+            line: line_of(&sig.ident),
+            typed: self_ty.as_ref().map(|t| format!("{t}::{name}")),
+            name,
+            panics_here: body.is_some_and(|b| panics(b) != Panic::None)
+                || has_section(&doc_lines(attrs), "Panics"),
+            calls,
+        });
     }
-    if names.is_empty() {
-        return false;
-    }
-    let mut v = V(names, false);
-    v.visit_block(body);
-    v.1
 }
 
+impl<'ast> Visit<'ast> for FnCollector<'_> {
+    fn visit_item_impl(&mut self, i: &'ast syn::ItemImpl) {
+        self.impls.push(type_name(&i.self_ty));
+        visit::visit_item_impl(self, i);
+        self.impls.pop();
+    }
+    fn visit_item_trait(&mut self, i: &'ast syn::ItemTrait) {
+        self.impls.push(None);
+        visit::visit_item_trait(self, i);
+        self.impls.pop();
+    }
+    fn visit_item_fn(&mut self, i: &'ast syn::ItemFn) {
+        // A free fn nested in a method is not the impl's.
+        self.impls.push(None);
+        self.note(&i.attrs, &i.sig, Some(&i.block));
+        visit::visit_item_fn(self, i);
+        self.impls.pop();
+    }
+    fn visit_impl_item_fn(&mut self, i: &'ast syn::ImplItemFn) {
+        self.note(&i.attrs, &i.sig, Some(&i.block));
+        visit::visit_impl_item_fn(self, i);
+    }
+    fn visit_trait_item_fn(&mut self, i: &'ast syn::TraitItemFn) {
+        self.note(&i.attrs, &i.sig, i.default.as_ref());
+        visit::visit_trait_item_fn(self, i);
+    }
+}
+
+struct CallCollector<'a> {
+    self_ty: Option<&'a str>,
+    fields: &'a Fields,
+    params: &'a std::collections::HashMap<String, String>,
+    out: Vec<Callee>,
+}
+
+impl CallCollector<'_> {
+    /// The written type of a receiver: `self`, `self.field`, a parameter.
+    fn receiver_type(&self, e: &syn::Expr) -> Option<String> {
+        match e {
+            syn::Expr::Paren(p) => self.receiver_type(&p.expr),
+            syn::Expr::Reference(r) => self.receiver_type(&r.expr),
+            syn::Expr::Path(p) => {
+                let id = p.path.get_ident()?.to_string();
+                if id == "self" {
+                    self.self_ty.map(str::to_string)
+                } else {
+                    self.params.get(&id).cloned()
+                }
+            }
+            syn::Expr::Field(f) => {
+                let owner = self.receiver_type(&f.base)?;
+                let syn::Member::Named(m) = &f.member else {
+                    return None;
+                };
+                self.fields.get(&owner)?.get(&m.to_string()).cloned()
+            }
+            _ => None,
+        }
+    }
+}
+
+impl<'ast> Visit<'ast> for CallCollector<'_> {
+    fn visit_expr_call(&mut self, c: &'ast syn::ExprCall) {
+        if let syn::Expr::Path(p) = &*c.func {
+            let segs: Vec<String> = p
+                .path
+                .segments
+                .iter()
+                .map(|s| s.ident.to_string())
+                .collect();
+            if let Some(name) = segs.last().cloned() {
+                let owner = segs.len().checked_sub(2).map(|i| segs[i].as_str());
+                let ty = match owner {
+                    Some("Self") => self.self_ty.map(str::to_string),
+                    Some(t) if t.starts_with(|ch: char| ch.is_ascii_uppercase()) => {
+                        Some(t.to_string())
+                    }
+                    _ => None,
+                };
+                self.out.push(match ty {
+                    Some(ty) => Callee::Typed { ty, name },
+                    None => Callee::Named(name),
+                });
+            }
+        }
+        visit::visit_expr_call(self, c);
+    }
+    fn visit_expr_method_call(&mut self, c: &'ast syn::ExprMethodCall) {
+        let name = c.method.to_string();
+        self.out.push(match self.receiver_type(&c.receiver) {
+            Some(ty) => Callee::Typed { ty, name },
+            None => Callee::Named(name),
+        });
+        visit::visit_expr_method_call(self, c);
+    }
+}
+
+/// How many fns carry a doc comment — the denominator this check works over.
+/// Reported so a zero result reads as "nothing disagreed" rather than
+/// "nothing was looked at".
 fn documented_fns(files: &[ParsedFile]) -> usize {
     struct V(usize);
     impl V {
@@ -716,14 +940,14 @@ mod tests {
         };
         let files = vec![pf];
         let idx = crate::index::NameIndex::build(&files);
-        let panicking = panicking_fns(&files);
+        let reach = PanicReach::of(&files);
         let aliases = fallible_aliases(&files);
         let mut v = DocVisitor {
             file: "src/t.rs",
             scope: ScopeTracker::new("t"),
             idx: &idx,
             check_names: names,
-            panicking: &panicking,
+            reach: &reach,
             aliases: &aliases,
             hits: Vec::new(),
         };
@@ -769,6 +993,45 @@ mod tests {
             .map(|h| h.item.as_str())
             .collect();
         assert_eq!(unbacked, ["t::Node::quiet"], "{unbacked:?}");
+    }
+
+    /// FIELD_REPORTS 2026-12-09 #89: a panic two calls down, or through a
+    /// method on a typed field or parameter, backs the section; the type
+    /// picks one `sign` of several, so a field whose `sign` cannot panic
+    /// does not.
+    #[test]
+    fn a_panic_reached_through_a_typed_receiver_or_two_calls_down_is_backed() {
+        let src = "mod random {\n\
+             pub fn fill(b: &mut [u8]) { if b.is_empty() { panic!(\"rng\") } }\n\
+             pub fn array() -> [u8; 32] { let mut a = [0; 32]; fill(&mut a); a }\n\
+             }\n\
+             pub struct Key32([u8; 32]);\n\
+             impl Key32 { pub fn generate() -> Self { Self(random::array()) } }\n\
+             pub struct SessionKey(Key32);\n\
+             impl SessionKey {\n\
+             /// A fresh key.\n///\n/// # Panics\n///\n/// If the rng fails.\n\
+             pub fn generate() -> Self { Self(Key32::generate()) }\n\
+             }\n\
+             pub struct Es256Key;\n\
+             impl Es256Key { pub fn sign(&self, c: &str) -> String { if c.is_empty() { panic!(\"x\") } c.into() } }\n\
+             pub struct Hmac;\n\
+             impl Hmac { pub fn sign(&self, c: &str) -> String { c.into() } }\n\
+             pub struct ProviderToken { key: Es256Key, mac: Hmac }\n\
+             impl ProviderToken {\n\
+             /// A token.\n///\n/// # Panics\n///\n/// If signing fails.\n\
+             pub fn token(&self) -> String { self.key.sign(\"c\") }\n\
+             /// A tag.\n///\n/// # Panics\n///\n/// Never, actually.\n\
+             pub fn tag(&self) -> String { self.mac.sign(\"c\") }\n\
+             }\n\
+             /// Signs.\n///\n/// # Panics\n///\n/// If signing fails.\n\
+             pub fn sign_detached(signer: &Es256Key) -> String { signer.sign(\"c\") }\n";
+        let hits = hits_of(src, false);
+        let unbacked: Vec<&str> = hits
+            .iter()
+            .filter(|h| h.kind == "panics-doc-unbacked")
+            .map(|h| h.item.as_str())
+            .collect();
+        assert_eq!(unbacked, ["t::ProviderToken::tag"], "{unbacked:?}");
     }
 
     #[test]

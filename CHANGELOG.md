@@ -3,6 +3,15 @@
 One line per user-visible change, newest release first. A fix for a field
 report names its entry in `FIELD_REPORTS.md`.
 
+## 0.1.122 — 2026-12-09
+
+- doc-drift: `panics-doc-unbacked` follows a panic through any depth of
+  calls, and resolves a call to its declaration where the code says which:
+  `Type::f()`, `Self::f()`, and a method on `self`, a field of `self` or a
+  typed parameter. A call it cannot tie to one still counts by name, only
+  when every declaration of the name can panic (FIELD_REPORTS 2026-12-09
+  #89).
+
 ## 0.1.121 — 2026-12-09
 
 - callers: a qualified query through a hyphenated package (`tq_auth::derived`
