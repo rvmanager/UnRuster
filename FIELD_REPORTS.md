@@ -2007,3 +2007,80 @@ String`: a certbot command for a lineage and its domains, a dnf `baseurl` list f
 - **Why it is wrong:** a package with a binary target is a deliverable of its own, a root whatever else depends on it: what it ships is its binary, which no dev edge describes. A test that uses a tool's library to check the tool's output is the tool's evidence, not a reason to stop scanning the tool. As it stands, adding one test in one crate silently removes another crate from every gate, the failure mode `workspace.rs` itself names ("silently dropping files from a production scan").
 - **Waived meanwhile:** nothing (a miss: it waits for the fix).
 - **Resolution (0.1.120):** a package with a binary target (a `[[bin]]` table, `src/main.rs` or `src/bin/`) is now a root of the graph whatever depends on it, so production grows from it and a `[dev-dependencies]` edge alone cannot demote it. A binary package that declares `role = "test-support"` (#80's process rig) or whose name says test support is not made a root and is classified as before. On pg_vitess the digest is back to `pgv-sim, pgv-testkit` and `pgv-sql-gen` is scanned (0 gating); fleetpicket still leaves out `fleetpicket-rig` and `fleetpicket-sim`. Tests: unit `a_crate_with_a_binary_is_a_root_whatever_dev_depends_on_it`, `a_crate_with_a_binary_stays_production_under_a_dev_edge`.
+
+### 2026-12-09 #86 — callers (qualified path, default scope): `callers tq_auth::derived` returns only the bare `derived(…)` calls inside tq-auth's own tests and misses the four production sites that spell out `tq_auth::derived(…)`; its note claims the opposite — TorqStead   [fixed in 0.1.121]
+
+- **Version:** `unruster 0.1.119`
+- **Command:** `unruster callers tq_auth::derived`, from `~/projects/TorqStead/Server` (default scope, which includes tests for a usage query)
+- **Row:** `` note: `tq_auth::derived` matched 5 site(s), but 9 site(s) call something named `derived` — a call site records the callee as written, so the qualified form sees only the sites that spell the path out. `callers derived` shows all 9. `` followed by five rows, all `Toolbox::tq-auth::tests::a_derived_token_is_the_same_each_time_and_only_for_its_key	derived	resolved	Toolbox/tq-auth/src/lib.rs:197` … `:214`
+- **Code:** the four production calls, each written `tq_auth::derived(…)`: `Chassis/src/domain/receipt.rs:28`, `Chassis/src/services/keybox.rs:101`, `Chassis/src/services/wallet.rs:88` and `:98`. The five matched calls are bare `derived(…)` inside `mod tests` of `Toolbox/tq-auth/src/lib.rs`.
+- **Why it is wrong:** the qualified form returns exactly the sites that do *not* spell the path out and drops the ones that do, the reverse of its own note. `unruster callers tq_auth::derived --scope production` lists the four production sites correctly, so the defect is in how the `all` scope merges test and production sites for a qualified query. Seen the same way on `callers tq_auth::verify_code` (misses `Chassis/src/services/staff.rs:139`) and `callers tq_auth::normalize_claim_code` (misses `Chassis/src/services/device.rs:99` and `Chassis/src/services/edge.rs:34`); `callers tq_auth::hash` is right. A caller survey before a change (here, fleetcrypt's compatibility capture) trusts this list and misses every production use.
+- **Waived meanwhile:** nothing (a wrong answer from a query, not a gating row).
+- **Resolution (0.1.121):** two faults together. The comparison of a written path with the item's path read the package directory's `tq-auth` and the code's `tq_auth` as different names, so `tq_auth::derived(…)` counted as naming *another* item and the item-resolved set kept only the bare calls inside tq-auth. And that set then *replaced* the textual matches whenever it was larger, which is why `--scope production` (no tests, so smaller) was right. Paths now compare with hyphens read as underscores (and an ambiguous name resolves by whole segments the same way), and the two sets are merged. On TorqStead `callers tq_auth::derived` lists 9 sites (the four production ones plus the five test calls), `verify_code` includes `staff.rs:139`, `normalize_claim_code` includes `device.rs:99` and `edge.rs:34`, and `hash` is unchanged. Test: `a_qualified_query_through_a_hyphenated_package_keeps_every_site`.
+
+### 2026-12-09 #87 — callers (closing note): `callers tq_auth::mac` says every caller is outside `Chassis::media`, the module of a different, private `mac`, not of the function asked about — TorqStead   [fixed in 0.1.121]
+
+- **Version:** `unruster 0.1.119`
+- **Command:** `unruster callers tq_auth::mac`, from `~/projects/TorqStead/Server`
+- **Row:** `` (note: every caller is outside `Chassis::media`, across 4 module(s). If the question is what removing that module would cost rather than what this one fn is worth, `module-uses Chassis::media` gives the whole surface — …) ``
+- **Code:** `tq_auth::mac` is `pub fn mac` in `Toolbox/tq-auth/src/lib.rs`; `Chassis/src/services/media.rs` has its own private `fn mac`. The seven listed call sites are correct.
+- **Why it is wrong:** the note names the module of the same-named private function, so its suggested `module-uses Chassis::media` answers a question about the wrong code. Expected: ``every caller is outside `Toolbox::tq-auth` `` and `module-uses Toolbox::tq-auth`, as `callers tq_auth::derived --scope production` correctly says for its sibling.
+- **Waived meanwhile:** nothing.
+- **Resolution (0.1.121):** the note took the first indexed item of the bare name; it now takes the item the query resolved to, or the only one of that name, and prints nothing when it cannot tell. With #86's fix `callers tq_auth::mac` resolves to `Toolbox::tq-auth::mac` and also lists its bare call inside `tq_auth::derived` (`Toolbox/tq-auth/src/lib.rs:71`, missed before), so not every caller is outside the module and the note is, correctly, no longer printed. Test: the second half of `a_qualified_query_through_a_hyphenated_package_keeps_every_site`.
+
+### 2026-12-09 #88 — error-swallows (`.ok`): a read whose error selects a documented fallback (`fs::read_to_string(p).ok().and_then(parse).unwrap_or_else(|| default)`) gates at 0.55 as an `io` swallow, though the error is not lost: it picks the value the function's doc names — rdnf5   [fixed in 0.1.121]
+
+- **Version:** `unruster 0.1.119`
+- **Command:** `unruster audit --gating-only`, from `~/projects/rdnf5`
+- **Row:** `error-swallows	.ok	0.55	io	crates::rdnf-core::history::getloginuid	crates/rdnf-core/src/history.rs:44`
+- **Code:**
+
+  ```rust
+  /// `misc.getloginuid()`: the audit login uid from `/proc/self/loginuid` (4294967295 when it is
+  /// unset), else the real uid.
+  pub fn getloginuid() -> u32 {
+      std::fs::read_to_string("/proc/self/loginuid")
+          .ok()
+          .and_then(|data| data.trim().parse::<u32>().ok())
+          // SAFETY: getuid cannot fail.
+          .unwrap_or_else(|| unsafe { libc::getuid() })
+  }
+  ```
+
+- **Why it is wrong:** this is dnf's `_getloginuid` (`try: open("/proc/self/loginuid") … except (IOError, ValueError): return os.getuid()`): a missing or unparsable file is not a failure to report but the case the fallback exists for, and the doc says so ("else the real uid"). The chain ends in `unwrap_or_else(<value>)` in the same expression, so nothing is silently dropped: the `Err` becomes the documented default, which is the shape of a deliberate fallback rather than of a lost effect (a read, no mutation). A `.ok()` whose `Option` is consumed by `unwrap_or`/`unwrap_or_else`/`unwrap_or_default` (directly or through `and_then`/`map`) within the same expression could rank below the gate, or join a benign "fallback" family, as #79's `terminal-write` did for terminal output.
+- **Waived meanwhile:** the waiver `--suggest-waivers` prints, reason `the error selects dnf's fallback, the real uid — unruster FIELD_REPORTS 2026-12-09 #88`, above `crates/rdnf-core/src/history.rs:44` in rdnf5.
+- **Resolution (0.1.121):** a new benign family, `documented-fallback`, hidden in `audit` like `terminal-write`. It covers a fallback (`.unwrap_or_else`/`.unwrap_or`/`.unwrap_or_default`, or a `.ok()` whose `Option` the same chain ends in one, through `and_then`/`map`/`filter`/`or_else`/…) that is the **tail expression** of a fn whose doc states a fallback ("else", "otherwise", "falls back", "fallback", "defaults to"). The tail requirement keeps it to the fn's stated answer: a first draft that took the whole body also cleared `is_in_sync`'s `.unwrap_or_default` in rdnf5, 40 lines into an 88-line fn whose doc says "else" of something else. A fallback no doc states still gates as before, since a substituted value is the shape the ranking's confirmed bugs had. On rdnf5 with waivers ignored, the gating swallows go from 4 to 3 (only `getloginuid` leaves); no other repository's count moves. Tests: the `login_uid` fixtures and their two negatives in the swallows test.
+
+### 2026-12-09 #89 — doc-drift (`panics-doc-unbacked`): a `# Panics` section is called unbacked when the panic is reached through a callee that unruster resolves only partly — a method call on a field (`self.key.sign(…)`) or an associated fn of another type two or more calls deep (`Key32::generate()` → `random::array()` → `random::fill`'s `panic!`) — fleetcrypt   [open]
+
+- **Version:** `unruster 0.1.119` (installed); reproduced with the 0.1.120 build in `target/release`
+- **Command:** `unruster audit --gating-only`, from `/Users/alois/projects/fleetcrypt`
+- **Row:** `doc-drift	panics-doc-unbacked	0.80	src/jwt.rs:150	jwt::ProviderToken::token	documents a ``# Panics`` section over a body with no panic, index, or assertion site` and the same for `jwt::SessionKey::generate` at `src/jwt.rs:194`
+- **Code:**
+
+  ```rust
+  pub struct Es256Key { /* … */ }
+  impl Es256Key {
+      pub fn sign(&self, claims: &Value) -> String {
+          encode(/* … */).unwrap_or_else(|_| panic!("ES256 signing failed")) // a panic site
+      }
+  }
+  pub struct ProviderToken { key: Es256Key, /* … */ }
+  impl ProviderToken {
+      /// # Panics
+      /// If the operating system's random number generator fails.
+      pub fn token(&self, now: i64) -> String {
+          self.key.sign(&claims) // reaches Es256Key::sign's panic!
+      }
+  }
+
+  impl SessionKey {
+      /// # Panics
+      /// If the operating system's random number generator fails.
+      pub fn generate() -> Self { Self(Key32::generate()) } // Key32::generate → random::array → random::fill: panic!
+  }
+  ```
+
+  `unruster callees ProviderToken::token` lists the call as `.sign` (receiver type not resolved); `unruster callees SessionKey::generate` resolves `Key32::generate`, but the check still finds no panic below it. Meanwhile `WebhookSecret::generate`, which calls `random::array()` directly, is not flagged — so the check follows some callees and not others.
+- **Why it is wrong:** both functions can panic exactly as documented, through a callee in the same crate whose own docs carry the `# Panics` section. The crate's rule (ARCHITECTURE §6) is that every public function that can panic says so; removing the section to satisfy the row would make the docs wrong.
+- **Waived meanwhile:** the `--suggest-waivers` lines, reason `unruster FIELD_REPORTS 2026-12-09 #89`, above `src/jwt.rs` `ProviderToken::token` and `SessionKey::generate`.

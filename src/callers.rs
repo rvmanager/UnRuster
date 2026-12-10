@@ -398,6 +398,11 @@ impl<'a> QueryMatcher<'a> {
             && !self.roots.contains(first)
     }
 
+    /// The one item the query resolves to, when it resolves to one.
+    pub(crate) fn target(&self) -> Option<&'a crate::index::Defn> {
+        self.target
+    }
+
     /// True when the match came from widening a method by name — a lead rather
     /// than a resolution, since the index holds no `Vec::len`.
     pub(crate) fn is_method_widened(&self) -> bool {
@@ -474,11 +479,16 @@ fn single_indexed_fn<'a>(index: &'a NameIndex, query: &str) -> Option<&'a crate:
         .iter()
         .filter(|d| matches!(d.kind, "fn" | "impl-fn" | "trait-fn") && d.name == bare);
     let first = hits.next()?;
-    // Ambiguous by bare name is still resolvable when the query qualifies it.
+    // Ambiguous by bare name is still resolvable when the query qualifies it:
+    // on whole segments, and with the package's `tq-auth` read as the
+    // `tq_auth` code writes (FIELD_REPORTS 2026-12-09 #87).
     if hits.next().is_some() {
-        return index
-            .iter()
-            .find(|d| matches!(d.kind, "fn" | "impl-fn" | "trait-fn") && d.qpath.ends_with(query));
+        let mut named = index.iter().filter(|d| {
+            matches!(d.kind, "fn" | "impl-fn" | "trait-fn")
+                && crate::contract_drift::ends_on_segment(&d.qpath.replace('-', "_"), query)
+        });
+        let one = named.next()?;
+        return named.next().is_none().then_some(one);
     }
     Some(first)
 }
@@ -647,14 +657,28 @@ pub fn run_callers(
             )
         })
         .collect();
-    if widened.len() > direct.len() {
-        direct = widened;
+    // The union, not the larger of the two: the written matches spell the
+    // query out and the widened ones resolve to its item, and a run where the
+    // bare calls in the item's own tests outnumbered the spelled-out ones in
+    // production listed only the tests (FIELD_REPORTS 2026-12-09 #86).
+    if widened
+        .iter()
+        .any(|w| !direct.iter().any(|d| std::ptr::eq(*d, *w)))
+    {
+        let mut merged: Vec<&CallSite> = sites
+            .iter()
+            .filter(|s| {
+                direct.iter().any(|d| std::ptr::eq(*d, *s))
+                    || widened.iter().any(|w| std::ptr::eq(*w, *s))
+            })
+            .collect();
         if let Some(min) = min_confidence {
-            direct.retain(|s| {
+            merged.retain(|s| {
                 widened_confidence(s, query, unique_name, method_widened, &matcher) >= min
             });
         }
-        ctx.retain_changed(&mut direct, |s| &s.file);
+        ctx.retain_changed(&mut merged, |s| &s.file);
+        direct = merged;
     }
     if !known && direct.is_empty() {
         ctx.warn_unknown("fn, method, or macro", query);
@@ -711,7 +735,7 @@ pub fn run_callers(
             }
         ));
         note_imports(ctx, &imports, with_imports, query);
-        note_module_route(ctx, &direct, query);
+        note_module_route(ctx, &direct, query, matcher.target());
         if direct.is_empty() {
             note_wrong_kind(ctx, index, query);
         }
@@ -1050,13 +1074,19 @@ const ROUTE_TO_MODULE_USES_ABOVE: usize = 3;
 /// of one session — in which a grep was written that matched its idiom down to
 /// the `grep -v` excluding the defining file. It is in `--help`; nothing points
 /// at it when the question arises.
-fn note_module_route(ctx: &AnalysisCtx, hits: &[&CallSite], query: &str) {
-    let Some(d) = ctx
-        .idx
-        .lookup(crate::ast::last_segment(query))
-        .first()
-        .copied()
-    else {
+fn note_module_route(
+    ctx: &AnalysisCtx,
+    hits: &[&CallSite],
+    query: &str,
+    target: Option<&crate::index::Defn>,
+) {
+    // The item the query resolved to, or the only one of that name: the first
+    // of several named a private homonym's module (FIELD_REPORTS 2026-12-09 #87).
+    let named = ctx.idx.lookup(crate::ast::last_segment(query));
+    let Some(d) = target.or(match named.as_slice() {
+        [only] => Some(*only),
+        _ => None,
+    }) else {
         return;
     };
     if d.module.is_empty() || hits.is_empty() {

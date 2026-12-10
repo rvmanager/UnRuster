@@ -3,6 +3,21 @@
 One line per user-visible change, newest release first. A fix for a field
 report names its entry in `FIELD_REPORTS.md`.
 
+## 0.1.121 — 2026-12-09
+
+- callers: a qualified query through a hyphenated package (`tq_auth::derived`
+  for `tq-auth`) resolves to its item, and the sites that spell the path out
+  are kept alongside the bare calls the item resolves to, rather than the
+  larger of the two sets replacing the other (FIELD_REPORTS 2026-12-09 #86).
+- callers: the "every caller is outside" note names the module of the item
+  the query resolved to, or of the only item of that name, never the first of
+  several homonyms (FIELD_REPORTS 2026-12-09 #87).
+- error-swallows: a new benign family, `documented-fallback`: a fallback
+  (`.unwrap_or*`, or a `.ok()` the same chain ends in one) that is the tail
+  expression of a fn whose doc states it ("else", "otherwise", "falls back",
+  "fallback", "defaults to") is hidden in `audit` (FIELD_REPORTS 2026-12-09
+  #88).
+
 ## 0.1.120 — 2026-12-09
 
 - scope: a package with a binary target (`[[bin]]`, `src/main.rs`,

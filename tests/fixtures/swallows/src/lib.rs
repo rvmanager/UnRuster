@@ -651,3 +651,27 @@ pub fn key_file() -> i32 {
     let _ = std::fs::remove_file(&name);
     fd
 }
+
+/// The audit login uid from `/proc/self/loginuid`, else the process id.
+pub fn login_uid() -> u32 {
+    std::fs::read_to_string("/proc/self/loginuid")
+        .ok()
+        .and_then(|data| data.trim().parse::<u32>().ok())
+        .unwrap_or_else(std::process::id)
+}
+
+pub fn login_uid_undocumented() -> u32 {
+    std::fs::read_to_string("/proc/self/loginuid")
+        .ok()
+        .and_then(|data| data.trim().parse::<u32>().ok())
+        .unwrap_or_else(std::process::id)
+}
+
+/// Whether the sync file matches, by its stamp when there is one, else by size.
+pub fn sync_matches(stamp: Option<u64>) -> bool {
+    let seen = std::fs::read_to_string("/var/sync")
+        .ok()
+        .and_then(|d| d.trim().parse::<u64>().ok())
+        .unwrap_or_else(|| u64::from(std::process::id()));
+    stamp == Some(seen)
+}

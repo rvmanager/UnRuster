@@ -640,6 +640,12 @@ struct SwallowVisitor<'a> {
     passed_absent: HashSet<(usize, usize)>,
     /// Fns of this file that have called `mkstemp` so far.
     made_temps: HashSet<String>,
+    /// Source lines of the tail expression of every fn of this file whose
+    /// doc states a fallback. See [`documented_fallback_fns`].
+    documented: Vec<(usize, usize)>,
+    /// Method spans of `.ok()` calls whose `Option` the same chain ends in a
+    /// fallback for: `read(p).ok().and_then(parse).unwrap_or_else(|| uid())`.
+    fallback_oks: HashSet<(usize, usize)>,
     /// `(fn, local)` pairs bound to a terminal handle:
     /// `let mut out = stdout().lock();` (FIELD_REPORTS 2026-12-09 #81).
     terminal_locals: HashSet<(String, String)>,
@@ -1605,7 +1611,15 @@ impl<'ast, 'a> Visit<'ast> for SwallowVisitor<'a> {
             "map_err" if map_err_discards(e) => Some(".map_err(|_|)"),
             _ => None,
         };
+        if FALLBACKS.contains(&m.as_str()) {
+            if let Some(ok) = ok_feeding_fallback(&e.receiver) {
+                let s = ok.method.span().start();
+                self.fallback_oks.insert((s.line, s.column));
+            }
+        }
         if let Some(k) = kind {
+            let line = line_of(&e.method);
+            let documented = self.documented.iter().any(|&(a, b)| a <= line && line <= b);
             let benign = if matches!(k, ".unwrap_or_else" | ".unwrap_or_default")
                 && (self.options.fallback_is_nullary(e) || self.options.is_option(&e.receiver))
             {
@@ -1657,6 +1671,18 @@ impl<'ast, 'a> Visit<'ast> for SwallowVisitor<'a> {
                 Some("passed-as-absent")
             } else if k == ".ok" && self.closure_tail.last().copied().unwrap_or(false) {
                 Some("combinator-ok")
+            } else if documented
+                && (matches!(k, ".unwrap_or_else" | ".unwrap_or_default" | ".unwrap_or")
+                    || (k == ".ok" && {
+                        let s = e.method.span().start();
+                        self.fallback_oks.contains(&(s.line, s.column))
+                    }))
+            {
+                // The error selects the value the fn's doc names ("the login
+                // uid, else the real uid"): a designed fallback, stated where a
+                // caller reads it, not a lost failure (FIELD_REPORTS
+                // 2026-12-09 #88).
+                Some("documented-fallback")
             } else {
                 None
             };
@@ -2476,6 +2502,77 @@ fn drop_bodies(file: &syn::File) -> Vec<(usize, usize)> {
     v.0
 }
 
+/// The `.ok()` whose `Option` a fallback consumes, looking down the chain
+/// through the combinators that keep it an `Option`:
+/// `read(p).ok().and_then(|d| d.parse().ok())` → the outer `.ok()`.
+fn ok_feeding_fallback(e: &syn::Expr) -> Option<&syn::ExprMethodCall> {
+    let syn::Expr::MethodCall(m) = peel_grouping(e) else {
+        return None;
+    };
+    match m.method.to_string().as_str() {
+        "ok" if m.args.is_empty() => Some(m),
+        "and_then" | "map" | "filter" | "or" | "or_else" | "flatten" | "as_deref" | "zip"
+        | "xor" | "inspect" | "copied" | "cloned" => ok_feeding_fallback(&m.receiver),
+        _ => None,
+    }
+}
+
+/// Source lines of the tail expression of the fns whose doc states what
+/// they answer when the first source fails: "else", "otherwise", "falls
+/// back", "fallback", "defaults to". The tail only: the doc describes the
+/// fn's answer, so a fallback deep in a long body is not what it states (an
+/// 88-line fn whose doc says "else" of something else). BEST-EFFORT: it
+/// reads the prose, not its meaning.
+fn documented_fallback_fns(file: &syn::File) -> Vec<(usize, usize)> {
+    fn states_fallback(attrs: &[syn::Attribute]) -> bool {
+        let doc = crate::ast::doc_lines(attrs).join(" ").to_lowercase();
+        let words: Vec<&str> = doc
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .collect();
+        words
+            .iter()
+            .any(|w| matches!(*w, "else" | "otherwise" | "fallback"))
+            || words.windows(2).any(|p| {
+                matches!(
+                    (p[0], p[1]),
+                    ("falls" | "fall" | "falling", "back") | ("defaults", "to")
+                )
+            })
+    }
+    struct V(Vec<(usize, usize)>);
+    impl V {
+        fn take(&mut self, attrs: &[syn::Attribute], body: &syn::Block) {
+            if !states_fallback(attrs) {
+                return;
+            }
+            if let Some(syn::Stmt::Expr(tail, None)) = body.stmts.last() {
+                let span = syn::spanned::Spanned::span(tail);
+                self.0.push((span.start().line, span.end().line));
+            }
+        }
+    }
+    impl<'ast> Visit<'ast> for V {
+        fn visit_item_fn(&mut self, f: &'ast syn::ItemFn) {
+            self.take(&f.attrs, &f.block);
+            visit::visit_item_fn(self, f);
+        }
+        fn visit_impl_item_fn(&mut self, f: &'ast syn::ImplItemFn) {
+            self.take(&f.attrs, &f.block);
+            visit::visit_impl_item_fn(self, f);
+        }
+        fn visit_trait_item_fn(&mut self, f: &'ast syn::TraitItemFn) {
+            if let Some(b) = &f.default {
+                self.take(&f.attrs, b);
+            }
+            visit::visit_trait_item_fn(self, f);
+        }
+    }
+    let mut v = V(Vec::new());
+    v.visit_file(file);
+    v.0
+}
+
 /// `let x: T = …` or `let x = …`: the ident pattern under a type ascription.
 fn peel_pat_type(p: &syn::Pat) -> &syn::Pat {
     match p {
@@ -2594,6 +2691,7 @@ fn benign_kept(benign: Option<&str>, opts: SwallowOpts) -> bool {
         | Some("drop-cleanup")
         | Some("unlinked-temp")
         | Some("passed-as-absent")
+        | Some("documented-fallback")
         | Some("terminal-write") => opts.include_logged,
         _ => true,
     }
@@ -2675,6 +2773,8 @@ pub fn run_counted(ctx: &AnalysisCtx, opts: SwallowOpts) -> anyhow::Result<Count
             passed_absent: HashSet::new(),
             terminal_locals: HashSet::new(),
             made_temps: HashSet::new(),
+            documented: documented_fallback_fns(&f.ast),
+            fallback_oks: HashSet::new(),
             hits: Vec::new(),
         };
         v.visit_file(&f.ast);
@@ -2805,7 +2905,8 @@ pub fn run_counted(ctx: &AnalysisCtx, opts: SwallowOpts) -> anyhow::Result<Count
                  that returns the real error, retries or in `Drop`, unlinked `mkstemp` \
                  files, caches a `try_`/`cached` fn \
                  cannot open and answers without, reads handed on as absent to a fn \
-                 taking an `Option`, terminal writes, infallible writes) and are \
+                 taking an `Option`, fallbacks the fn's doc states, terminal writes, \
+                 infallible writes) and are \
                  hidden in `audit`",
                 benign_shown
             )

@@ -1304,7 +1304,10 @@ pub(crate) fn written_names_item(d: &Defn, target: &str) -> bool {
 }
 
 fn path_agrees(d: &Defn, written: &str) -> bool {
-    written == d.name || ends_on_segment(written, &d.qpath) || ends_on_segment(&d.qpath, written)
+    // A package directory spells `tq-auth` where code writes `tq_auth`
+    // (FIELD_REPORTS 2026-12-09 #86).
+    let qpath = d.qpath.replace('-', "_");
+    written == d.name || ends_on_segment(written, &qpath) || ends_on_segment(&qpath, written)
 }
 
 /// Suffix match on whole `::` segments.

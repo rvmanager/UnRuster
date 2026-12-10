@@ -17047,11 +17047,15 @@ fn reported_option_defaults_and_propagations_do_not_gate_and_real_swallows_still
     // a substituting fallback on a read, #34's let-else on `Ok`, and #36's
     // two workspace `read`s that do reach outside (through a helper; async),
     // and #51's let-else outside an extern fn; #67's removal that is the
-    // work and #68's open in a fn whose name promises no file.
-    assert_eq!(gating.len(), 9, "{out}");
+    // work and #68's open in a fn whose name promises no file; #88's two
+    // negatives, a fallback no doc states (its `.ok` and its substituting
+    // `.unwrap_or_else`) and one a doc states of something else.
+    assert_eq!(gating.len(), 12, "{out}");
     assert!(
         gating.iter().all(|r| r.contains("\tcontrols\t")
             || r.starts_with("let-_\t0.90\tmutation\tforget\t")
+            || r.contains("\tlogin_uid_undocumented\t")
+            || r.starts_with(".ok\t0.55\tio\tsync_matches\t")
             || [
                 "gather",
                 "shown",
@@ -17101,7 +17105,17 @@ fn reported_option_defaults_and_propagations_do_not_gate_and_real_swallows_still
     // through a bound terminal lock, #82's two removals before a retry and
     // its unlinked `mkstemp` file.
     let all = ur_all(&["--root", SWALLOWS_FIXTURE, "error-swallows", "--top", "0"]);
-    assert!(all.contains("43 of these are benign"), "{all}");
+    // #88: a fallback the fn's doc states, as its tail (three rows of
+    // `login_uid`), and three more Option and combinator rows in its two
+    // negatives.
+    assert!(all.contains("49 of these are benign"), "{all}");
+    for f in ["login_uid_undocumented", "sync_matches"] {
+        assert!(
+            rows.iter()
+                .any(|r| r.starts_with(&format!(".ok\t0.55\tio\t{f}\t"))),
+            "{f}:\n{out}"
+        );
+    }
     for f in [
         "unlink",
         "write_cache",
@@ -17117,6 +17131,7 @@ fn reported_option_defaults_and_propagations_do_not_gate_and_real_swallows_still
         "ucd_input",
         "clear_repodata",
         "key_file",
+        "login_uid",
     ] {
         assert!(
             rows.iter()
@@ -18258,4 +18273,63 @@ fn a_crate_with_a_binary_stays_production_under_a_dev_edge() {
     let out = run_in(&dir, &cache, &["error-swallows", "--top", "0"]);
     assert!(out.contains("crates/sql-gen/src/main.rs"), "{out}");
     assert!(!out.contains("crates/kit/src/lib.rs"), "{out}");
+}
+
+/// FIELD_REPORTS 2026-12-09 #86 and #87: a qualified query through a hyphenated
+/// package (`tq_auth::derived` for `crates/tq-auth`) keeps the production sites
+/// that spell it out alongside the bare calls in the crate's own tests, and the
+/// closing note names the module of the item asked about, not a private
+/// homonym's.
+#[test]
+fn a_qualified_query_through_a_hyphenated_package_keeps_every_site() {
+    let (dir, cache) = scratch_cached("hyphenated-package-callers");
+    let put = |p: &str, src: &str| {
+        let path = dir.join(p);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, src).unwrap();
+    };
+    std::fs::remove_file(dir.join("src/lib.rs")).ok();
+    put("Cargo.toml", "[workspace]\nmembers = [\"crates/*\"]\n");
+    put(
+        "crates/tq-auth/Cargo.toml",
+        "[package]\nname = \"tq-auth\"\nversion = \"0.1.0\"\n",
+    );
+    put(
+        "crates/tq-auth/src/lib.rs",
+        "pub fn mac(k: u8) -> u8 { k }\n\
+         pub fn derived(k: u8) -> u8 { k + 1 }\n\
+         #[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    fn same() {\n        \
+         assert_eq!(derived(1), derived(1));\n        assert_eq!(derived(2), 3);\n    }\n}\n",
+    );
+    put(
+        "crates/app/Cargo.toml",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n[dependencies]\ntq-auth = { path = \"../tq-auth\" }\n",
+    );
+    put(
+        "crates/app/src/main.rs",
+        "mod a;\nmod b;\nmod c;\nmod media;\nfn main() { a::go(); b::go(); c::go(); media::go(); }\n",
+    );
+    put(
+        "crates/app/src/a.rs",
+        "pub fn go() -> u8 { tq_auth::derived(1) + tq_auth::mac(1) }\n",
+    );
+    put(
+        "crates/app/src/b.rs",
+        "pub fn go() -> u8 { tq_auth::derived(2) + tq_auth::mac(2) }\n",
+    );
+    put(
+        "crates/app/src/c.rs",
+        "pub fn go() -> u8 { tq_auth::mac(3) }\n",
+    );
+    put(
+        "crates/app/src/media.rs",
+        "fn mac(x: u8) -> u8 { x }\npub fn go() -> u8 { mac(4) }\n",
+    );
+    let out = run_in(&dir, &cache, &["callers", "tq_auth::derived"]);
+    assert!(out.contains("crates/app/src/a.rs:1"), "{out}");
+    assert!(out.contains("crates/app/src/b.rs:1"), "{out}");
+    assert!(out.contains("crates/tq-auth/src/lib.rs:8"), "{out}");
+    let out = run_in(&dir, &cache, &["callers", "tq_auth::mac"]);
+    assert!(!out.contains("media"), "{out}");
+    assert!(out.contains("every caller is outside"), "{out}");
 }
