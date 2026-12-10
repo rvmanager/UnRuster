@@ -236,8 +236,10 @@ pub fn scope_skipped_test_crates() -> usize {
 }
 
 /// The files the last production scan left out as test-support *crates*
-/// (by the dependency graph, a declaration or the name), not the ones under
-/// `tests/` or named `tests.rs`.
+/// (by the dependency graph, a declaration or the name) or as reached only
+/// through a `#[cfg(test)] mod` line, not the ones under `tests/` or named
+/// `tests.rs`: the ones that may carry waivers written while they were
+/// scanned (#84, #92).
 pub fn excluded_test_crate_files() -> Vec<PathBuf> {
     let guard = SCOPE_SKIPPED.lock().unwrap_or_else(|e| e.into_inner());
     guard.as_ref().map_or_else(Vec::new, |(_, v)| {
@@ -245,7 +247,11 @@ pub fn excluded_test_crate_files() -> Vec<PathBuf> {
             .filter(|(_, r)| {
                 matches!(
                     r,
-                    Some(TestReason::TestSupportCrate | TestReason::TestCrateName)
+                    Some(
+                        TestReason::TestSupportCrate
+                            | TestReason::TestCrateName
+                            | TestReason::TestGated
+                    )
                 )
             })
             .map(|(p, _)| p.clone())
@@ -299,6 +305,9 @@ pub enum TestReason {
     /// No manifest, or a graph that declined to answer — the crate's *name*
     /// says test support and nothing contradicted it.
     TestCrateName,
+    /// Reached only through a `#[cfg(test)] mod x;` line: compiled only for
+    /// tests (FIELD_REPORTS 2026-12-10 #92).
+    TestGated,
 }
 
 /// Why this file is test code, or `None` if it is production.
@@ -428,6 +437,23 @@ pub fn parse_dir(
     let orphans = crate::orphans::find(&paths, &mod_refs, display_path);
     if !orphans.is_empty() {
         files.retain(|f| !orphans.contains(&crate::orphans::normalise_path(&f.path)));
+    }
+    // A file only a `#[cfg(test)] mod x;` line reaches is test code, as an
+    // inline `#[cfg(test)] mod tests { … }` is: the production scan leaves it
+    // out (FIELD_REPORTS 2026-12-10 #92). Under `--scope tests` the parent's
+    // line is not read (production files are not parsed), so such a file
+    // stays out of that scope.
+    if scope == Scope::Production {
+        let gated = crate::orphans::test_gated(&paths, &mod_refs);
+        if !gated.is_empty() {
+            files.retain(|f| {
+                let out = gated.contains(&crate::orphans::normalise_path(&f.path));
+                if out {
+                    scope_skips.push((f.path.clone(), Some(TestReason::TestGated)));
+                }
+                !out
+            });
+        }
     }
     // Only a production scan leaves these crates out; audit's digest names
     // them so a clean gate cannot be read as a clean tree (#50). Named from

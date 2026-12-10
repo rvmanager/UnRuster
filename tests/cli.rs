@@ -18400,3 +18400,64 @@ fn a_delegate_called_only_for_its_own_variants_is_no_divergence() {
         "{out}"
     );
 }
+
+/// FIELD_REPORTS 2026-12-10 #92: a file reached only through a
+/// `#[cfg(test)] mod compat;` line is test code, and so is what it reaches;
+/// a file an ungated `mod` line reaches stays production.
+#[test]
+fn a_file_behind_a_cfg_test_mod_line_is_out_of_the_production_scan() {
+    let (dir, cache) = scratch_cached("cfg-test-mod-file");
+    let put = |p: &str, src: &str| {
+        let path = dir.join(p);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, src).unwrap();
+    };
+    std::fs::remove_file(dir.join("src/lib.rs")).ok();
+    put(
+        "src/main.rs",
+        "#[cfg(test)]\nmod compat;\nmod work;\nfn main() { work::run(); }\n",
+    );
+    put(
+        "src/compat.rs",
+        "mod inner;\nfn json(s: &str) -> u32 { s.parse().unwrap() }\n\
+         #[test]\nfn parses() { assert_eq!(json(\"1\"), inner::one()); }\n",
+    );
+    put(
+        "src/compat/inner.rs",
+        "pub fn one() -> u32 { \"1\".parse().unwrap() }\n",
+    );
+    put(
+        "src/work.rs",
+        "pub fn run() -> u32 { \"2\".parse().unwrap() }\n",
+    );
+    let out = run_in(&dir, &cache, &["panics", "--top", "0"]);
+    assert!(out.contains("src/work.rs"), "{out}");
+    assert!(!out.contains("src/compat.rs"), "{out}");
+    assert!(!out.contains("src/compat/inner.rs"), "{out}");
+    let all = run_in(&dir, &cache, &["panics", "--top", "0", "--scope", "all"]);
+    assert!(all.contains("src/compat.rs"), "{all}");
+}
+
+/// FIELD_REPORTS 2026-12-10 #93: the closing line of `--orphaned --remove`
+/// counts the waivers left alone, not the notes about them: one note speaks
+/// for every below-threshold waiver at once.
+#[test]
+fn the_remove_summary_counts_waivers_left_alone_not_notes() {
+    let (dir, cache) = scratch_cached("remove-left-alone-count");
+    std::fs::write(
+        dir.join("src/lib.rs"),
+        "// unruster: ok(panics/.expect) 2026-12-10 — set by the caller\n\
+         pub fn a(x: Option<u8>) -> u8 {\n    x.expect(\"set\")\n}\n\
+         // unruster: ok(panics/.expect) 2026-12-10 — set by the caller\n\
+         pub fn b(x: Option<u8>) -> u8 {\n    x.expect(\"set\")\n}\n\
+         // unruster: ok(panics/.unwrap) 2026-12-10 — nothing left to waive\n\
+         pub fn c(x: u8) -> u8 {\n    x\n}\n",
+    )
+    .unwrap();
+    let out = run_in(&dir, &cache, &["waivers", "--orphaned", "--remove"]);
+    assert!(out.contains("2 waiver(s) still suppressing"), "{out}");
+    assert!(
+        out.contains("(1 waiver(s) would be removed; 2 left alone"),
+        "{out}"
+    );
+}

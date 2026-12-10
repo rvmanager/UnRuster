@@ -500,6 +500,9 @@ fn mutate(
 ) -> Result<usize> {
     let mut by_file: BTreeMap<&str, Vec<&Waiver>> = BTreeMap::new();
     let mut skipped: Vec<String> = Vec::new();
+    // Waivers held back, which is not the number of notes: one note speaks
+    // for every below-threshold waiver at once (FIELD_REPORTS 2026-12-10 #93).
+    let mut left_alone = 0usize;
     for w in chosen {
         // `--orphaned` selects on the *audit* hit count, and that is the right
         // question for a listing: it answers "is this holding the gating loop
@@ -528,6 +531,7 @@ fn mutate(
         // and stepping around it means hand-editing source the tool could have
         // edited correctly.
         if what == Mutation::Remove && w.is_mis_keyed() {
+            left_alone += 1;
             skipped.push(format!(
                 "{}:{} — its key matches nothing, but `{}` reports {} on its lines: fix \
                  the key rather than delete the judgment",
@@ -543,6 +547,7 @@ fn mutate(
             continue;
         }
         if what == Mutation::Remove && !opts.include_below_audit && w.is_held_below_audit() {
+            left_alone += 1;
             skipped.push(format!(
                 "{}:{} — suppresses {} finding(s) below audit's thresholds, so the reason \
                  still holds; it is only absent from the gating loop. \
@@ -562,6 +567,7 @@ fn mutate(
             // waiver and silently un-waive the rest.
             let checks = w.hit_checks();
             if checks.len() != 1 {
+                left_alone += 1;
                 skipped.push(format!(
                     "{}:{} — {} check(s) hit this waiver{}",
                     w.file,
@@ -591,6 +597,7 @@ fn mutate(
             .filter(|w| w.is_held_below_audit())
             .count();
         if held > 0 {
+            left_alone += held;
             skipped.push(format!(
                 "{} waiver(s) still suppressing findings below audit's thresholds were left \
                  alone — the reason still holds; `--include-below-audit` removes these too",
@@ -682,7 +689,7 @@ fn mutate(
         "({} waiver(s) {}{}{})",
         touched,
         verb,
-        if skipped.is_empty() {
+        if left_alone == 0 {
             String::new()
         } else {
             // The two mutations hold rows back for different reasons, and one
@@ -690,7 +697,7 @@ fn mutate(
             // check for, `--remove` skips what is still suppressing something.
             format!(
                 "; {} left alone{}",
-                skipped.len(),
+                left_alone,
                 match what {
                     // A mis-keyed waiver suppresses nothing, but its finding
                     // is still there — "still standing" covers both reasons.

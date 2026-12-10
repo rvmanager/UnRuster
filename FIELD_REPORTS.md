@@ -2155,3 +2155,51 @@ String`: a certbot command for a lineage and its domains, a dnf `baseurl` list f
 - **Why it is wrong:** `issue` panics exactly as documented, through a function of a dependency. The dependency's source is on disk (`cargo metadata` gives each package's `manifest_path`, here under `~/.cargo/git/checkouts/fleetcrypt-…`), but the panic-reach graph of #89 covers only the tree being audited. Removing the section would hide a real change of contract from keymoot-keys' consumers (it used to return `KeyError::Random`). Every adopter of fleetcrypt (PLAN step 8) that wraps a minting or random call will hit this. Either follow calls into dependencies (their source, or at least their rustdoc `# Panics` sections), or count a call that resolves to a path outside the tree as possibly panicking, so a section above it is not called unbacked.
 - **Waived meanwhile:** the `--suggest-waivers` line above `issue` in `Server/Keyring/keymoot-keys/src/lib.rs`, reason `unruster FIELD_REPORTS 2026-12-10 #91`.
 - **Resolution (0.1.123):** a call whose path resolves, through the file's `use` lines, to a crate outside the tree now counts as possibly panicking: `token::mint_keyed(…)` with `use fleetcrypt::token::{self, …}`, or a bare `mint_keyed(…)` imported by name. This excludes `std`, `core`, `alloc` and the primitive types; the tree's own crates and modules are recognised by name. The dependency's source is not read, so this is "may panic". It backs the `# Panics` section of the fn that makes the call and is not propagated through the call graph: otherwise every section over a fn that reaches any dependency, however indirectly, would be backed. On KeyMoot with waivers ignored, the `issue` row is gone, and no other repository's count moves. Test: unit `a_direct_call_into_a_dependency_backs_a_panics_section` (a `std` call and a dependency call one helper down stay unbacked).
+
+### 2026-12-10 #92 — scope (production) / panics (`.unwrap`): a file whose `mod` line carries `#[cfg(test)]` in the parent is read as production code, so the helpers of a test-only module gate — FleetCptn (vpsmanager)   [fixed in 0.1.124]
+
+- **Version:** `unruster 0.1.122`
+- **Command:** `unruster audit --gating-only`, from `/Users/alois/projects/FleetCptn` (the repository root)
+- **Row:**
+
+  ```text
+  panics	.unwrap	0.65	decode	vpsmanager::compat::json	vpsmanager/src/compat.rs:22
+  panics	.unwrap	0.60	io	vpsmanager::compat::json	vpsmanager/src/compat.rs:22
+  ```
+
+  `unruster inventory --name 'compat::*'` (default scope, from `vpsmanager/`) lists `compat::path`, `compat::json` and `compat::text` as production items.
+
+- **Code:**
+
+  ```rust
+  // src/main.rs
+  #[cfg(test)]
+  mod compat;
+
+  // src/compat.rs: no attribute of its own; `#[test]` functions and their helpers
+  fn json(name: &str) -> Value {
+      serde_json::from_str(&std::fs::read_to_string(path(name)).unwrap()).unwrap()
+  }
+
+  #[test]
+  fn every_sha256_helper_gives_the_digest_it_gave() {
+      let v = json("sha256.json");
+      // …
+  }
+  ```
+
+- **Why it is wrong:** the whole file is compiled only under `cfg(test)`: the attribute is on its `mod` declaration in `main.rs`, the usual way to keep a test-only module in a file of its own. `json` is a test helper, and its `unwrap` failing is the test failing. unruster takes an inline `#[cfg(test)] mod tests { … }` as test code and a `#[test]` function too, but not a file gated at its `mod` line, so every non-`#[test]` function of such a file is production to it. The same crate's `src/testutil.rs` (`#[cfg(test)] mod testutil;`) has carried a waiver for this since 2026-10-18.
+- **Waived meanwhile:** the `--suggest-waivers` line above `compat::json` in `vpsmanager/src/compat.rs`, reason `unruster FIELD_REPORTS 2026-12-10 #92`.
+- **Resolution (0.1.124):** the `mod` lines each file declares were already read before cfg stripping, to find orphan files; they now also record whether each one is compiled only for tests (`#[cfg(test)]` or another test attribute on the line, or inside an inline test module). A file every reaching `mod` line of which is gated, or that only gated files reach, is left out of the production scan with the new reason `TestGated`, as `tests.rs` is. A file some ungated line of an ungated file also reaches stays. The `waivers` ledger reads these files as it reads test-support crates (#84), so their old waivers list as orphaned. On FleetCptn, `compat.rs` and `testutil.rs` leave the scan (advisory 927 → 918, 0 gating) and `waivers --orphaned` lists both their waivers (the #92 one and testutil's from 2026-10-18) as suppressing nothing. Limit: under `--scope tests` the parent's line is not read, since production files are not parsed there, so such a file is in neither scope's scan except `--scope all`. Test: `a_file_behind_a_cfg_test_mod_line_is_out_of_the_production_scan`.
+
+### 2026-12-10 #93 — waivers (`--orphaned --remove --write`): the closing lines give two different counts of the waivers left alone — pg_vitess   [fixed in 0.1.124]
+
+- **Version:** unruster 0.1.123
+- **Command:** `unruster waivers --orphaned --remove --write`, from `~/projects/pg_vitess` (13 waivers, 5 orphaned: 2 suppressing nothing, 3 suppressing only below audit's thresholds)
+- **Row:** after the two removals, verbatim:
+  `(note: not removed — 3 waiver(s) still suppressing findings below audit's thresholds were left alone — the reason still holds; `--include-below-audit` removes these too)`
+  then `(2 waiver(s) removed; 1 left alone as still standing)`
+- **Code:** the repository at commit 34bc698 (the two #90 waivers above `Planner::write`, `crates/plan/src/route.rs`, were the ones removed); the three below-threshold waivers are the other orphans `waivers --orphaned --include-below-audit` lists
+- **Why it is wrong:** the same run says 3 waivers were left alone and, one line later, 1. Whichever count is meant (the 3 below-threshold orphans, or something else for the 1), the summary should agree with the note or say what the 1 is; as printed it reads as if one of the three was removed or lost.
+- **Waived meanwhile:** nothing (a message, not a finding)
+- **Resolution (0.1.124):** the closing line counted the *notes* about waivers held back, and one note speaks for every below-threshold waiver at once, so three of them counted as 1. It now counts waivers: each per-waiver note adds one, and the aggregate note adds the number it names. The run in the report now ends `(2 waiver(s) removed; 3 left alone as still standing)`. Test: `the_remove_summary_counts_waivers_left_alone_not_notes`.

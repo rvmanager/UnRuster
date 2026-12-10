@@ -30,7 +30,7 @@
 //! `--exclude` that hides a root. A file the rule cannot judge is kept, which
 //! is the direction that loses a finding rather than inventing one.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
 
@@ -43,6 +43,9 @@ use syn::visit::Visit;
 pub struct ModRefs {
     /// One entry per `mod name;`: the candidate paths, in preference order.
     pub mods: Vec<Vec<PathBuf>>,
+    /// Per entry of `mods`: is the declaration compiled only for tests
+    /// (`#[cfg(test)] mod compat;`, or inside an inline test module)?
+    pub test_gated: Vec<bool>,
     /// File-name suffixes named by `.rs` string literals inside macros.
     pub included: Vec<String>,
 }
@@ -151,6 +154,8 @@ pub fn mod_refs(ast: &syn::File, file: &Path) -> ModRefs {
         /// The directory `mod x;` resolves in, given inline nesting.
         base: Vec<PathBuf>,
         file_dir: &'a Path,
+        /// Inline test modules enclosing the visit.
+        gated: usize,
         out: ModRefs,
     }
     impl V<'_> {
@@ -160,7 +165,8 @@ pub fn mod_refs(ast: &syn::File, file: &Path) -> ModRefs {
                 .cloned()
                 .unwrap_or_else(|| self.dir.clone())
         }
-        fn declare(&mut self, name: &str, path_attr: Option<String>) {
+        fn declare(&mut self, name: &str, path_attr: Option<String>, gated: bool) {
+            self.out.test_gated.push(gated || self.gated > 0);
             if let Some(p) = path_attr {
                 // Relative to the declaring file's directory (outside inline
                 // modules), or to the inline module's directory inside one.
@@ -187,7 +193,7 @@ pub fn mod_refs(ast: &syn::File, file: &Path) -> ModRefs {
                             (toks.get(i + 1), toks.get(i + 2))
                         {
                             if p.as_char() == ';' {
-                                self.declare(&name.to_string(), None);
+                                self.declare(&name.to_string(), None, false);
                             }
                         }
                     }
@@ -220,17 +226,20 @@ pub fn mod_refs(ast: &syn::File, file: &Path) -> ModRefs {
                 _ => None,
             });
             let name = m.ident.to_string();
+            let gated = crate::ast::has_test_attr(&m.attrs);
             match &m.content {
-                None => self.declare(&name, path_attr),
+                None => self.declare(&name, path_attr, gated),
                 Some((_, items)) => {
                     let next = match path_attr {
                         Some(p) => normalise(&self.here().join(p)),
                         None => self.here().join(&name),
                     };
                     self.base.push(next);
+                    self.gated += usize::from(gated);
                     for it in items {
                         self.visit_item(it);
                     }
+                    self.gated -= usize::from(gated);
                     self.base.pop();
                 }
             }
@@ -249,10 +258,46 @@ pub fn mod_refs(ast: &syn::File, file: &Path) -> ModRefs {
         dir,
         base: Vec::new(),
         file_dir: &file_dir,
+        gated: 0,
         out: ModRefs::default(),
     };
     v.visit_file(ast);
     v.out
+}
+
+/// The files compiled only for tests because every `mod` line that reaches
+/// them is gated (`#[cfg(test)] mod compat;` in `main.rs`), and the files
+/// those reach in turn. A file some ungated declaration of an ungated file
+/// also reaches stays (FIELD_REPORTS 2026-12-10 #92).
+pub fn test_gated(paths: &[PathBuf], refs: &HashMap<PathBuf, ModRefs>) -> HashSet<PathBuf> {
+    let present: HashSet<PathBuf> = paths.iter().map(|p| normalise_path(p)).collect();
+    let resolve = |cands: &[PathBuf]| cands.iter().find(|c| present.contains(*c)).cloned();
+    let mut gated: HashSet<PathBuf> = HashSet::new();
+    loop {
+        let mut reached_open: HashSet<PathBuf> = HashSet::new();
+        let mut reached_gated: HashSet<PathBuf> = HashSet::new();
+        for (file, r) in refs {
+            let parent_gated = gated.contains(file);
+            for (i, cands) in r.mods.iter().enumerate() {
+                let Some(child) = resolve(cands) else {
+                    continue;
+                };
+                if parent_gated || r.test_gated.get(i).copied().unwrap_or(false) {
+                    reached_gated.insert(child);
+                } else {
+                    reached_open.insert(child);
+                }
+            }
+        }
+        let next: HashSet<PathBuf> = reached_gated
+            .into_iter()
+            .filter(|p| !reached_open.contains(p))
+            .collect();
+        if next == gated {
+            return gated;
+        }
+        gated = next;
+    }
 }
 
 /// The crate directory a file belongs to — the nearest ancestor holding a

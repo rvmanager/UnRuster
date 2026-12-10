@@ -3,6 +3,16 @@
 One line per user-visible change, newest release first. A fix for a field
 report names its entry in `FIELD_REPORTS.md`.
 
+## 0.1.124 — 2026-12-10
+
+- scope: a file reached only through a `#[cfg(test)] mod x;` line (and what
+  it reaches in turn) is test code, as an inline `#[cfg(test)] mod tests`
+  is, and leaves the production scan; `waivers` reads its waivers, so those
+  written while it was scanned list as orphaned (FIELD_REPORTS 2026-12-10
+  #92).
+- waivers: the closing line of `--remove` counts the waivers left alone,
+  not the notes about them (FIELD_REPORTS 2026-12-10 #93).
+
 ## 0.1.123 — 2026-12-10
 
 - divergence: a helper that a dispatcher hands the matched value to, only
