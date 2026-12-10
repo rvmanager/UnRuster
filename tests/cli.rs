@@ -18461,3 +18461,70 @@ fn the_remove_summary_counts_waivers_left_alone_not_notes() {
         "{out}"
     );
 }
+
+/// FIELD_REPORTS 2026-12-10 #94: a call written by its full path credits the
+/// one fn it names, however many other fns share its last name; a full path
+/// to a fn that checks nothing credits nothing.
+#[test]
+fn validation_drift_credits_a_check_reached_through_a_full_path() {
+    let (dir, cache) = scratch_cached("valid-full-path");
+    std::fs::write(
+        dir.join("src/lib.rs"),
+        "pub mod check {\n\
+           pub fn trailer(s: &str) -> Result<u8, E> { if s.is_empty() { return Err(E); } Ok(4) }\n\
+           pub fn footer(_s: &str) -> Result<u8, E> { Ok(5) }\n\
+         }\n\
+         pub struct Other;\n\
+         impl Other { pub fn trailer(&self) -> u8 { 1 } pub fn footer(&self) -> u8 { 2 } }\n\
+         pub struct P;\n\
+         impl P {\n\
+           pub fn parse_head(s: &str) -> Result<u8, E> { if s.is_empty() { return Err(E); } Ok(1) }\n\
+           pub fn parse_body(s: &str) -> Result<u8, E> { if s.is_empty() { return Err(E); } Ok(2) }\n\
+           pub fn parse_tail(s: &str) -> Result<u8, E> { if s.is_empty() { return Err(E); } Ok(3) }\n\
+           pub fn parse_trailer(s: &str) -> Result<u8, E> { crate::check::trailer(s) }\n\
+           pub fn parse_footer(s: &str) -> Result<u8, E> { crate::check::footer(s) }\n\
+         }\n",
+    )
+    .unwrap();
+    let text = run_in(&dir, &cache, &["validation-drift", "--min-score", "0"]);
+    let rows = rows_of(text.as_bytes());
+    assert!(
+        !rows.iter().any(|r| r.contains("\tP::parse_trailer\t")),
+        "{text}"
+    );
+    assert!(
+        rows.iter().any(|r| r.contains("\tP::parse_footer\t")),
+        "{text}"
+    );
+}
+
+/// A `match` arm that returns an error is a guard on the scrutinee, as an
+/// `if` branch is; an `Err(e)` arm handing a failure on is not (found while
+/// releasing the fix for FIELD_REPORTS 2026-12-10 #94, in KeyMoot).
+#[test]
+fn validation_drift_counts_a_match_arm_that_refuses_as_a_guard() {
+    let (dir, cache) = scratch_cached("valid-match-arm");
+    std::fs::write(
+        dir.join("src/lib.rs"),
+        "pub enum M { Unset, Set }\n\
+         pub struct P;\n\
+         impl P {\n\
+           pub fn parse_head(s: &str) -> Result<u8, E> { if s.is_empty() { return Err(E); } Ok(1) }\n\
+           pub fn parse_body(s: &str) -> Result<u8, E> { if s.is_empty() { return Err(E); } Ok(2) }\n\
+           pub fn parse_tail(s: &str) -> Result<u8, E> { if s.is_empty() { return Err(E); } Ok(3) }\n\
+           pub fn parse_mode(s: &str) -> Result<u8, E> { let v = match mode(s) { M::Unset => { return Err(E); } M::Set => 1 }; Ok(v) }\n\
+           pub fn parse_rest(s: &str) -> Result<u8, E> { let v = match s.parse::<u8>() { Ok(v) => v, Err(e) => return Err(E::from(e)) }; Ok(v) }\n\
+         }\n",
+    )
+    .unwrap();
+    let text = run_in(&dir, &cache, &["validation-drift", "--min-score", "0"]);
+    let rows = rows_of(text.as_bytes());
+    assert!(
+        !rows.iter().any(|r| r.contains("\tP::parse_mode\t")),
+        "{text}"
+    );
+    assert!(
+        rows.iter().any(|r| r.contains("\tP::parse_rest\t")),
+        "{text}"
+    );
+}

@@ -117,6 +117,11 @@ struct FnSeen {
     /// Bare names of everything its body calls — fn paths and methods — for
     /// crediting a check one call down.
     calls: std::collections::BTreeSet<String>,
+    /// The calls written as a path of two or more segments, `crate::`,
+    /// `self::` and `super::` stripped: `query::describe::describe`. A path
+    /// names one fn however many others share its last name (FIELD_REPORTS
+    /// 2026-12-10 #94).
+    paths: std::collections::BTreeSet<String>,
     /// Its parameters as `(name, type)`.
     params: Vec<(String, String)>,
     /// It reads rather than writes: its name leads with a read verb, or every
@@ -137,6 +142,7 @@ struct Current {
     line: usize,
     public: bool,
     calls: std::collections::BTreeSet<String>,
+    paths: std::collections::BTreeSet<String>,
     tail_ifs: std::collections::BTreeSet<(usize, usize)>,
     /// `cond.then_some(v)` / `cond.then(|| v)` calls that are the fn's
     /// answer, by method span: `if cond { Some(v) } else { None }` as an
@@ -203,6 +209,7 @@ impl Collector<'_> {
             line: crate::ast::line_of(&sig.ident),
             public,
             calls: std::collections::BTreeSet::new(),
+            paths: std::collections::BTreeSet::new(),
             tail_ifs,
             tail_thens,
             params,
@@ -243,6 +250,7 @@ impl Collector<'_> {
                 line: c.line,
                 public: c.public,
                 calls: c.calls,
+                paths: c.paths,
                 reads: is_read,
                 fallible: c.fallible,
                 params: c.params,
@@ -668,6 +676,18 @@ impl<'ast> Visit<'ast> for Collector<'_> {
                     c.own_calls.insert(last.ident.to_string());
                 }
             }
+            let segs: Vec<String> = p
+                .path
+                .segments
+                .iter()
+                .map(|s| s.ident.to_string())
+                .skip_while(|s| matches!(s.as_str(), "crate" | "self" | "super"))
+                .collect();
+            if segs.len() >= 2 {
+                if let Some(c) = self.current.last_mut() {
+                    c.paths.insert(segs.join("::"));
+                }
+            }
         }
         visit::visit_expr_call(self, e);
     }
@@ -707,6 +727,47 @@ impl<'ast> Visit<'ast> for Collector<'_> {
             }
         }
         visit::visit_expr_if(self, e);
+    }
+
+    /// A `match` arm that leaves with an error refuses the input the
+    /// scrutinee was built from, as an `if` branch does:
+    /// `AgeCheckMethod::Unspecified => return Err(invalid("method"))`.
+    /// An `Err(…)` or `None` arm is not one: it hands on a failure or
+    /// converts an absent value, which `?` and `.ok_or` are not counted for
+    /// either. A bare `None` arm value refuses nothing here (#10).
+    fn visit_expr_match(&mut self, e: &'ast syn::ExprMatch) {
+        for arm in &e.arms {
+            if arm_hands_on(&arm.pat) {
+                continue;
+            }
+            let kind = match crate::ast::peel_expr(&arm.body) {
+                syn::Expr::Block(b) => error_exit(&b.block),
+                other => error_exit(&syn::Block {
+                    brace_token: Default::default(),
+                    stmts: vec![syn::Stmt::Expr(other.clone(), None)],
+                }),
+            };
+            if let Some(k) = kind.filter(|k| *k != "tail-none") {
+                let line = line_of_span(arm.fat_arrow_token.spans[0]);
+                self.hit(k, line, Some(&e.expr), None);
+                if let Some((_, g)) = &arm.guard {
+                    self.hit(k, line, Some(g), None);
+                }
+            }
+        }
+        visit::visit_expr_match(self, e);
+    }
+}
+
+/// An arm pattern that only passes a failure on: `Err(e)` or `None`.
+fn arm_hands_on(p: &syn::Pat) -> bool {
+    let last = |path: &syn::Path| path.segments.last().map(|s| s.ident.to_string());
+    match p {
+        syn::Pat::TupleStruct(t) => last(&t.path).as_deref() == Some("Err"),
+        syn::Pat::Path(x) => last(&x.path).as_deref() == Some("None"),
+        syn::Pat::Ident(i) => i.ident == "None" && i.subpat.is_none(),
+        syn::Pat::Or(o) => o.cases.iter().all(arm_hands_on),
+        _ => false,
     }
 }
 
@@ -960,6 +1021,14 @@ fn delegated<'a>(
                 c != &f.name
                     && (by_name.get(c.as_str()).is_some_and(|(n, v)| n == v)
                         || in_scope.contains(&(f.scope.as_str(), c.as_str())))
+            }) || f.paths.iter().any(|p| {
+                // A written path resolves to the one fn whose path it ends
+                // on, then credits as that fn validates (#94).
+                let mut named = fns.iter().filter(|g| {
+                    crate::contract_drift::ends_on_segment(&g.qpath.replace('-', "_"), p)
+                });
+                matches!((named.next(), named.next()), (Some(g), None)
+                    if g.qpath != f.qpath && validating.contains(g.qpath.as_str()))
             });
             if credited {
                 validating.insert(f.qpath.as_str());

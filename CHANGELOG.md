@@ -3,6 +3,18 @@
 One line per user-visible change, newest release first. A fix for a field
 report names its entry in `FIELD_REPORTS.md`.
 
+## 0.1.125 — 2026-12-10
+
+- validation-drift: a call written by its full path
+  (`crate::query::describe::describe(…)`) credits the check of the one fn
+  it names, so a method of the same last name elsewhere no longer turns
+  its caller into an unchecked sibling (FIELD_REPORTS 2026-12-10 #94).
+- validation-drift / asserts: a `match` arm that leaves with an error
+  (`Unset => return Err(…)`, `bail!`) is a guard on the scrutinee, as an
+  `if` branch is; an `Err(e)` or `None` arm, which hands a failure on, is
+  not. With #94's credit, KeyMoot's `record_age_check_impl`, which checks
+  its input this way, would otherwise have risen from 0.63 to a gating 0.72.
+
 ## 0.1.124 — 2026-12-10
 
 - scope: a file reached only through a `#[cfg(test)] mod x;` line (and what

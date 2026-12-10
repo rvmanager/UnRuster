@@ -2203,3 +2203,43 @@ String`: a certbot command for a lineage and its domains, a dnf `baseurl` list f
 - **Why it is wrong:** the same run says 3 waivers were left alone and, one line later, 1. Whichever count is meant (the 3 below-threshold orphans, or something else for the 1), the summary should agree with the note or say what the 1 is; as printed it reads as if one of the three was removed or lost.
 - **Waived meanwhile:** nothing (a message, not a finding)
 - **Resolution (0.1.124):** the closing line counted the *notes* about waivers held back, and one note speaks for every below-threshold waiver at once, so three of them counted as 1. It now counts waivers: each per-waiver note adds one, and the aggregate note adds the number it names. The run in the report now ends `(2 waiver(s) removed; 3 left alone as still standing)`. Test: `the_remove_summary_counts_waivers_left_alone_not_notes`.
+
+### 2026-12-10 #94 — validation-drift: a function that calls `crate::query::describe::describe` by its full path becomes an "unchecked sibling" at 0.72 the moment any type elsewhere gains a method named `describe` — FleetCptn (vpsmanager)   [fixed in 0.1.125]
+
+- **Version:** unruster 0.1.124
+- **Command:** `unruster audit --gating-only`, from `~/projects/FleetCptn/vpsmanager` (the same row from `unruster validation-drift --min-score 0.55`)
+- **Row:** verbatim:
+
+  ```
+  validation-drift	0.72	cli::*cmd*	src/cli.rs:1213	cli::cmd_describe	cli::cmd_apply  cli::cmd_render  cli::cmd_bootstrap  cli::cmd_retire  cli::cmd_net  cli::cmd_releases  cli::cmd_secrets_backup  cli::cmd_gate  cli::cmd_dns_apply  cli::cmd_mail  cli::cmd_secrets_unregistered  cli::cmd_secrets
+  ```
+
+  At commit a80c3fc the same command says `(0 unchecked sibling(s); 8 below --min-score 0.55; …)` and exits 0. `src/cli.rs` is unchanged between the two runs.
+
+- **Code:** `src/cli.rs:1211`, unchanged:
+
+  ```rust
+  fn cmd_describe(cli: &Cli, offering: Option<&str>) -> Result<ExitCode> {
+      let loaded = load(cli, &Offerings::All)?;
+      let doc = crate::query::describe::describe(&loaded, &cli.fleet, offering)?;
+      emit(cli.json, &doc)?;
+      Ok(ExitCode::SUCCESS)
+  }
+  ```
+
+  The row appears when a new, unrelated module holds this and nothing else (tried in a copy of the tree, `src/forbid.rs` replaced by these lines):
+
+  ```rust
+  pub struct P;
+  impl P {
+      pub fn describe(&self) -> String {
+          String::new()
+      }
+  }
+  ```
+
+  With the method named `say` instead of `describe`, the row is gone again. `unruster callees cmd_describe` lists the callee as `crate::query::describe::describe` in both cases.
+
+- **Why it is wrong:** whether `cmd_describe` checks anything did not change: its body, its callee and that callee's body are the same. The call names its callee by a full path, so a method `describe` on another type cannot be what it calls. It looks as if `cmd_describe` was counted as checked through its callee (`query::describe::describe` has guards), and that a second item of the same last name makes the callee ambiguous, after which the credit is dropped. A full path should resolve to the one item it names; and a row should not appear in a file nobody touched because another module gained a method. (In substance the function has nothing to check either: it takes no argument that can be wrong and prints the loaded fleet.)
+- **Waived meanwhile:** the `--suggest-waivers` line above `cmd_describe` in `vpsmanager/src/cli.rs`, reason `unruster FIELD_REPORTS 2026-12-10 #94`. The method that set it off is `forbid::Present::describe` (vpsmanager N56).
+- **Resolution (0.1.125):** as the report guessed. A fn is credited with a callee's check when the callee is named in its own scope or when *every* fn of the callee's last name validates, and the call was recorded by last name alone. A second `describe` (`forbid::Present::describe`) that validates nothing made the name ambiguous, and the credit went. A call written as a path of two or more segments (`crate::`, `self::`, `super::` stripped) is now also kept as that path, and resolves to the one fn whose path it ends on, by whole segments, with a package's hyphens read as underscores. That fn's check credits the caller whatever else shares its last name. A path to a fn that checks nothing credits nothing. On vpsmanager with waivers ignored, `validation-drift --min-score 0.55` goes from 1 unchecked sibling (`cmd_describe`) to 0. Test: `validation_drift_credits_a_check_reached_through_a_full_path`. Found while checking the release on other repositories: once siblings are credited, an unchecked one stands out more and scores higher, and KeyMoot's `Accounts::record_age_check_impl` rose from 0.63 to a gating 0.72. It does check its input, in a `match` arm (`AgeCheckMethod::Unspecified => return Err(…)`), which was never read as a guard. Such an arm now counts, except an `Err(e)`/`None` arm that hands a failure on (test `validation_drift_counts_a_match_arm_that_refuses_as_a_guard`).
