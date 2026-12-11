@@ -3,6 +3,18 @@
 One line per user-visible change, newest release first. A fix for a field
 report names its entry in `FIELD_REPORTS.md`.
 
+## 0.1.126 — 2026-12-11
+
+- divergence: the step function of a recursive walker is not its lean
+  twin. A lean side whose variants are exactly those the rich side recurses
+  on (directly or through fns of its own file) and whose catch-all does
+  nothing (`_ => None`, `_ => {}`) lacks only the walker's leaves, which no
+  path steps through (FIELD_REPORTS 2026-12-11 #95).
+- divergence: a relation between two values is not the lean side of a
+  pair. A `match (a, b)` whose explicit arms each pair two different
+  variants and whose catch-all reads both `a` and `b` answers for every
+  other pair (FIELD_REPORTS 2026-12-11 #96).
+
 ## 0.1.125 — 2026-12-10
 
 - validation-drift: a call written by its full path

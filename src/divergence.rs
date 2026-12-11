@@ -340,7 +340,10 @@ fn diverge_one<'s>(
             // exactly its own variants, and the one it "misses" never reaches
             // it (FIELD_REPORTS 2026-12-09 #90). Asked last, of the pairs that
             // would be reported: it reads the rich side's file.
-            if delegates_only_its_own(ctx.files, arms, rich, lean) {
+            if delegates_only_its_own(ctx.files, arms, rich, lean)
+                || steps_where_it_recurses(ctx.files, arms, rich, lean, &delta)
+                || is_relation_site(ctx.files, arms, lean)
+            {
                 continue;
             }
             pairs.push(Pair {
@@ -367,35 +370,213 @@ fn diverge_one<'s>(
 /// not name: `_`, a binding, a range).
 struct Arm {
     calls: std::collections::HashSet<String>,
+    /// Every fn and method its body and guard call, whatever they are handed:
+    /// what it reaches, for telling a recursing arm from a leaf (#95).
+    reaches: std::collections::HashSet<String>,
     variants: Option<Vec<String>>,
+}
+
+/// One `match`: its arms, and whether it is a relation between two values
+/// (#96).
+struct MatchInfo {
+    arms: Vec<Arm>,
+    /// `match (a, b)` whose explicit arms each pair two *different* variants
+    /// and whose catch-all reads both `a` and `b`: `(Kill(x), Stop(y)) => x ==
+    /// y, _ => a == b`. The catch-all is the answer for every other pair, not
+    /// a rejection.
+    relation: bool,
+    /// A catch-all arm that does nothing: `_ => None`, `_ => {}`, `_ =>
+    /// false`. What it does not name, it has nothing to do for (#95).
+    rest_is_nothing: bool,
+}
+
+/// What one file holds for these questions: its matches by `match` line, and
+/// per fn name the fns and methods its body calls.
+#[derive(Default)]
+struct FileMatches {
+    by_line: std::collections::HashMap<usize, MatchInfo>,
+    fn_calls: std::collections::HashMap<String, std::collections::HashSet<String>>,
+}
+
+impl FileMatches {
+    /// Does a call to one of `from` reach `target`, through the file's own fns?
+    fn reaches(&self, from: &std::collections::HashSet<String>, target: &str) -> bool {
+        let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
+        let mut todo: Vec<&str> = from.iter().map(String::as_str).collect();
+        while let Some(n) = todo.pop() {
+            if n == target {
+                return true;
+            }
+            if !seen.insert(n) {
+                continue;
+            }
+            if let Some(next) = self.fn_calls.get(n) {
+                todo.extend(next.iter().map(String::as_str));
+            }
+        }
+        false
+    }
 }
 
 /// Every `match` of a file, by the line of its `match` keyword, read once per
 /// file and only for files a reportable pair's rich side is in.
 #[derive(Default)]
-struct MatchArms(std::collections::HashMap<String, std::collections::HashMap<usize, Vec<Arm>>>);
+struct MatchArms(std::collections::HashMap<String, FileMatches>);
 
 impl MatchArms {
+    fn file(&mut self, files: &[crate::parse::ParsedFile], file: &str) -> &FileMatches {
+        self.0.entry(file.to_string()).or_insert_with(|| {
+            files
+                .iter()
+                .find(|f| display_path(&f.path) == file)
+                .map(|f| {
+                    let mut v = Matches::default();
+                    v.visit_file(&f.ast);
+                    FileMatches {
+                        by_line: v.by_line,
+                        fn_calls: v.fn_calls,
+                    }
+                })
+                .unwrap_or_default()
+        })
+    }
+
     fn of(
         &mut self,
         files: &[crate::parse::ParsedFile],
         file: &str,
         line: usize,
     ) -> Option<&[Arm]> {
-        if !self.0.contains_key(file) {
-            let by_line = files
-                .iter()
-                .find(|f| display_path(&f.path) == file)
-                .map(|f| {
-                    let mut v = Matches(Default::default());
-                    v.visit_file(&f.ast);
-                    v.0
-                })
-                .unwrap_or_default();
-            self.0.insert(file.to_string(), by_line);
-        }
-        self.0.get(file)?.get(&line).map(Vec::as_slice)
+        self.file(files, file)
+            .by_line
+            .get(&line)
+            .map(|m| m.arms.as_slice())
     }
+}
+
+/// The calls an expression makes into code of its own file, by last name:
+/// a free fn by its bare name or through `Self::`/`self::`/`super::`, and a
+/// method on `self`. `digits.parse()` is not one, though a test helper of the
+/// file may be named `parse`: following it made `duration` "recurse" into
+/// `within` (#95).
+struct AllCalls(std::collections::HashSet<String>);
+impl<'ast> Visit<'ast> for AllCalls {
+    fn visit_expr_call(&mut self, c: &'ast syn::ExprCall) {
+        if let syn::Expr::Path(p) = &*c.func {
+            let segs: Vec<&syn::PathSegment> = p.path.segments.iter().collect();
+            let local = match segs.as_slice() {
+                [_] => true,
+                [head, _] => matches!(head.ident.to_string().as_str(), "Self" | "self" | "super"),
+                _ => false,
+            };
+            if let (true, Some(s)) = (local, segs.last()) {
+                self.0.insert(s.ident.to_string());
+            }
+        }
+        visit::visit_expr_call(self, c);
+    }
+    fn visit_expr_method_call(&mut self, c: &'ast syn::ExprMethodCall) {
+        if matches!(
+            crate::ast::peel_expr(&c.receiver),
+            syn::Expr::Path(p) if p.path.is_ident("self")
+        ) {
+            self.0.insert(c.method.to_string());
+        }
+        visit::visit_expr_method_call(self, c);
+    }
+}
+
+/// The identifiers an expression mentions, from its tokens.
+fn idents_in(e: &syn::Expr) -> std::collections::HashSet<String> {
+    fn walk(ts: proc_macro2::TokenStream, out: &mut std::collections::HashSet<String>) {
+        for t in ts {
+            match t {
+                proc_macro2::TokenTree::Ident(i) => {
+                    out.insert(i.to_string());
+                }
+                proc_macro2::TokenTree::Group(g) => walk(g.stream(), out),
+                _ => {}
+            }
+        }
+    }
+    let mut out = std::collections::HashSet::new();
+    walk(quote::ToTokens::to_token_stream(e), &mut out);
+    out
+}
+
+/// Does this `match` end in a catch-all that does nothing (see [`MatchInfo`])?
+fn rest_is_nothing(m: &syn::ExprMatch) -> bool {
+    fn nothing(e: &syn::Expr) -> bool {
+        match crate::ast::peel_expr(e) {
+            syn::Expr::Block(b) => match b.block.stmts.as_slice() {
+                [] => true,
+                [syn::Stmt::Expr(e, None)] => nothing(e),
+                _ => false,
+            },
+            syn::Expr::Tuple(t) => t.elems.is_empty(),
+            syn::Expr::Lit(l) => matches!(&l.lit, syn::Lit::Bool(b) if !b.value),
+            syn::Expr::Path(p) => p.path.is_ident("None"),
+            syn::Expr::Call(c) => {
+                let f = quote::ToTokens::to_token_stream(&*c.func)
+                    .to_string()
+                    .replace(' ', "");
+                (c.args.is_empty()
+                    && matches!(f.as_str(), "Vec::new" | "Default::default" | "String::new"))
+                    || (f == "Ok" && c.args.len() == 1 && nothing(&c.args[0]))
+            }
+            _ => false,
+        }
+    }
+    m.arms
+        .iter()
+        .any(|a| a.guard.is_none() && matches!(a.pat, syn::Pat::Wild(_)) && nothing(&a.body))
+}
+
+/// Is this `match` a relation between two values (see [`MatchInfo`])?
+fn is_relation(m: &syn::ExprMatch) -> bool {
+    let syn::Expr::Tuple(t) = crate::ast::peel_expr(&m.expr) else {
+        return false;
+    };
+    if t.elems.len() != 2 {
+        return false;
+    }
+    let sides: Vec<String> = t
+        .elems
+        .iter()
+        .map(|e| quote::ToTokens::to_token_stream(crate::ast::peel_expr(e)).to_string())
+        .collect();
+    // A pattern pairing two different variants, or an `|` of such pairs.
+    fn pairs_two(p: &syn::Pat) -> bool {
+        match p {
+            syn::Pat::Or(o) => o.cases.iter().all(pairs_two),
+            syn::Pat::Paren(p) => pairs_two(&p.pat),
+            syn::Pat::Tuple(t) if t.elems.len() == 2 => {
+                let one = |p: &syn::Pat| {
+                    let mut v = Vec::new();
+                    (pat_names(p, &mut v) && v.len() == 1).then(|| v.remove(0))
+                };
+                match (one(&t.elems[0]), one(&t.elems[1])) {
+                    (Some(a), Some(b)) => a != b,
+                    _ => false,
+                }
+            }
+            _ => false,
+        }
+    }
+    let catch_all = |p: &syn::Pat| matches!(p, syn::Pat::Wild(_) | syn::Pat::Ident(_));
+    let mut explicit = 0;
+    let mut answered = false;
+    for arm in &m.arms {
+        if catch_all(&arm.pat) {
+            let read = idents_in(&arm.body);
+            answered |= arm.guard.is_none() && sides.iter().all(|s| read.contains(s));
+        } else if pairs_two(&arm.pat) {
+            explicit += 1;
+        } else {
+            return false;
+        }
+    }
+    explicit > 0 && answered
 }
 
 /// The calls that hand on the matched value: `planner.write(statement)` in
@@ -450,8 +631,30 @@ fn pat_names(p: &syn::Pat, out: &mut Vec<String>) -> bool {
     }
 }
 
-struct Matches(std::collections::HashMap<usize, Vec<Arm>>);
+#[derive(Default)]
+struct Matches {
+    by_line: std::collections::HashMap<usize, MatchInfo>,
+    fn_calls: std::collections::HashMap<String, std::collections::HashSet<String>>,
+}
+impl Matches {
+    fn note_fn(&mut self, name: &syn::Ident, body: &syn::Block) {
+        let mut c = AllCalls(Default::default());
+        c.visit_block(body);
+        self.fn_calls
+            .entry(name.to_string())
+            .or_default()
+            .extend(c.0);
+    }
+}
 impl<'ast> Visit<'ast> for Matches {
+    fn visit_item_fn(&mut self, f: &'ast syn::ItemFn) {
+        self.note_fn(&f.sig.ident, &f.block);
+        visit::visit_item_fn(self, f);
+    }
+    fn visit_impl_item_fn(&mut self, f: &'ast syn::ImplItemFn) {
+        self.note_fn(&f.sig.ident, &f.block);
+        visit::visit_impl_item_fn(self, f);
+    }
     fn visit_expr_match(&mut self, m: &'ast syn::ExprMatch) {
         let scrutinee =
             quote::ToTokens::to_token_stream(crate::ast::peel_expr(&m.expr)).to_string();
@@ -468,18 +671,29 @@ impl<'ast> Visit<'ast> for Matches {
                     out: Default::default(),
                 };
                 c.visit_expr(&arm.body);
+                let mut all = AllCalls(Default::default());
+                all.visit_expr(&arm.body);
                 if let Some((_, g)) = &arm.guard {
                     c.visit_expr(g);
+                    all.visit_expr(g);
                 }
                 let mut vs = Vec::new();
                 let variants = (pat_names(&arm.pat, &mut vs) && !vs.is_empty()).then_some(vs);
                 Arm {
                     calls: c.out,
+                    reaches: all.0,
                     variants,
                 }
             })
             .collect();
-        self.0.insert(m.match_token.span.start().line, arms);
+        self.by_line.insert(
+            m.match_token.span.start().line,
+            MatchInfo {
+                arms,
+                relation: is_relation(m),
+                rest_is_nothing: rest_is_nothing(m),
+            },
+        );
         visit::visit_expr_match(self, m);
     }
 }
@@ -495,14 +709,7 @@ fn delegates_only_its_own(
     rich: &Site,
     lean: &Site,
 ) -> bool {
-    let callee = lean
-        .context
-        .split('@')
-        .next()
-        .unwrap_or(&lean.context)
-        .rsplit("::")
-        .next()
-        .unwrap_or_default();
+    let callee = fn_name(lean);
     let Some(arms) = arms.of(files, &rich.file, rich.line) else {
         return false;
     };
@@ -513,6 +720,72 @@ fn delegates_only_its_own(
                 .as_ref()
                 .is_some_and(|vs| vs.iter().all(|v| lean.variants.contains(v)))
         })
+}
+
+/// The bare fn name of a site's context: `a::Planner::router@3` → `router`.
+fn fn_name(site: &Site) -> &str {
+    site.context
+        .split('@')
+        .next()
+        .unwrap_or(&site.context)
+        .rsplit("::")
+        .next()
+        .unwrap_or_default()
+}
+
+/// Is `lean` the step function of a recursive `rich`? `router` recurses on
+/// `A_Expr`, `BoolExpr` and `NullTest` (directly or through `operator`) and
+/// ends at a `FuncCall`; `child`, which follows a recorded path one step,
+/// handles exactly the variants a path can step through, and does nothing
+/// for the rest (`_ => None`). The variants `lean` lacks are `rich`'s leaves:
+/// no path goes through them (FIELD_REPORTS 2026-12-11 #95). A lean side
+/// whose catch-all does something — a `display` that recurses where `eval`
+/// does and prints its leaves by a catch-all — stays a pair.
+fn steps_where_it_recurses(
+    files: &[crate::parse::ParsedFile],
+    arms: &mut MatchArms,
+    rich: &Site,
+    lean: &Site,
+    delta: &[String],
+) -> bool {
+    let quiet = arms
+        .file(files, &lean.file)
+        .by_line
+        .get(&lean.line)
+        .is_some_and(|m| m.rest_is_nothing);
+    if !quiet {
+        return false;
+    }
+    let name = fn_name(rich).to_string();
+    let file = arms.file(files, &rich.file);
+    let Some(m) = file.by_line.get(&rich.line) else {
+        return false;
+    };
+    let mut recursing: Vec<&String> = Vec::new();
+    let mut leaves: Vec<&String> = Vec::new();
+    for arm in &m.arms {
+        let Some(vs) = &arm.variants else { continue };
+        if file.reaches(&arm.reaches, &name) {
+            recursing.extend(vs);
+        } else {
+            leaves.extend(vs);
+        }
+    }
+    !recursing.is_empty()
+        && lean.variants.iter().all(|v| recursing.contains(&v))
+        && delta
+            .iter()
+            .all(|v| leaves.contains(&v) && !recursing.contains(&v))
+}
+
+/// Is `lean` a relation between two values (see [`MatchInfo`])? Its catch-all
+/// answers for every pair it does not name, so it misses nothing
+/// (FIELD_REPORTS 2026-12-11 #96).
+fn is_relation_site(files: &[crate::parse::ParsedFile], arms: &mut MatchArms, lean: &Site) -> bool {
+    arms.file(files, &lean.file)
+        .by_line
+        .get(&lean.line)
+        .is_some_and(|m| m.relation)
 }
 
 /// Order pairs loudest-first, with a stable tiebreak so two runs agree.

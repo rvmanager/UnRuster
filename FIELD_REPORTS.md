@@ -2243,3 +2243,99 @@ String`: a certbot command for a lineage and its domains, a dnf `baseurl` list f
 - **Why it is wrong:** whether `cmd_describe` checks anything did not change: its body, its callee and that callee's body are the same. The call names its callee by a full path, so a method `describe` on another type cannot be what it calls. It looks as if `cmd_describe` was counted as checked through its callee (`query::describe::describe` has guards), and that a second item of the same last name makes the callee ambiguous, after which the credit is dropped. A full path should resolve to the one item it names; and a row should not appear in a file nobody touched because another module gained a method. (In substance the function has nothing to check either: it takes no argument that can be wrong and prints the loaded fleet.)
 - **Waived meanwhile:** the `--suggest-waivers` line above `cmd_describe` in `vpsmanager/src/cli.rs`, reason `unruster FIELD_REPORTS 2026-12-10 #94`. The method that set it off is `forbid::Present::describe` (vpsmanager N56).
 - **Resolution (0.1.125):** as the report guessed. A fn is credited with a callee's check when the callee is named in its own scope or when *every* fn of the callee's last name validates, and the call was recorded by last name alone. A second `describe` (`forbid::Present::describe`) that validates nothing made the name ambiguous, and the credit went. A call written as a path of two or more segments (`crate::`, `self::`, `super::` stripped) is now also kept as that path, and resolves to the one fn whose path it ends on, by whole segments, with a package's hyphens read as underscores. That fn's check credits the caller whatever else shares its last name. A path to a fn that checks nothing credits nothing. On vpsmanager with waivers ignored, `validation-drift --min-score 0.55` goes from 1 unchecked sibling (`cmd_describe`) to 0. Test: `validation_drift_credits_a_check_reached_through_a_full_path`. Found while checking the release on other repositories: once siblings are credited, an unchecked one stands out more and scores higher, and KeyMoot's `Accounts::record_age_check_impl` rose from 0.63 to a gating 0.72. It does check its input, in a `match` arm (`AgeCheckMethod::Unspecified => return Err(…)`), which was never read as a guard. Such an arm now counts, except an `Err(e)`/`None` arm that hands a failure on (test `validation_drift_counts_a_match_arm_that_refuses_as_a_guard`).
+
+### 2026-12-11 #95 — divergence (`scope`): the step function of a path through a tree is paired with the recursive walker that builds the paths, and gates at 0.45 for not handling the walker's leaf variant (`FuncCall`) — pg_vitess   [fixed in 0.1.126]
+
+- **Version:** `unruster 0.1.125`
+- **Command:** `unruster audit --gating-only`, from `~/projects/pg_vitess`
+- **Row:** `divergence	Node	0.45	scope	FuncCall	crates::plan::merge::grouped::child	crates/plan/src/merge/grouped.rs:726	crates::plan::merge::grouped::Planner::router [4/223]	crates/plan/src/merge/grouped.rs:453`
+- **Code:** `crates/plan/src/merge/grouped.rs`, in short:
+
+  ```rust
+  impl Planner<'_> {
+      /// The router's expression for `node`, at `spot` (a root and a path of steps).
+      fn router(&mut self, node: &Node, spot: &Spot) -> Result<Ex, Rejection> {
+          match node {
+              // A leaf: an aggregate ends the path, its spot is the call itself.
+              Node::FuncCall(f) => match call(f, self.schema()) {
+                  Call::Ours(how) => Ok(Ex::Column(self.aggregate(f, how, spot, None))),
+                  …
+              },
+              Node::A_Expr(e) => self.operator(e, spot), // recurses with spot.child(0|1|1+i)
+              Node::BoolExpr(b) => { /* self.router(arg, &spot.child(i)) for each arg */ }
+              Node::NullTest(t) if !t.argisrow => { /* self.router(arg, &spot.child(0)) */ }
+              _ => Err(Rejection::Expression),
+          }
+      }
+  }
+
+  /// The child of a node a step of a `Spot` goes to.
+  fn child(node: &Node, step: usize) -> Option<&Node> {
+      match node {
+          Node::A_Expr(e) => …,
+          Node::BoolExpr(b) => b.args.get(step)?.as_ref(),
+          Node::NullTest(t) if step == 0 => t.arg.as_ref(),
+          _ => None,
+      }
+  }
+
+  fn descend<'n>(mut node: &'n Node, path: &[usize]) -> Option<&'n Node> {
+      for &step in path { node = child(node, step)?; }
+      Some(node)
+  }
+  ```
+
+- **Why it is wrong:** `child` follows, in another execution's tree, the paths that
+  `router` recorded; a path gains a step only where `router` recurses (`spot.child(…)`
+  in the `A_Expr`, `BoolExpr` and `NullTest` arms, the first through `operator`), and
+  those are exactly the variants `child` handles. The `FuncCall` arm is a leaf: it
+  recurses into nothing, so no path ever steps through a function call, and `child` has
+  nothing to do for one. The two share no name word (`child` and `router`), one is a
+  free accessor returning `Option<&Node>`, the other a method returning
+  `Result<Ex, Rejection>`; only the module pairs them. A checkable rule: when the lean
+  side's variants are exactly those on which the rich side recurses (its arms that call
+  the rich fn again, directly or through a callee such as `operator`), and the variant
+  the lean side lacks is an arm that does not recurse, the lean side is the rich side's
+  step function, not its twin; skip the pair, or at least do not gate.
+- **Waived meanwhile:** `// unruster: ok(divergence/Node::FuncCall) 2026-12-11 — a path steps only where router recurses; a FuncCall ends it — unruster FIELD_REPORTS 2026-12-11 #95`, above `child`'s match (`crates/plan/src/merge/grouped.rs`).
+- **Resolution (0.1.126):** the rule the report proposes, with one condition added. A pair is skipped when the rich side's match is in a fn that recurses: every variant the lean side handles is in an arm that reaches the rich fn again, and every variant it lacks is in an arm that does not. The arm may reach it directly or through fns of the same file (`router` → `operator` → `operand` → `router`). Only calls into the file's own code are followed: a free fn by its bare name or through `Self::`/`self::`/`super::`, and a method on `self`. Following any method name made `digits.parse()` reach `within` through a test helper named `parse`. The added condition: the lean side's catch-all must do nothing (`_ => None`, `_ => {}`, `false`, `Vec::new()`, `Ok(())`). Without it, a recursive `display` that recurses where `eval` does but prints the leaves it forgot by a catch-all would be skipped too, and that is a real miss. Across 15 repositories, pg_vitess's `child` pair goes, and so does its `defer_stores`/`assigns_result` pair, waived on 2026-12-07 for this reason, so that waiver lists as orphaned. Also gone are four advisory pairs of the same shape (`children`, the `cdecl` readers) scored 0.03–0.25. Nothing else moves. Test: `divergence_skips_the_step_function_of_a_recursive_walker`.
+
+### 2026-12-11 #96 — divergence (`scope`): a relation between two variants (`stands_for(flying, wanted)`, whose explicit arms pair a force form with its gentle form and whose catch-all compares by equality) is paired with a `matches!` predicate of the same module, and gates at 0.48 for not naming a variant the predicate lists that has no force form — fleetpicket   [fixed in 0.1.126]
+
+- **Version:** `unruster 0.1.125`
+- **Command:** `unruster audit --gating-only`, from `~/projects/fleetpicket`
+- **Row:** `divergence	HostAct	0.48	scope	RemoveReadOnly	crates::core::sentry::stands_for	crates/core/src/sentry.rs:200	crates::core::sentry::takes_down [5/18]	crates/core/src/sentry.rs:172`
+- **Code:** `crates/core/src/sentry.rs`, in short:
+
+  ```rust
+  /// Whether a request takes something of a service down.
+  fn takes_down(act: &HostAct) -> bool {
+      matches!(act, HostAct::Stop(_) | HostAct::Kill(_) | HostAct::RemoveAddress(_)
+          | HostAct::DropAddress(_) | HostAct::RemoveReadOnly(_))
+  }
+
+  /// Whether a request that is under way does what `wanted` asks, or more:
+  /// the same request, or its form by force.
+  fn stands_for(flying: &HostAct, wanted: &HostAct) -> bool {
+      match (flying, wanted) {
+          (HostAct::Kill(flying), HostAct::Stop(wanted))
+          | (HostAct::DropAddress(flying), HostAct::RemoveAddress(wanted)) => flying == wanted,
+          _ => flying == wanted,
+      }
+  }
+  ```
+
+- **Why it is wrong:** `stands_for` is a relation on two requests: its explicit arms
+  are the pairs (force form, gentle form) of different variants, and its catch-all
+  `_ => flying == wanted` is no rejection but the whole answer for every request that
+  has no force form, `RemoveReadOnly` among them (the read-only address is under no
+  watchdog, so its removal is asked again as it is; `insisting` returns it unchanged).
+  The row appeared only when `RemoveReadOnly` joined `takes_down`: it says a variant
+  is missing from a function whose catch-all handles it correctly. A checkable rule:
+  a match on a tuple whose explicit arms each name two *different* variants is a
+  relation between them, and a catch-all that compares the scrutinees for equality
+  (or returns a value computed from both) handles the rest; such a function is not
+  the lean side of a `scope` pair with a single-value predicate.
+- **Waived meanwhile:** the line `--suggest-waivers` printed, above
+  `crates/core/src/sentry.rs:200`.
+- **Resolution (0.1.126):** the rule the report proposes. A lean side whose match is on a pair `(a, b)` is skipped when every explicit arm names two *different* variants, one per side (`(Kill(f), Stop(w))`, or an `|` of such pairs), and an unguarded catch-all reads both `a` and `b` (`_ => flying == wanted`). A tuple match whose catch-all does not read both (`_ => false`) is no relation and stays a pair. On fleetpicket the `stands_for` row is gone and nothing else moves. Test: `divergence_skips_a_relation_between_two_variants`.

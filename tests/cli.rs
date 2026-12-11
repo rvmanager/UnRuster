@@ -18528,3 +18528,97 @@ fn validation_drift_counts_a_match_arm_that_refuses_as_a_guard() {
         "{text}"
     );
 }
+
+/// FIELD_REPORTS 2026-12-11 #95: the step function of a recursive walker
+/// handles exactly the variants the walker recurses on (here through a
+/// helper) and does nothing for the rest; the walker's leaf is not missing
+/// from it. A lean side whose catch-all does something stays a pair.
+#[test]
+fn divergence_skips_the_step_function_of_a_recursive_walker() {
+    let (dir, cache) = scratch_cached("div-step-fn");
+    std::fs::write(
+        dir.join("src/lib.rs"),
+        "pub enum Node { Call(u8), Op(Box<Node>), Not(Box<Node>), Test(Box<Node>), Lit, Star, Col }\n\
+         pub struct W;\n\
+         impl W {\n\
+           fn walk(&mut self, n: &Node, at: usize) -> Option<u8> {\n\
+             match n {\n\
+               Node::Call(x) => Some(*x),\n\
+               Node::Op(i) => self.op(i, at),\n\
+               Node::Not(i) => self.walk(i, at + 1),\n\
+               Node::Test(i) => self.walk(i, at + 2),\n\
+               _ => None,\n\
+             }\n\
+           }\n\
+           fn op(&mut self, n: &Node, at: usize) -> Option<u8> { self.walk(n, at + 3) }\n\
+         }\n\
+         fn child(n: &Node) -> Option<&Node> {\n\
+           match n {\n\
+             Node::Op(i) => Some(i),\n\
+             Node::Not(i) => Some(i),\n\
+             Node::Test(i) => Some(i),\n\
+             _ => None,\n\
+           }\n\
+         }\n\
+         fn show(n: &Node) -> String {\n\
+           match n {\n\
+             Node::Op(i) => show(i),\n\
+             Node::Not(i) => show(i),\n\
+             Node::Test(i) => show(i),\n\
+             _ => String::from(\"?\"),\n\
+           }\n\
+         }\n\
+         pub fn use_all(n: &Node) -> usize { child(n).map_or(0, |_| 1) + show(n).len() }\n",
+    )
+    .unwrap();
+    let text = run_in(
+        &dir,
+        &cache,
+        &["divergence", "--min-score", "0", "--top", "0"],
+    );
+    let rows = rows_of(text.as_bytes());
+    assert!(!rows.iter().any(|r| r.contains("\tchild\t")), "{text}");
+    assert!(rows.iter().any(|r| r.contains("\tshow\t")), "{text}");
+}
+
+/// FIELD_REPORTS 2026-12-11 #96: a `match (a, b)` whose explicit arms pair
+/// two different variants and whose catch-all compares `a` and `b` is a
+/// relation: it misses no variant a one-value predicate names. A tuple match
+/// whose catch-all rejects (`_ => false`) is no relation and stays a pair.
+#[test]
+fn divergence_skips_a_relation_between_two_variants() {
+    let (dir, cache) = scratch_cached("div-relation");
+    std::fs::write(
+        dir.join("src/lib.rs"),
+        "#[derive(PartialEq)]\n\
+         pub enum Act { Stop(u8), Kill(u8), Remove(u8), Drop(u8), RemoveRo(u8), Start(u8), Up(u8) }\n\
+         fn takes_down(a: &Act) -> bool {\n\
+           matches!(a, Act::Stop(_) | Act::Kill(_) | Act::Remove(_) | Act::Drop(_) | Act::RemoveRo(_))\n\
+         }\n\
+         fn stands_for(flying: &Act, wanted: &Act) -> bool {\n\
+           match (flying, wanted) {\n\
+             (Act::Kill(f), Act::Stop(w)) | (Act::Drop(f), Act::Remove(w)) => f == w,\n\
+             _ => flying == wanted,\n\
+           }\n\
+         }\n\
+         fn takes_down_pair(a: &Act, b: &Act) -> bool {\n\
+           match (a, b) {\n\
+             (Act::Kill(_), Act::Stop(_)) | (Act::Drop(_), Act::Remove(_)) => true,\n\
+             _ => false,\n\
+           }\n\
+         }\n\
+         pub fn use_all(a: &Act) -> bool { takes_down(a) && stands_for(a, a) && takes_down_pair(a, a) }\n",
+    )
+    .unwrap();
+    let text = run_in(
+        &dir,
+        &cache,
+        &["divergence", "--min-score", "0", "--top", "0"],
+    );
+    let rows = rows_of(text.as_bytes());
+    assert!(!rows.iter().any(|r| r.contains("\tstands_for\t")), "{text}");
+    assert!(
+        rows.iter().any(|r| r.contains("\ttakes_down_pair\t")),
+        "{text}"
+    );
+}
