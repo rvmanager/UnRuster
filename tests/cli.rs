@@ -18622,3 +18622,210 @@ fn divergence_skips_a_relation_between_two_variants() {
         "{text}"
     );
 }
+
+/// FIELD_REPORTS 2026-12-12 #97: `Self` in a signature is the impl's own
+/// type, so two types' `from_pem` constructors are no shared interface; a
+/// `self`-taking method returning `Self` does not join receiver-less
+/// constructors. Two constructors of one type still cluster.
+#[test]
+fn concepts_reads_self_as_the_impls_own_type() {
+    let (dir, cache) = scratch_cached("concepts-self-type");
+    std::fs::write(
+        dir.join("src/lib.rs"),
+        "pub struct KeyFormat;\n\
+         pub mod dkim { pub struct DkimKey(usize); impl DkimKey {\n\
+           pub fn from_pem(pem: &str) -> Result<Self, super::KeyFormat> { Ok(Self(pem.len())) } } }\n\
+         pub mod tls { pub struct Roots(usize); impl Roots {\n\
+           pub fn from_pem(pem: &str) -> Result<Self, super::KeyFormat> { Ok(Self(pem.len() + 1)) }\n\
+           pub fn webpki_plus_pem(pem: &str) -> Result<Self, super::KeyFormat> { Ok(Self(pem.len() + 2)) }\n\
+           pub fn with_pem(self, pem: &str) -> Result<Self, super::KeyFormat> { Ok(Self(self.0 + pem.len())) }\n\
+         } }\n",
+    )
+    .unwrap();
+    let text = run_in(&dir, &cache, &["concepts", "--top", "0"]);
+    let pem: Vec<String> = rows_of(text.as_bytes())
+        .into_iter()
+        .filter(|r| r.starts_with("signature") && r.contains("\tpem\t"))
+        .collect();
+    assert!(!pem.iter().any(|r| r.contains("dkim::DkimKey")), "{text}");
+    assert!(!pem.iter().any(|r| r.contains("with_pem")), "{text}");
+    assert!(
+        pem.iter()
+            .any(|r| r.contains("tls::Roots::from_pem") && r.contains("webpki_plus_pem")),
+        "{text}"
+    );
+}
+
+/// FIELD_REPORTS 2026-12-12 #98: the Result `.ok()` drops is the outermost
+/// call's; a sync `parse()` decodes text in hand, whatever fetched the text
+/// (`form.get("m")`) further up the chain.
+#[test]
+fn error_swallows_rates_a_parse_by_the_parse_not_its_receiver_chain() {
+    let (dir, cache) = scratch_cached("swallow-parse-chain");
+    std::fs::write(
+        dir.join("src/lib.rs"),
+        "pub struct Form(Vec<(String, String)>);\n\
+         impl Form {\n\
+           pub fn get(&self, name: &str) -> &str {\n\
+             self.0.iter().find(|(n, _)| n == name).map_or(\"\", |(_, v)| v.as_str())\n\
+           }\n\
+         }\n\
+         pub fn minutes_of(form: &Form) -> Result<i64, String> {\n\
+           let m: i64 = form.get(\"m\").trim().parse().ok().filter(|m| *m > 0).ok_or(\"no\")?;\n\
+           Ok(m)\n\
+         }\n",
+    )
+    .unwrap();
+    let text = run_in(&dir, &cache, &["error-swallows"]);
+    let row = rows_of(text.as_bytes())
+        .into_iter()
+        .find(|r| r.contains("minutes_of"))
+        .unwrap_or_else(|| panic!("{text}"))
+        .to_string();
+    assert!(row.contains("\tdecode\t"), "{row}");
+}
+
+/// FIELD_REPORTS 2026-12-12 #99: a Result whose `Err` the fn read one
+/// statement up (`r.as_ref().err().map(…)`) is not swallowed by a later
+/// fallback unwrap of it; without the earlier look it still gates.
+#[test]
+fn error_swallows_spares_a_fallback_after_the_error_was_read() {
+    let (dir, cache) = scratch_cached("swallow-inspected");
+    std::fs::write(
+        dir.join("src/lib.rs"),
+        "pub struct Roots;\n\
+         impl Roots {\n\
+           pub fn from_pem_file(p: &str) -> Result<Roots, std::io::Error> { std::fs::read(p).map(|_| Roots) }\n\
+           pub fn webpki() -> Roots { Roots }\n\
+         }\n\
+         pub struct Client { pub roots: Roots, pub refused: Option<String> }\n\
+         pub fn with_bundle(bundle: &str) -> Client {\n\
+           let roots = Roots::from_pem_file(bundle);\n\
+           let refused = roots.as_ref().err().map(|_| format!(\"bad {bundle}\"));\n\
+           let roots = roots.unwrap_or_else(|_| Roots::webpki());\n\
+           Client { roots, refused }\n\
+         }\n\
+         pub fn without_look(bundle: &str) -> Client {\n\
+           let roots = Roots::from_pem_file(bundle);\n\
+           let roots = roots.unwrap_or_else(|_| Roots::webpki());\n\
+           Client { roots, refused: None }\n\
+         }\n\
+         pub fn counted(rs: Vec<Result<u8, std::io::Error>>) -> Vec<u8> {\n\
+           let failed = rs.iter().filter(|r| r.is_err()).count();\n\
+           let _ = failed;\n\
+           rs.into_iter().map(|r| r.unwrap_or_default()).collect()\n\
+         }\n",
+    )
+    .unwrap();
+    // Two closures' `r` are two bindings: the second is not looked at.
+    let rows = run_in(&dir, &cache, &["error-swallows"]);
+    assert!(
+        rows.lines()
+            .any(|l| l.starts_with(".unwrap_or_default\t0.45\t") && l.contains("\tcounted\t")),
+        "{rows}"
+    );
+    let out = run_in(&dir, &cache, &["audit", "--gating-only"]);
+    let swallows: Vec<&str> = out
+        .lines()
+        .filter(|l| l.starts_with("error-swallows\t"))
+        .collect();
+    assert!(
+        !swallows.iter().any(|l| l.contains("\twith_bundle\t")),
+        "{out}"
+    );
+    assert!(
+        swallows.iter().any(|l| l.contains("\twithout_look\t")),
+        "{out}"
+    );
+}
+
+/// FIELD_REPORTS 2026-12-12 #100: a `.map_err(|_| …)` whose Result goes back
+/// to the caller (the fn's tail, or under `?`) replaces only the cause; a
+/// write failing there does not gate. Kept instead of returned, it does.
+#[test]
+fn error_swallows_does_not_gate_a_returned_map_err_on_a_write() {
+    let (dir, cache) = scratch_cached("swallow-returned-map-err");
+    std::fs::write(
+        dir.join("src/lib.rs"),
+        "use std::io::Write;\n\
+         pub struct CurlError(u32, &'static str);\n\
+         pub struct Xfer { file: std::fs::File, last: Option<CurlError> }\n\
+         impl Xfer {\n\
+           pub fn write(&mut self, bytes: &[u8]) -> Result<(), CurlError> {\n\
+             self.file.write_all(bytes).map_err(|_| CurlError(23, \"Failure writing output\"))\n\
+           }\n\
+           pub fn write_q(&mut self, bytes: &[u8]) -> Result<usize, CurlError> {\n\
+             self.file.write_all(bytes).map_err(|_| CurlError(23, \"Failure\"))?;\n\
+             Ok(bytes.len())\n\
+           }\n\
+           pub fn write_kept(&mut self, bytes: &[u8]) {\n\
+             let r = self.file.write_all(bytes).map_err(|_| CurlError(23, \"Failure\"));\n\
+             self.last = r.err();\n\
+           }\n\
+         }\n",
+    )
+    .unwrap();
+    let out = run_in(&dir, &cache, &["audit", "--gating-only"]);
+    let swallows: Vec<&str> = out
+        .lines()
+        .filter(|l| l.starts_with("error-swallows\t"))
+        .collect();
+    assert!(
+        !swallows.iter().any(|l| l.contains("\tXfer::write\t")),
+        "{out}"
+    );
+    assert!(
+        !swallows.iter().any(|l| l.contains("\tXfer::write_q\t")),
+        "{out}"
+    );
+    assert!(
+        swallows.iter().any(|l| l.contains("\tXfer::write_kept\t")),
+        "{out}"
+    );
+}
+
+/// FIELD_REPORTS 2026-12-13 #101: two short constructors of different types,
+/// each binding one shared helper to its own constants and building its own
+/// `Self`, are listed but do not gate as near-clones.
+#[test]
+fn near_clones_ranks_down_constructors_of_different_types() {
+    let (dir, cache) = scratch_cached("near-own-constructors");
+    let put = |p: &str, src: &str| {
+        let path = dir.join(p);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, src).unwrap();
+    };
+    put("src/lib.rs", "pub mod font;\n");
+    put(
+        "src/font/mod.rs",
+        "pub mod kern;\npub mod liga;\npub mod otl;\n#[derive(Debug)]\npub struct FontError;\n",
+    );
+    put(
+        "src/font/otl.rs",
+        "use std::ops::Range;\npub const PAIR: u16 = 2;\npub const LIGATURE: u16 = 4;\npub const EXTENSION: u16 = 9;\n\
+         pub fn feature_subtables(data: &[u8], at: Range<usize>, tag: &[u8; 4], kind: u16, ext: u16) -> Result<Vec<usize>, super::FontError> {\n\
+           Ok(vec![data.len() + at.len() + tag.len() + usize::from(kind + ext)])\n}\n",
+    );
+    for (file, ty, arg, tag, kind) in [
+        ("kern", "Kerning", "gpos", "kern", "PAIR"),
+        ("liga", "Ligatures", "gsub", "ccmp", "LIGATURE"),
+    ] {
+        put(
+            &format!("src/font/{file}.rs"),
+            &format!(
+                "use super::otl::{{self, EXTENSION, {kind}}};\nuse super::FontError;\nuse std::ops::Range;\n\
+                 pub struct {ty} {{ pub lookups: Vec<usize> }}\n\
+                 impl {ty} {{\n\
+                   pub fn parse(data: &[u8], {arg}: Range<usize>) -> Result<Self, FontError> {{\n\
+                     let lookups = otl::feature_subtables(data, {arg}, b\"{tag}\", {kind}, EXTENSION)?;\n\
+                     Ok(Self {{ lookups }})\n\
+                   }}\n\
+                 }}\n"
+            ),
+        );
+    }
+    let listed = run_in(&dir, &cache, &["near-clones"]);
+    assert!(listed.contains("Kerning::parse"), "{listed}");
+    let gating = run_in(&dir, &cache, &["audit", "--gating-only"]);
+    assert!(!gating.contains("near-clones\t"), "{gating}");
+}

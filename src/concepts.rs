@@ -1091,6 +1091,34 @@ fn is_app_entry(i: &ItemFact, params: &[String], ret: &str) -> bool {
             || (i.name == "App" && params.is_empty()))
 }
 
+/// A signature with `Self` spelled as the type of the impl the fn is in
+/// (`tls::Roots` for `tls::Roots::from_pem`); unchanged outside an impl.
+fn resolve_self(sig: &str, qpath: &str) -> String {
+    let Some((owner, _)) = qpath.rsplit_once("::") else {
+        return sig.to_string();
+    };
+    let mut out = String::with_capacity(sig.len());
+    let mut word = String::new();
+    let flush = |word: &mut String, out: &mut String| {
+        if word == "Self" {
+            out.push_str(owner);
+        } else {
+            out.push_str(word);
+        }
+        word.clear();
+    };
+    for ch in sig.chars() {
+        if ch.is_alphanumeric() || ch == '_' {
+            word.push(ch);
+        } else {
+            flush(&mut word, &mut out);
+            out.push(ch);
+        }
+    }
+    flush(&mut word, &mut out);
+    out
+}
+
 /// The same operation, written twice, over the same types.
 ///
 /// This is the shape `clones` cannot see. `clones` groups on the body, and two
@@ -1132,7 +1160,12 @@ fn signature_clusters<'a>(c: &'a Corpus) -> Vec<Cluster<'a>> {
         if i.in_trait_impl {
             continue;
         }
-        let Shape::Signature { params, ret, .. } = &i.shape else {
+        let Shape::Signature {
+            params,
+            ret,
+            has_self,
+        } = &i.shape
+        else {
             continue;
         };
         // A no-argument fn returning unit is a shape shared by every `main`,
@@ -1167,8 +1200,21 @@ fn signature_clusters<'a>(c: &'a Corpus) -> Vec<Cluster<'a>> {
         }
         eligible.push(words_of(&i.name));
         let sig = format!("({}) -> {}", params.join(", "), ret);
+        // `Self` is the impl's own type: `DkimKey::from_pem` and
+        // `Roots::from_pem`, both `(&str) -> Result<Self, KeyFormat>`, build
+        // different things and share a name, not an interface. And a method
+        // taking `self` is not the receiver-less constructor beside it
+        // (FIELD_REPORTS 2026-12-12 #97). Only where the signature names
+        // `Self`: elsewhere a method and a free fn of one shape have always
+        // been compared, and splitting them re-weighs every such cluster.
+        let resolved = resolve_self(&sig, &i.qpath);
+        let key = if *has_self && resolved != sig {
+            format!("self, {resolved}")
+        } else {
+            resolved
+        };
         by_sig
-            .entry(types.qualify(&sig, &i.file))
+            .entry(types.qualify(&key, &i.file))
             .or_insert((sig, Vec::new()))
             .1
             .push(i);

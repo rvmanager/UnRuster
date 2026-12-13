@@ -2339,3 +2339,149 @@ String`: a certbot command for a lineage and its domains, a dnf `baseurl` list f
 - **Waived meanwhile:** the line `--suggest-waivers` printed, above
   `crates/core/src/sentry.rs:200`.
 - **Resolution (0.1.126):** the rule the report proposes. A lean side whose match is on a pair `(a, b)` is skipped when every explicit arm names two *different* variants, one per side (`(Kill(f), Stop(w))`, or an `|` of such pairs), and an unguarded catch-all reads both `a` and `b` (`_ => flying == wanted`). A tuple match whose catch-all does not read both (`_ => false`) is no relation and stays a pair. On fleetpicket the `stands_for` row is gone and nothing else moves. Test: `divergence_skips_a_relation_between_two_variants`.
+
+### 2026-12-12 #97 — concepts (`signature`): inherent constructors returning `Self` on different types (`DkimKey::from_pem`, `Roots::from_pem`), plus `Roots`' own `with_pem` and `webpki_plus_pem`, gate at 0.76 as one concept declared four times — fleetcrypt   [fixed in 0.1.127]
+
+- **Version:** `unruster 0.1.126`
+- **Command:** `unruster audit --gating-only`, from `~/projects/fleetcrypt`
+- **Row:** `concepts	signature	0.76	4	pem	(&str) -> Result<Self, KeyFormat>	src/dkim.rs:44	dkim::DkimKey::from_pem	duplicate	tls::Roots::from_pem src/tls.rs:82  tls::Roots::with_pem src/tls.rs:115  tls::Roots::webpki_plus_pem src/tls.rs:128`
+- **Code:** fleetcrypt `src/dkim.rs:44` and `src/tls.rs:82-130`, reduced:
+  ```rust
+  pub mod dkim { pub struct DkimKey; impl DkimKey {
+      pub fn from_pem(pem: &str) -> Result<Self, KeyFormat> { … } } }   // an RSA private key
+  pub mod tls { pub struct Roots; impl Roots {
+      pub fn from_pem(pem: &str) -> Result<Self, KeyFormat> { … }        // CA certificates only
+      pub fn webpki_plus_pem(pem: &str) -> Result<Self, KeyFormat> { … } // Mozilla roots + CAs
+      pub fn with_pem(self, pem: &str) -> Result<Self, KeyFormat> { … }  // adds CAs to self
+  } }
+  ```
+- **Why it is wrong:** `Self` is a different type in each module, so the two `from_pem` share a
+  name, not an interface: one parses a private key, the other CA certificates, and no trait or
+  canonical home could serve both. Within `Roots` the three are three constructors of one type
+  with different trust (bundle only, Mozilla plus, added to existing); `with_pem` also takes
+  `self`, which the cluster drops. `from_<format>` on a type's inherent impl is Rust constructor
+  vocabulary, as `from_str`/`from_bytes` are. The row became gating only when a second type
+  gained `from_pem` (fleetcrypt v0.8.0); before that the same three `Roots` functions did not
+  gate. Suggest: a `signature` cluster whose members return `Self` of different types is not one
+  concept, and `self`-taking methods do not join receiver-less ones.
+- **Waived meanwhile:** `// unruster: ok(concepts/signature:pem) 2026-12-12 — unruster FIELD_REPORTS 2026-12-12 #97` above `src/dkim.rs:44` in fleetcrypt.
+- **Resolution (0.1.127):** the signature key now spells `Self` as the impl's own type (`tls::Roots`, `dkim::DkimKey`), so the two `from_pem` constructors fall into different clusters. Where the signature names `Self`, a method taking `self` keys apart from receiver-less fns, so `with_pem` leaves the cluster too. The receiver split is limited to `Self` signatures on purpose: applied to every signature, it shrank populations and moved unrelated clusters (in this repository, `(&str, &str) -> bool` went from 0.36 taxonomy to 0.61 duplicate). On fleetcrypt the #97 row goes, and so does a 0.66 `CmsSigner::from_pem` pairing of the same kind. `Roots::from_pem` / `webpki_plus_pem`, two constructors of one type, stay as an advisory 0.58 row. Elsewhere only KeyMoot moves: an advisory `() -> Self` row, 0.53 → 0.55. Test: `concepts_reads_self_as_the_impls_own_type`.
+
+### 2026-12-12 #98 — error-swallows: a `.parse().ok()` on text taken from a method named `get` (a form's field) is rated `io` 0.55 and gates, though the dropped Result is the parse's — HuugeSched   [fixed in 0.1.127]
+
+- **Version:** unruster 0.1.126
+- **Command:** `unruster audit --gating-only`, from the repository root (`~/projects/HuugeSched`)
+- **Row:** `error-swallows	.ok	0.55	io	setup::read_choices	src/setup/mod.rs:508` (and `:547`, the same shape)
+- **Code:** reproduced in a crate of its own; only the receiver chain differs between the two functions:
+
+  ```rust
+  pub struct Form(Vec<(String, String)>);
+  impl Form {
+      pub fn get(&self, name: &str) -> &str {
+          self.0.iter().find(|(n, _)| n == name).map_or("", |(_, v)| v.as_str())
+      }
+  }
+  // .ok	0.55	io	— gates
+  pub fn minutes_of(form: &Form) -> Result<i64, String> {
+      let m: i64 = form.get("m").trim().parse().ok().filter(|m| *m > 0).ok_or("not minutes")?;
+      Ok(m)
+  }
+  // .ok	0.25	decode	— advisory
+  pub fn minutes_in(form: &Form) -> Result<i64, String> {
+      let text = form.get("m");
+      let m: i64 = text.trim().parse().ok().filter(|m| *m > 0).ok_or("not minutes")?;
+      Ok(m)
+  }
+  ```
+
+- **Why it is wrong:** the Result that `.ok()` drops is `str::parse`'s, a decode of text already in
+  hand; `form.get` returns a `&str`, not a Result, and fetches nothing. The effect seems to be taken
+  from a method named `get` anywhere in the receiver chain (a fetch, as `reqwest`'s), not from the
+  call whose Result is discarded. Binding the field first (`minutes_in`) gives `decode` 0.25, so the
+  same code gates or not with the line break. The failure is not swallowed either: `.ok_or(…)?`
+  returns the setup page's error message.
+- **Waived meanwhile:** the lines `--suggest-waivers` prints, above `src/setup/mod.rs:508` and `:547`,
+  reason naming this report.
+- **Resolution (0.1.127):** as the report reads it: the effect was taken from any IO verb in the chain, and `get` with an argument is not the zero-argument accessor that is exempt. The Result dropped is the outermost call's. When that call is a sync decode method (`parse`, `from_str`, `try_into`, …, nothing awaited), its receiver is the text it decodes, not a Result, so the effect is `decode` whatever came before. `minutes_of` now rates `decode` 0.25, like `minutes_in`. Test: `error_swallows_rates_a_parse_by_the_parse_not_its_receiver_chain`.
+
+### 2026-12-12 #99 — error-swallows (`.unwrap_or_else`): a Result whose error was already turned into the function's failure one statement earlier (`r.as_ref().err().map(…)`) gates at 0.65 when the same Result is then unwrapped with a fallback — rdnf5   [fixed in 0.1.127]
+
+- **Version:** `unruster 0.1.126`
+- **Command:** `unruster audit --gating-only`, from `~/projects/rdnf5`
+- **Row:** `error-swallows	.unwrap_or_else	0.65	unknown	crates::rdnf-repo::transfer::Client::with_bundle	crates/rdnf-repo/src/transfer.rs:294`
+- **Code:** `crates/rdnf-repo/src/transfer.rs:280-294`, reduced:
+
+  ```rust
+  let roots = Roots::from_pem_file(bundle);
+  let https_refused = unsupported.or_else(|| {
+      roots.as_ref().err().map(|_| CurlError::new(77, format!("error setting certificate file: {}", bundle.display())))
+  });
+  // only so the client can be built for http; https is refused above
+  let roots = roots.unwrap_or_else(|_| Roots::webpki());
+  ```
+
+- **Why it is wrong:** the error is not swallowed: the statement before reads the same `roots` by
+  reference and turns its `Err` into `https_refused`, which every `https` transfer returns (curl's
+  77, which librepo treats as fatal). The `unwrap_or_else` only supplies a value the refused path
+  never uses. A Result inspected with `.as_ref().err()` / `.is_err()` / `if let Err` earlier in
+  the same function, its error used, should not make a later fallback unwrap of it a swallow.
+- **Waived meanwhile:** the line `--suggest-waivers` prints, above `crates/rdnf-repo/src/transfer.rs:294`, reason naming this report.
+- **Resolution (0.1.127):** the rule proposed. Each fn body is scanned for the locals whose `Err` it looks at: `r.is_err()`, `r.as_ref().err()`, `r.as_ref().is_err()`, `if let Err(..) = &r` / `r.as_ref()`, `match &r { Err(..) => … }`. A later `.unwrap_or_else` / `.unwrap_or_default` / `.unwrap_or` of the same plain local is benign, family `inspected-before`. The same fallback with no earlier look still gates. A look on a closure's own parameter does not count, since two closures' `r` are two bindings: Sonzor's `.filter(|r| r.is_err())` followed by `.map(|r| r.unwrap_or_default())` stays a row. A closure reading an outer local does count; here `roots.as_ref().err()` is inside `or_else(|| …)`. Test: `error_swallows_spares_a_fallback_after_the_error_was_read`.
+
+### 2026-12-12 #100 — error-swallows (`.map_err(|_|)`, `mutation`): a failed write mapped to the domain's own fixed failure and returned with `?`-able `Err` gates at 0.65, though nothing is swallowed and the reference (curl's write callback) reports the same fixed text — rdnf5   [fixed in 0.1.127]
+
+- **Version:** `unruster 0.1.126`
+- **Command:** `unruster audit --gating-only`, from `~/projects/rdnf5`
+- **Row:** `error-swallows	.map_err(|_|)	0.65	mutation	crates::rdnf-repo::transfer::Xfer::write	crates/rdnf-repo/src/transfer.rs:637`
+- **Code:** `crates/rdnf-repo/src/transfer.rs:634-638`:
+
+  ```rust
+  /// `lr_writecb`: everything written, or curl's write error.
+  fn write(&mut self, bytes: &[u8]) -> Result<(), CurlError> {
+      self.file
+          .write_all(bytes)
+          .map_err(|_| CurlError::new(code::WRITE_ERROR, "Failure writing output to destination"))
+  }
+  ```
+
+- **Why it is wrong:** the failure propagates: the function returns it as curl's `CURLE_WRITE_ERROR`
+  (23), which ends the transfer and which librepo treats as fatal. Only the io::Error's text is
+  replaced, by the text dnf4 shows (curl's write callback returns a short count and never sees the
+  errno, so `[Failure writing output to destination]` is what librepo prints). The same shape on
+  reads in the same file (`.map_err(|_| open_failed())`) is not flagged; the `mutation` effect of
+  `write_all` seems to be what lifts it to gating. A `map_err(|_| …)` whose closure builds the
+  function's own error type, in a function returning that Result, is a conversion, not a swallow.
+- **Waived meanwhile:** the line `--suggest-waivers` prints, above `crates/rdnf-repo/src/transfer.rs:637`, reason naming this report.
+- **Resolution (0.1.127):** narrower than proposed. Excusing every `map_err(|_| …)` that builds the fn's own error type would hide the check's whole subject, the lost cause. What is wrong is the effect term: it weighs how badly a failure may go unnoticed, and a Result handed back to the caller is noticed. So a `.map_err(|_| …)` directly under `?`, `return`ed, or the fn's tail expression has its effect weighed at most as a decode. The row stays listed with its true effect (`mutation` 0.10) and cannot gate. Kept in a local instead of returned, it still gates at 0.65. Test: `error_swallows_does_not_gate_a_returned_map_err_on_a_write`.
+
+### 2026-12-13 #101 — near-clones: two two-line constructors that each call the one shared helper with their own constants (`otl::feature_subtables(data, gpos, b"kern", PAIR, EXTENSION)` and `(…, gsub, b"ccmp", LIGATURE, EXTENSION)`) gate at 0.75 as clones — HuugeSched   [fixed in 0.1.127]
+
+- **Version:** `unruster 0.1.126`
+- **Command:** `unruster audit --gating-only`, from `~/projects/HuugeSched`
+- **Row:** `near-clones	parse	0.75	2	2	25	b"kern"→b"ccmp", PAIR→LIGATURE	src/font/kern.rs:28	font::kern::Kerning::parse	src/font/liga.rs:21	font::liga::Ligatures::parse	free`
+- **Code:** `src/font/kern.rs:28`, `src/font/liga.rs:21`:
+
+  ```rust
+  impl Kerning {
+      pub(super) fn parse(data: &[u8], gpos: Range<usize>) -> Result<Self, FontError> {
+          let lookups = otl::feature_subtables(data, gpos, b"kern", PAIR, EXTENSION)?;
+          Ok(Self { lookups })
+      }
+  }
+  impl Ligatures {
+      pub(super) fn parse(data: &[u8], gsub: Range<usize>) -> Result<Self, FontError> {
+          let lookups = otl::feature_subtables(data, gsub, b"ccmp", LIGATURE, EXTENSION)?;
+          Ok(Self { lookups })
+      }
+  }
+  ```
+
+- **Why it is wrong:** the duplicated logic was already pulled out into `otl::feature_subtables`
+  (the same change created it); what remains is each type's binding of that helper to its own
+  table, feature tag and lookup type, then its own `Self`. There is nothing left to extract: a
+  shared function would take the same constants and return a different type each time. Two
+  bodies of one statement each that differ only in the arguments to one call, constructing
+  different types, should not gate as clones (perhaps: a near-clone whose whole body is one call
+  to a helper both share, plus `Ok(Self { … })`, is a wrapper, not a clone).
+- **Waived meanwhile:** `// unruster: ok(near-clones/parse) 2026-12-13 — …` above `src/font/kern.rs:28`.
+- **Resolution (0.1.127):** two bodies under the short-body size (40 tokens), each building `Self` in impls of different types, are now ranked down by 0.20, like self-named, SQL-only and subject-only pairs: 0.75 → 0.55, listed, not gating. Their differing leaves are each type's own constants, and a function over both would still return a different type each time. A drifted constant between them stays readable. Test: `near_clones_ranks_down_constructors_of_different_types`.

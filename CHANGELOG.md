@@ -3,6 +3,26 @@
 One line per user-visible change, newest release first. A fix for a field
 report names its entry in `FIELD_REPORTS.md`.
 
+## 0.1.127 — 2026-12-13
+
+- concepts: `Self` in a signature is the impl's own type, so two types'
+  `from_pem(&str) -> Result<Self, _>` constructors are no longer one
+  concept; where the signature names `Self`, a method taking `self` does
+  not join receiver-less constructors (FIELD_REPORTS 2026-12-12 #97).
+- error-swallows: the effect of a sync decode call (`….trim().parse().ok()`)
+  is the decode, whatever fetched its input further up the chain
+  (FIELD_REPORTS 2026-12-12 #98).
+- error-swallows: a fallback unwrap of a local whose `Err` the fn already
+  read (`r.is_err()`, `r.as_ref().err()`, `if let Err(..) = &r`) is benign,
+  family `inspected-before` (FIELD_REPORTS 2026-12-12 #99).
+- error-swallows: a `.map_err(|_| …)` whose Result goes back to the caller
+  (under `?`, `return`ed, or the fn's tail) replaces only the cause; what
+  failed weighs no more than a decode, so it is listed but cannot gate
+  (FIELD_REPORTS 2026-12-12 #100).
+- near-clones: two short constructors of different types, each building its
+  own `Self`, are ranked down like self-named pairs: listed, not gating
+  (FIELD_REPORTS 2026-12-13 #101).
+
 ## 0.1.126 — 2026-12-11
 
 - divergence: the step function of a recursive walker is not its lean

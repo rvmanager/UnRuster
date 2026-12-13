@@ -33,6 +33,11 @@ struct Hit {
     /// The fallback puts a value from *somewhere else* in place of the one that
     /// failed, rather than a type default. See [`fallback_substitutes`].
     substitutes: bool,
+    /// A `.map_err(|_| …)` whose Result goes back to the caller (under `?`,
+    /// `return`ed, or the fn's tail): the failure is reported, only its
+    /// cause is replaced, so what failed weighs no more than a decode
+    /// (FIELD_REPORTS 2026-12-12 #100).
+    cause_only: bool,
 }
 
 impl Hit {
@@ -88,6 +93,8 @@ impl Hit {
         // standalone one is what `--suggest-waivers` is run against.
         let effect = if self.benign.is_some() {
             0.0
+        } else if self.cause_only {
+            self.effect.weight().min(Effect::Decode.weight())
         } else {
             self.effect.weight()
         };
@@ -413,6 +420,16 @@ fn classify_effect_in(
     pure: &PureFns,
     uses: Option<&UseMap>,
 ) -> Effect {
+    // The Result dropped is the outermost call's. When that call is a sync
+    // decode method (`form.get("m").trim().parse()`), its receiver is the
+    // text it decodes, not a Result, so nothing earlier in the chain is what
+    // failed: a `get` that fetched the text is not the effect (FIELD_REPORTS
+    // 2026-12-12 #98).
+    if let syn::Expr::MethodCall(c) = peel_grouping(expr) {
+        if DECODE_VERBS.contains(&c.method.to_string().as_str()) && !contains_await(expr) {
+            return Effect::Decode;
+        }
+    }
     struct V<'r> {
         reactive: &'r HashSet<String>,
         pure: &'r PureFns,
@@ -646,6 +663,12 @@ struct SwallowVisitor<'a> {
     /// Method spans of `.ok()` calls whose `Option` the same chain ends in a
     /// fallback for: `read(p).ok().and_then(parse).unwrap_or_else(|| uid())`.
     fallback_oks: HashSet<(usize, usize)>,
+    /// Per fn body (its line range), the locals whose `Err` it inspected and
+    /// the line of the first such look. See [`inspected_results`].
+    inspected: Vec<FnLooks>,
+    /// Method calls, by method span, whose value a fn returns: its tail
+    /// expression or a `return`'s. See [`returned_calls`].
+    returned: HashSet<(usize, usize)>,
     /// `(fn, local)` pairs bound to a terminal handle:
     /// `let mut out = stdout().lock();` (FIELD_REPORTS 2026-12-09 #81).
     terminal_locals: HashSet<(String, String)>,
@@ -1259,6 +1282,22 @@ impl<'a> SwallowVisitor<'a> {
 
     /// Is this `.ok()` / `.err()` the operand of a `?`, i.e. propagation
     /// rather than a silent drop?
+    /// Was `receiver`, a plain local, inspected for its `Err` earlier in the
+    /// innermost fn holding `line`? See [`inspected_results`].
+    fn inspected_before(&self, receiver: &syn::Expr, line: usize) -> bool {
+        let syn::Expr::Path(p) = peel_grouping(receiver) else {
+            return false;
+        };
+        let Some(name) = p.path.get_ident().map(ToString::to_string) else {
+            return false;
+        };
+        self.inspected
+            .iter()
+            .filter(|(a, b, _)| *a <= line && line <= *b)
+            .min_by_key(|(a, b, _)| b - a)
+            .is_some_and(|(_, _, looks)| looks.iter().any(|(n, at)| *n == name && *at < line))
+    }
+
     fn is_propagated(&self, method: &syn::Ident) -> bool {
         let s = method.span().start();
         self.propagated.contains(&(s.line, s.column))
@@ -1293,6 +1332,7 @@ impl<'a> SwallowVisitor<'a> {
             benign,
             effect: classify_effect_in(swallowed, &self.reactive, self.pure, self.uses),
             substitutes,
+            cause_only: false,
         });
     }
 }
@@ -1683,6 +1723,15 @@ impl<'ast, 'a> Visit<'ast> for SwallowVisitor<'a> {
                 // caller reads it, not a lost failure (FIELD_REPORTS
                 // 2026-12-09 #88).
                 Some("documented-fallback")
+            } else if matches!(k, ".unwrap_or_else" | ".unwrap_or_default" | ".unwrap_or")
+                && self.inspected_before(&e.receiver, line)
+            {
+                // `let https_refused = roots.as_ref().err().map(…)` then
+                // `roots.unwrap_or_else(|_| Roots::webpki())`: the failure
+                // was read one statement up and became the fn's own; the
+                // fallback only fills the value the refused path never uses
+                // (FIELD_REPORTS 2026-12-12 #99).
+                Some("inspected-before")
             } else {
                 None
             };
@@ -1696,6 +1745,14 @@ impl<'ast, 'a> Visit<'ast> for SwallowVisitor<'a> {
                 &e.receiver,
                 fallback_substitutes(k, e),
             );
+            if k == ".map_err(|_|)" && {
+                let s = e.method.span().start();
+                self.is_propagated(&e.method) || self.returned.contains(&(s.line, s.column))
+            } {
+                if let Some(h) = self.hits.last_mut() {
+                    h.cause_only = true;
+                }
+            }
         }
         // A closure passed as an argument is not in *this* call's tail slot.
         self.closure_tail.push(false);
@@ -2523,6 +2580,170 @@ fn ok_feeding_fallback(e: &syn::Expr) -> Option<&syn::ExprMethodCall> {
 /// fn's answer, so a fallback deep in a long body is not what it states (an
 /// 88-line fn whose doc says "else" of something else). BEST-EFFORT: it
 /// reads the prose, not its meaning.
+/// One fn body's line range, and the locals whose `Err` it looks at with the
+/// line of the first look. See [`inspected_results`].
+type FnLooks = (usize, usize, Vec<(String, usize)>);
+
+/// Per fn body, the locals whose `Err` the body looks at: `r.is_err()`,
+/// `r.as_ref().err()`, `r.as_ref().is_err()`, `if let Err(..) = &r`, `match
+/// &r { Err(..) => … }`, with the line of the first look. A later fallback
+/// unwrap of the same local drops nothing the fn has not already seen
+/// (FIELD_REPORTS 2026-12-12 #99).
+fn inspected_results(file: &syn::File) -> Vec<FnLooks> {
+    /// The local a `&r` / `r.as_ref()` / `r` expression reads, if any.
+    fn local_of(e: &syn::Expr) -> Option<String> {
+        match peel_grouping(e) {
+            syn::Expr::Reference(r) => local_of(&r.expr),
+            syn::Expr::MethodCall(m) if m.method == "as_ref" && m.args.is_empty() => {
+                local_of(&m.receiver)
+            }
+            syn::Expr::Path(p) => p.path.get_ident().map(ToString::to_string),
+            _ => None,
+        }
+    }
+    fn names_err(p: &syn::Pat) -> bool {
+        match p {
+            syn::Pat::TupleStruct(t) => t.path.segments.last().is_some_and(|s| s.ident == "Err"),
+            syn::Pat::Or(o) => o.cases.iter().any(names_err),
+            syn::Pat::Reference(r) => names_err(&r.pat),
+            syn::Pat::Paren(p) => names_err(&p.pat),
+            _ => false,
+        }
+    }
+    fn by_ref(e: &syn::Expr) -> bool {
+        matches!(peel_grouping(e), syn::Expr::Reference(_))
+            || matches!(peel_grouping(e), syn::Expr::MethodCall(m) if m.method == "as_ref")
+    }
+    /// The looks, and the parameters of the closures around the visit: a
+    /// closure's own `r` is not the fn's `r` (`.filter(|r| r.is_err())` and
+    /// `.map(|r| r.unwrap_or_default())` are two bindings), while a closure
+    /// reading an outer local (`or_else(|| roots.as_ref().err())`) still
+    /// looks at it.
+    #[derive(Default)]
+    struct Looks(Vec<(String, usize)>, Vec<Vec<String>>);
+    impl Looks {
+        fn note(&mut self, name: String, line: usize) {
+            if self.1.iter().any(|ps| ps.contains(&name)) {
+                return;
+            }
+            if !self.0.iter().any(|(n, _)| *n == name) {
+                self.0.push((name, line));
+            }
+        }
+    }
+    impl<'ast> Visit<'ast> for Looks {
+        fn visit_expr_closure(&mut self, c: &'ast syn::ExprClosure) {
+            let mut params = std::collections::BTreeSet::new();
+            for p in &c.inputs {
+                crate::callers::pat_idents(p, &mut params);
+            }
+            self.1.push(params.into_iter().collect());
+            visit::visit_expr_closure(self, c);
+            self.1.pop();
+        }
+        fn visit_expr_method_call(&mut self, m: &'ast syn::ExprMethodCall) {
+            let method = m.method.to_string();
+            let looks = (method == "is_err" && m.args.is_empty())
+                || (method == "err"
+                    && m.args.is_empty()
+                    && matches!(peel_grouping(&m.receiver), syn::Expr::MethodCall(r) if r.method == "as_ref"));
+            if looks {
+                if let Some(n) = local_of(&m.receiver) {
+                    self.note(n, line_of(&m.method));
+                }
+            }
+            visit::visit_expr_method_call(self, m);
+        }
+        fn visit_expr_let(&mut self, l: &'ast syn::ExprLet) {
+            if names_err(&l.pat) && by_ref(&l.expr) {
+                if let Some(n) = local_of(&l.expr) {
+                    self.note(n, line_of_span(l.let_token.span));
+                }
+            }
+            visit::visit_expr_let(self, l);
+        }
+        fn visit_expr_match(&mut self, m: &'ast syn::ExprMatch) {
+            if by_ref(&m.expr) && m.arms.iter().any(|a| names_err(&a.pat)) {
+                if let Some(n) = local_of(&m.expr) {
+                    self.note(n, line_of_span(m.match_token.span));
+                }
+            }
+            visit::visit_expr_match(self, m);
+        }
+    }
+    struct V(Vec<FnLooks>);
+    impl V {
+        fn take(&mut self, body: &syn::Block) {
+            let mut l = Looks::default();
+            l.visit_block(body);
+            if !l.0.is_empty() {
+                let span = syn::spanned::Spanned::span(body);
+                self.0.push((span.start().line, span.end().line, l.0));
+            }
+        }
+    }
+    impl<'ast> Visit<'ast> for V {
+        fn visit_item_fn(&mut self, f: &'ast syn::ItemFn) {
+            self.take(&f.block);
+            visit::visit_item_fn(self, f);
+        }
+        fn visit_impl_item_fn(&mut self, f: &'ast syn::ImplItemFn) {
+            self.take(&f.block);
+            visit::visit_impl_item_fn(self, f);
+        }
+    }
+    let mut v = V(Vec::new());
+    v.visit_file(file);
+    v.0
+}
+
+/// The method calls a fn returns as its value: the body's tail expression,
+/// or the operand of a `return`, by method span. A `.map_err(|_| …)` there
+/// hands the failure to the caller (FIELD_REPORTS 2026-12-12 #100).
+fn returned_calls(file: &syn::File) -> HashSet<(usize, usize)> {
+    fn mark(e: &syn::Expr, out: &mut HashSet<(usize, usize)>) {
+        if let syn::Expr::MethodCall(m) = peel_grouping(e) {
+            let s = m.method.span().start();
+            out.insert((s.line, s.column));
+        }
+    }
+    struct V(HashSet<(usize, usize)>);
+    impl V {
+        fn take(&mut self, body: &syn::Block) {
+            if let Some(syn::Stmt::Expr(tail, None)) = body.stmts.last() {
+                mark(tail, &mut self.0);
+            }
+        }
+    }
+    impl<'ast> Visit<'ast> for V {
+        fn visit_item_fn(&mut self, f: &'ast syn::ItemFn) {
+            self.take(&f.block);
+            visit::visit_item_fn(self, f);
+        }
+        fn visit_impl_item_fn(&mut self, f: &'ast syn::ImplItemFn) {
+            self.take(&f.block);
+            visit::visit_impl_item_fn(self, f);
+        }
+        fn visit_trait_item_fn(&mut self, f: &'ast syn::TraitItemFn) {
+            if let Some(b) = &f.default {
+                self.take(b);
+            }
+            visit::visit_trait_item_fn(self, f);
+        }
+        // A closure's `return` is the closure's.
+        fn visit_expr_closure(&mut self, _: &'ast syn::ExprClosure) {}
+        fn visit_expr_return(&mut self, r: &'ast syn::ExprReturn) {
+            if let Some(e) = &r.expr {
+                mark(e, &mut self.0);
+            }
+            visit::visit_expr_return(self, r);
+        }
+    }
+    let mut v = V(HashSet::new());
+    v.visit_file(file);
+    v.0
+}
+
 fn documented_fallback_fns(file: &syn::File) -> Vec<(usize, usize)> {
     fn states_fallback(attrs: &[syn::Attribute]) -> bool {
         let doc = crate::ast::doc_lines(attrs).join(" ").to_lowercase();
@@ -2692,6 +2913,7 @@ fn benign_kept(benign: Option<&str>, opts: SwallowOpts) -> bool {
         | Some("unlinked-temp")
         | Some("passed-as-absent")
         | Some("documented-fallback")
+        | Some("inspected-before")
         | Some("terminal-write") => opts.include_logged,
         _ => true,
     }
@@ -2775,6 +2997,8 @@ pub fn run_counted(ctx: &AnalysisCtx, opts: SwallowOpts) -> anyhow::Result<Count
             made_temps: HashSet::new(),
             documented: documented_fallback_fns(&f.ast),
             fallback_oks: HashSet::new(),
+            inspected: inspected_results(&f.ast),
+            returned: returned_calls(&f.ast),
             hits: Vec::new(),
         };
         v.visit_file(&f.ast);
@@ -2905,7 +3129,8 @@ pub fn run_counted(ctx: &AnalysisCtx, opts: SwallowOpts) -> anyhow::Result<Count
                  that returns the real error, retries or in `Drop`, unlinked `mkstemp` \
                  files, caches a `try_`/`cached` fn \
                  cannot open and answers without, reads handed on as absent to a fn \
-                 taking an `Option`, fallbacks the fn's doc states, terminal writes, \
+                 taking an `Option`, fallbacks the fn's doc states, fallbacks of a \
+                 result whose error the fn already read, terminal writes, \
                  infallible writes) and are \
                  hidden in `audit`",
                 benign_shown
@@ -3090,6 +3315,7 @@ mod tests {
             benign: None,
             effect,
             substitutes: false,
+            cause_only: false,
         }
     }
 
@@ -3099,6 +3325,7 @@ mod tests {
     fn substituting_hit(kind: &'static str, effect: Effect) -> Hit {
         Hit {
             substitutes: true,
+            cause_only: false,
             ..hit(kind, effect)
         }
     }
