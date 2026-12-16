@@ -3,6 +3,17 @@
 One line per user-visible change, newest release first. A fix for a field
 report names its entry in `FIELD_REPORTS.md`.
 
+## 0.1.131 — 2026-12-16
+
+- crate-versions: an off-list lock that only path packages of another
+  repository hold (taken by `path = "../…"`, their version set in that
+  workspace) names those holders and the workspace manifest that sets it,
+  instead of telling the repository to set a tag its Cargo.toml already has;
+  their dependencies no longer count as the repository's own; and a lock
+  holding two versions updates with `-p <crate>@<locked>` (field report
+  2026-12-16 #108).
+- UnRuster pins the fleet's toolchain: rust-toolchain.toml, 1.97.1.
+
 ## 0.1.130 — 2026-12-16
 
 - crate-versions: a lock on an `also`'s semver line moves to that `also`, and

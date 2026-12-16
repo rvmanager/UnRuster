@@ -665,20 +665,24 @@ pub(crate) fn parse_lock(src: &str, file: &str) -> Result<Vec<Pkg>, (usize, Stri
 
 /// The names a lock file's path packages depend on directly, among the
 /// packages it locks from a registry or git.
-fn direct_deps(pkgs: &[Pkg]) -> BTreeSet<String> {
-    direct_ids(pkgs).into_iter().map(|(n, _)| n).collect()
+fn direct_deps(pkgs: &[Pkg], outside: &BTreeSet<String>) -> BTreeSet<String> {
+    direct_ids(pkgs, outside)
+        .into_iter()
+        .map(|(n, _)| n)
+        .collect()
 }
 
 /// The registry or git packages the repository's own packages depend on, as
 /// `(name, version)`: a lock entry names the version only when two are locked
-/// (`"syn 2.0.117"`), and then the other one is somebody else's.
-fn direct_ids(pkgs: &[Pkg]) -> BTreeSet<(String, String)> {
+/// (`"syn 2.0.117"`), and then the other one is somebody else's. A path
+/// package of another repository (`outside`) is not the repository's own.
+fn direct_ids(pkgs: &[Pkg], outside: &BTreeSet<String>) -> BTreeSet<(String, String)> {
     let sourced: Vec<&Pkg> = pkgs.iter().filter(|p| p.source.is_some()).collect();
     let mut out = BTreeSet::new();
     // `"name"`, `"name version"` or `"name version (source)"`.
     for d in pkgs
         .iter()
-        .filter(|p| p.source.is_none())
+        .filter(|p| p.source.is_none() && !outside.contains(&p.name))
         .flat_map(|p| p.deps.iter())
     {
         let mut words = d.split_whitespace();
@@ -694,6 +698,93 @@ fn direct_ids(pkgs: &[Pkg]) -> BTreeSet<(String, String)> {
         }
     }
     out
+}
+
+/// Does the lock entry `d` (`"name"`, `"name version"` or `"name version
+/// (source)"`) name `p`?
+fn dep_names(d: &str, p: &Pkg) -> bool {
+    let mut words = d.splitn(3, ' ');
+    words.next() == Some(p.name.as_str())
+        && words.next().is_none_or(|v| v == p.version)
+        && words.next().is_none_or(|s| {
+            s.trim_start_matches('(').trim_end_matches(')') == p.source.as_deref().unwrap_or("")
+        })
+}
+
+/// The path packages of one lock file that are another repository's: those
+/// the repository's manifests take by a path outside its root (`declared`),
+/// and the path packages only they bring in (`store-grant`, which
+/// `../StoreBis`'s `store-client` takes). Their dependencies' versions are
+/// set in that other workspace (FIELD_REPORTS 2026-12-16 #108).
+fn outside_packages(ps: &[Pkg], declared: &BTreeMap<String, PathBuf>) -> BTreeSet<String> {
+    let paths: Vec<&Pkg> = ps.iter().filter(|p| p.source.is_none()).collect();
+    let mut out: BTreeSet<String> = paths
+        .iter()
+        .filter(|p| declared.contains_key(&p.name))
+        .map(|p| p.name.clone())
+        .collect();
+    loop {
+        let more: Vec<String> = paths
+            .iter()
+            .filter(|q| !out.contains(&q.name))
+            .filter(|q| {
+                let mut dependents = paths
+                    .iter()
+                    .filter(|d| d.deps.iter().any(|e| dep_names(e, q)))
+                    .peekable();
+                dependents.peek().is_some() && dependents.all(|d| out.contains(&d.name))
+            })
+            .map(|q| q.name.clone())
+            .collect();
+        if more.is_empty() {
+            return out;
+        }
+        out.extend(more);
+    }
+}
+
+/// The manifest of the workspace a package directory belongs to: the nearest
+/// `Cargo.toml` from `dir` upward with a `[workspace]` table, else the
+/// package's own; spelled from `dir` (`../StoreBis/Server/Cargo.toml`). The
+/// walk is on the real path, so a `dir` spelled from `.` never climbs into
+/// the repository's own workspace.
+fn workspace_manifest(dir: &Path) -> PathBuf {
+    // unruster: ok(error-swallows/.ok) 2026-12-16 — display only: a directory that does not resolve shows the package's own manifest
+    let up = std::fs::canonicalize(dir).ok().and_then(|real| {
+        real.ancestors().position(|a| {
+            std::fs::read_to_string(a.join("Cargo.toml"))
+                // unruster: ok(error-swallows/.ok) 2026-12-16 — most directories up the walk hold no Cargo.toml; one that does not read is no workspace
+                .ok()
+                .and_then(|src| parse_manifest(&src))
+                .is_some_and(|doc| doc.get("workspace").is_some())
+        })
+    });
+    let mut out = dir.to_path_buf();
+    for _ in 0..up.unwrap_or(0) {
+        out.push("..");
+    }
+    out.join("Cargo.toml")
+}
+
+/// `path` as the rows show it, `..` folded away: `../StoreBis/Server/Cargo.toml`
+/// from a root spelled `.`.
+fn shown_outside(path: &Path) -> String {
+    let mut out = PathBuf::new();
+    for c in path.components() {
+        match c {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir
+                if matches!(
+                    out.components().next_back(),
+                    Some(std::path::Component::Normal(_))
+                ) =>
+            {
+                out.pop();
+            }
+            c => out.push(c),
+        }
+    }
+    display_path(&out)
 }
 
 /// Directories whose lock files and manifests are not the repository's own
@@ -745,12 +836,37 @@ fn cargo_files(tree: &Tree) -> anyhow::Result<(Vec<PathBuf>, Vec<PathBuf>)> {
 /// wherever it is declared: `[dependencies]`, dev, build, per target, and
 /// `[workspace.dependencies]`.
 fn asked_features(src: &str) -> Vec<(String, String, usize)> {
-    // unruster: ok(error-swallows/.ok) 2026-12-15 — a manifest that does not
-    // parse is cargo's error to report; this only reads features from the ones
-    // that do.
-    let Some(doc) = toml_edit::Document::parse(src.to_string()).ok() else {
+    let Some(doc) = parse_manifest(src) else {
         return Vec::new();
     };
+    let mut out = Vec::new();
+    for (dep, spec) in dep_specs(&doc) {
+        let name = spec
+            .get("package")
+            .and_then(|p| p.as_str())
+            .unwrap_or(dep)
+            .to_string();
+        let Some(fs) = spec.get("features").and_then(|f| f.as_array()) else {
+            continue;
+        };
+        let line = dep_line(src, dep);
+        for f in fs.iter().filter_map(|v| v.as_str()) {
+            out.push((name.clone(), f.to_string(), line));
+        }
+    }
+    out
+}
+
+fn parse_manifest(src: &str) -> Option<toml_edit::Document<String>> {
+    // unruster: ok(error-swallows/.ok) 2026-12-15 — a manifest that does not
+    // parse is cargo's error to report; this only reads features and paths
+    // from the ones that do.
+    toml_edit::Document::parse(src.to_string()).ok()
+}
+
+/// Every dependency a manifest declares with a table, as `(key, spec)`:
+/// `[dependencies]`, dev, build, per target, and `[workspace.dependencies]`.
+fn dep_specs(doc: &toml_edit::Document<String>) -> Vec<(&str, &dyn toml_edit::TableLike)> {
     let mut tables: Vec<&dyn toml_edit::TableLike> = vec![doc.as_table()];
     if let Some(ws) = doc.get("workspace").and_then(|w| w.as_table_like()) {
         tables.push(ws);
@@ -764,26 +880,29 @@ fn asked_features(src: &str) -> Vec<(String, String, usize)> {
             let Some(deps) = t.get(key).and_then(|d| d.as_table_like()) else {
                 continue;
             };
-            for (dep, spec) in deps.iter() {
-                let Some(spec) = spec.as_table_like() else {
-                    continue;
-                };
-                let name = spec
-                    .get("package")
-                    .and_then(|p| p.as_str())
-                    .unwrap_or(dep)
-                    .to_string();
-                let Some(fs) = spec.get("features").and_then(|f| f.as_array()) else {
-                    continue;
-                };
-                let line = dep_line(src, dep);
-                for f in fs.iter().filter_map(|v| v.as_str()) {
-                    out.push((name.clone(), f.to_string(), line));
-                }
-            }
+            out.extend(
+                deps.iter()
+                    .filter_map(|(dep, spec)| Some((dep, spec.as_table_like()?))),
+            );
         }
     }
     out
+}
+
+/// The path dependencies a manifest in `dir` declares, as `(package, its
+/// directory)`.
+fn path_deps(src: &str, dir: &Path) -> Vec<(String, PathBuf)> {
+    let Some(doc) = parse_manifest(src) else {
+        return Vec::new();
+    };
+    dep_specs(&doc)
+        .into_iter()
+        .filter_map(|(dep, spec)| {
+            let path = spec.get("path")?.as_str()?;
+            let name = spec.get("package").and_then(|p| p.as_str()).unwrap_or(dep);
+            Some((name.to_string(), dir.join(path)))
+        })
+        .collect()
 }
 
 /// The line a dependency is declared on: `dep = …`, `dep.features = …` or a
@@ -821,6 +940,9 @@ fn findings(tree: &Tree) -> anyhow::Result<Found> {
     let mut pkgs: Vec<Pkg> = Vec::new();
     let mut direct: BTreeMap<String, (String, usize)> = BTreeMap::new();
     let mut direct_versions: BTreeSet<(String, String)> = BTreeSet::new();
+    let declared = declared_outside(tree.root, &manifests);
+    let mut path_pkgs: Vec<Pkg> = Vec::new();
+    let mut outside: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for path in &locks {
         let file = display_path(path);
         let parsed = std::fs::read_to_string(path)
@@ -828,13 +950,18 @@ fn findings(tree: &Tree) -> anyhow::Result<Found> {
             .and_then(|src| parse_lock(&src, &file));
         match parsed {
             Ok(ps) => {
-                direct_versions.extend(direct_ids(&ps));
-                for d in direct_deps(&ps) {
+                let theirs = outside_packages(&ps, &declared);
+                direct_versions.extend(direct_ids(&ps, &theirs));
+                for d in direct_deps(&ps, &theirs) {
                     if let Some(p) = ps.iter().find(|p| p.name == d && p.source.is_some()) {
                         direct.entry(d).or_insert((p.file.clone(), p.line));
                     }
                 }
-                pkgs.extend(ps.into_iter().filter(|p| p.source.is_some()));
+                outside.insert(file.clone(), theirs);
+                let (sourced, paths): (Vec<Pkg>, Vec<Pkg>) =
+                    ps.into_iter().partition(|p| p.source.is_some());
+                pkgs.extend(sourced);
+                path_pkgs.extend(paths);
             }
             Err((line, what)) => out.push(Finding::plain(
                 Problem::Lock,
@@ -894,7 +1021,12 @@ fn findings(tree: &Tree) -> anyhow::Result<Found> {
                             p,
                             want,
                             target.as_deref(),
-                            direct_versions.contains(&(name.to_string(), p.version.clone())),
+                            &Holders {
+                                direct: direct_versions
+                                    .contains(&(name.to_string(), p.version.clone())),
+                                twice: locked.iter().filter(|q| q.file == p.file).count() > 1,
+                                outside: held_outside(p, &pkgs, &path_pkgs, &outside, &declared),
+                            },
                         ),
                         file: p.file.clone(),
                         line: p.line,
@@ -1030,27 +1162,147 @@ fn findings(tree: &Tree) -> anyhow::Result<Found> {
     Ok((out, locks.len(), Some(list_file)))
 }
 
+/// Who holds an off-list lock, for its fix.
+struct Holders {
+    /// One of the repository's own packages depends on this version.
+    direct: bool,
+    /// The lock file holds another version of the crate, so `-p name` alone
+    /// is ambiguous.
+    twice: bool,
+    /// Every package that depends on it is a path package of another
+    /// repository: `(their names, the manifests their workspace sets
+    /// versions in)`.
+    outside: Option<(Vec<String>, Vec<String>)>,
+}
+
+/// The path dependencies the repository's manifests take from outside its
+/// root, as `(package, its directory spelled from the manifest)`.
+fn declared_outside(root: &Path, manifests: &[PathBuf]) -> BTreeMap<String, PathBuf> {
+    // unruster: ok(error-swallows/let-else-ok) 2026-12-16 — a root that does not resolve has no outside: each fix keeps its in-repository text
+    let Ok(real_root) = std::fs::canonicalize(root) else {
+        return BTreeMap::new();
+    };
+    let mut out = BTreeMap::new();
+    for m in manifests {
+        // unruster: ok(error-swallows/let-else-ok) 2026-12-16 — the features pass reads the same manifests; one that does not read declares no path
+        let Ok(src) = std::fs::read_to_string(m) else {
+            continue;
+        };
+        let dir = m.parent().unwrap_or(Path::new(""));
+        for (name, path) in path_deps(&src, dir) {
+            let outside = std::fs::canonicalize(&path).is_ok_and(|p| !p.starts_with(&real_root));
+            if outside {
+                out.entry(name).or_insert(path);
+            }
+        }
+    }
+    out
+}
+
+/// When every package of `p`'s lock file that depends on `p` is a path
+/// package of another repository: their names, and the workspace manifests
+/// the repository's own path dependencies among them belong to.
+fn held_outside(
+    p: &Pkg,
+    pkgs: &[Pkg],
+    path_pkgs: &[Pkg],
+    outside: &BTreeMap<String, BTreeSet<String>>,
+    declared: &BTreeMap<String, PathBuf>,
+) -> Option<(Vec<String>, Vec<String>)> {
+    let theirs = outside.get(&p.file)?;
+    let holders: BTreeSet<&str> = pkgs
+        .iter()
+        .chain(path_pkgs)
+        .filter(|d| d.file == p.file && d.deps.iter().any(|e| dep_names(e, p)))
+        .map(|d| d.name.as_str())
+        .collect();
+    if holders.is_empty() || !holders.iter().all(|h| theirs.contains(*h)) {
+        return None;
+    }
+    // Up from the holders, through the other repository's path packages, to
+    // the ones this repository takes by path: their workspaces set the version.
+    let mut todo: Vec<&str> = holders.iter().copied().collect();
+    let mut seen: BTreeSet<&str> = BTreeSet::new();
+    let mut manifests: BTreeSet<String> = BTreeSet::new();
+    while let Some(n) = todo.pop() {
+        if !seen.insert(n) {
+            continue;
+        }
+        if let Some(dir) = declared.get(n) {
+            manifests.insert(shown_outside(&workspace_manifest(dir)));
+        }
+        let Some(q) = path_pkgs.iter().find(|q| q.file == p.file && q.name == n) else {
+            continue;
+        };
+        todo.extend(
+            path_pkgs
+                .iter()
+                .filter(|d| d.file == p.file && theirs.contains(&d.name))
+                .filter(|d| d.deps.iter().any(|e| dep_names(e, q)))
+                .map(|d| d.name.as_str()),
+        );
+    }
+    Some((
+        holders.into_iter().map(str::to_string).collect(),
+        manifests.into_iter().collect(),
+    ))
+}
+
 /// The command that moves one lock to the list's version: `target`, the
 /// list's version or the `also` on the locked version's line.
-fn off_list_fix(name: &str, p: &Pkg, want: &Want, target: Option<&str>, direct: bool) -> String {
+fn off_list_fix(name: &str, p: &Pkg, want: &Want, target: Option<&str>, by: &Holders) -> String {
     let dir = Path::new(&p.file)
         .parent()
         .map(|d| d.to_string_lossy().to_string())
         .filter(|d| !d.is_empty());
     let cd = dir.map(|d| format!("cd {} && ", d)).unwrap_or_default();
+    let spec = if by.twice {
+        format!("{}@{}", name, p.version)
+    } else {
+        name.to_string()
+    };
+    // The version is another repository's choice: say whose, and where.
+    let elsewhere = |what: &str, how: String| {
+        let (names, manifests) = by.outside.as_ref()?;
+        let place = if manifests.is_empty() {
+            "their own workspace".to_string()
+        } else {
+            manifests.join(", ")
+        };
+        Some(format!(
+            "held by {}, path packages of another repository: {} is set in {}; {} there, \
+             and this lock follows on its next cargo build",
+            names.join(", "),
+            what,
+            place,
+            how
+        ))
+    };
     match (&want.tag, &want.rev, target, &p.git) {
-        (Some(t), _, _, _) => format!(
-            "set `tag = \"{}\"` on `{}` in Cargo.toml, then {}cargo update -p {}",
-            t, name, cd, name
-        ),
-        (None, Some(r), _, _) => format!(
-            "set `rev = \"{}\"` on `{}` in Cargo.toml, then {}cargo update -p {}",
-            r, name, cd, name
-        ),
-        (None, None, Some(v), Some(_)) => format!(
-            "depend on `{} = \"{}\"` from the registry, not git, then {}cargo update -p {}",
-            name, v, cd, name
-        ),
+        (Some(t), _, _, _) => elsewhere("the tag", format!("set `tag = \"{}\"`", t))
+            .unwrap_or_else(|| {
+                format!(
+                    "set `tag = \"{}\"` on `{}` in Cargo.toml, then {}cargo update -p {}",
+                    t, name, cd, spec
+                )
+            }),
+        (None, Some(r), _, _) => elsewhere("the rev", format!("set `rev = \"{}\"`", r))
+            .unwrap_or_else(|| {
+                format!(
+                    "set `rev = \"{}\"` on `{}` in Cargo.toml, then {}cargo update -p {}",
+                    r, name, cd, spec
+                )
+            }),
+        (None, None, Some(v), Some(_)) => elsewhere(
+            "the git source",
+            format!("depend on `{} = \"{}\"` from the registry", name, v),
+        )
+        .unwrap_or_else(|| {
+            format!(
+                "depend on `{} = \"{}\"` from the registry, not git, then {}cargo update -p {}",
+                name, v, cd, spec
+            )
+        }),
         (None, None, Some(v), None) if crate::crate_advice::compatible(&p.version, v) => {
             format!(
                 "{}cargo update -p {}@{} --precise {}",
@@ -1058,7 +1310,7 @@ fn off_list_fix(name: &str, p: &Pkg, want: &Want, target: Option<&str>, direct: 
             )
         }
         // Another semver line: cargo cannot get there by `--precise`.
-        (None, None, Some(v), None) if direct => format!(
+        (None, None, Some(v), None) if by.direct => format!(
             "raise `{} = \"{}\"` in Cargo.toml (another semver line: adapt the code), then \
              {}cargo update -p {}@{}",
             name,
@@ -1067,12 +1319,22 @@ fn off_list_fix(name: &str, p: &Pkg, want: &Want, target: Option<&str>, direct: 
             name,
             p.version
         ),
-        (None, None, Some(_), None) => format!(
-            "a dependency holds {} {}'s semver line, which the list does not name: `{}cargo \
-             tree -i {}@{}` names it; it moves when that dependency does, or the list names \
-             this line with an `also`",
-            name, p.version, cd, name, p.version
-        ),
+        (None, None, Some(v), None) => elsewhere(
+            "the requirement",
+            format!(
+                "raise it to `{} = \"{}\"`",
+                name,
+                crate::crate_advice::requirement(v)
+            ),
+        )
+        .unwrap_or_else(|| {
+            format!(
+                "a dependency holds {} {}'s semver line, which the list does not name: `{}cargo \
+                 tree -i {}@{}` names it; it moves when that dependency does, or the list names \
+                 this line with an `also`",
+                name, p.version, cd, name, p.version
+            )
+        }),
         (None, None, None, _) => "-".to_string(),
     }
 }

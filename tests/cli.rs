@@ -19606,6 +19606,128 @@ fn crate_versions_holds_each_lock_to_the_fleets_toolchain() {
     assert!(cv_rows(&app, &home).is_empty());
 }
 
+/// #108: the old tag is held only by path packages of another repository's
+/// workspace (taken by path, `fleetcrypt.workspace = true` there). Setting the
+/// tag in this repository's Cargo.toml, which already has it, moves nothing:
+/// the row names the holders and the workspace that sets the tag, and no
+/// `cargo update -p fleetcrypt`, ambiguous with two locked.
+#[test]
+fn crate_versions_names_the_outside_workspace_that_holds_an_old_tag() {
+    let git = |t: &str| {
+        format!(
+            "git+https://git.example/fleetcrypt.git?tag={t}#0123456789abcdef0123456789abcdef0123456{}",
+            &t[3..4]
+        )
+    };
+    let (old, new) = (git("v0.4.1"), git("v0.9.1"));
+    let lock = format!(
+        "version = 4\n\n\
+         [[package]]\nname = \"app\"\nversion = \"0.1.0\"\ndependencies = [\n \"fleetcrypt 0.9.1 ({new})\",\n \"other-kit\",\n \"store-client\",\n \"tool\",\n]\n\n\
+         [[package]]\nname = \"other-kit\"\nversion = \"0.1.0\"\n\n\
+         [[package]]\nname = \"fleetcrypt\"\nversion = \"0.4.1\"\nsource = \"{old}\"\n\n\
+         [[package]]\nname = \"fleetcrypt\"\nversion = \"0.9.1\"\nsource = \"{new}\"\n\n\
+         [[package]]\nname = \"store-client\"\nversion = \"0.1.0\"\ndependencies = [\n \"fleetcrypt 0.4.1 ({old})\",\n \"store-grant\",\n]\n\n\
+         [[package]]\nname = \"store-grant\"\nversion = \"0.1.0\"\ndependencies = [\n \"fleetcrypt 0.4.1 ({old})\",\n]\n\n\
+         [[package]]\nname = \"tool\"\nversion = \"0.1.0\"\ndependencies = [\n \"fleetcrypt 0.9.1 ({new})\",\n]\n"
+    );
+    let (app, home) = cv_tree(
+        "outside-holder",
+        "crate \"fleetcrypt\" tag=\"v0.9.1\"\n",
+        &[
+            (
+                "Cargo.toml",
+                "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[workspace]\nmembers = [\"tool\"]\n\n\
+                 [dependencies]\nfleetcrypt = { git = \"https://git.example/fleetcrypt.git\", tag = \"v0.9.1\" }\n\
+                 store-client = { path = \"../store/Toolbox/store-client\" }\ntool = { path = \"tool\" }\n\
+                 other-kit = { path = \"../other/kit\" }\n",
+            ),
+            (
+                "tool/Cargo.toml",
+                "[package]\nname = \"tool\"\nversion = \"0.1.0\"\n\n[dependencies]\n\
+                 fleetcrypt = { git = \"https://git.example/fleetcrypt.git\", tag = \"v0.9.1\" }\n",
+            ),
+            ("Cargo.lock", &lock),
+            (
+                "../store/Cargo.toml",
+                "[workspace]\nmembers = [\"Toolbox/*\"]\n\n[workspace.dependencies]\n\
+                 fleetcrypt = { git = \"https://git.example/fleetcrypt.git\", tag = \"v0.4.1\" }\n",
+            ),
+            (
+                "../store/Toolbox/store-client/Cargo.toml",
+                "[package]\nname = \"store-client\"\nversion = \"0.1.0\"\n\n[dependencies]\n\
+                 fleetcrypt.workspace = true\nstore-grant = { path = \"../store-grant\" }\n",
+            ),
+            (
+                "../other/Cargo.toml",
+                "[workspace]\nmembers = [\"kit\"]\n",
+            ),
+            (
+                "../other/kit/Cargo.toml",
+                "[package]\nname = \"other-kit\"\nversion = \"0.1.0\"\n",
+            ),
+            (
+                "../store/Toolbox/store-grant/Cargo.toml",
+                "[package]\nname = \"store-grant\"\nversion = \"0.1.0\"\n\n[dependencies]\n\
+                 fleetcrypt.workspace = true\n",
+            ),
+        ],
+        &[],
+        &[],
+    );
+    let rows = cv_rows(&app, &home);
+    let row = rows
+        .iter()
+        .find(|r| r.contains("\toff-list\tfleetcrypt\t"))
+        .expect("{rows:?}");
+    assert!(row.contains("\tgit tag v0.4.1\tgit tag v0.9.1\t"), "{row}");
+    assert!(row.contains("store-client, store-grant"), "{row}");
+    assert!(row.contains("the tag is set in /"), "{row}");
+    assert!(
+        row.contains("/store/Cargo.toml; set `tag = \"v0.9.1\"` there"),
+        "{row}"
+    );
+    assert!(!row.contains("app/.."), "{row}");
+    assert!(!row.contains("other/"), "{row}");
+    assert!(!row.contains("cargo update -p fleetcrypt"), "{row}");
+    assert_eq!(rows.len(), 1, "{rows:?}");
+
+    // From the repository itself, as a gate runs: the other workspace is
+    // spelled from there, and the walk never climbs into this one's.
+    let out = ur()
+        .current_dir(&app)
+        .env("CARGO_HOME", &home)
+        .args(["crate-versions"])
+        .output()
+        .unwrap();
+    let rows = rows_of(&out.stdout);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert!(
+        rows[0].contains("the tag is set in ../store/Cargo.toml;"),
+        "{rows:?}"
+    );
+
+    // Held by a member of this workspace instead: the tag is set here, and
+    // the update names the version, the lock holding two.
+    let lock = format!(
+        "version = 4\n\n\
+         [[package]]\nname = \"app\"\nversion = \"0.1.0\"\ndependencies = [\n \"fleetcrypt 0.9.1 ({new})\",\n \"tool\",\n]\n\n\
+         [[package]]\nname = \"fleetcrypt\"\nversion = \"0.4.1\"\nsource = \"{old}\"\n\n\
+         [[package]]\nname = \"fleetcrypt\"\nversion = \"0.9.1\"\nsource = \"{new}\"\n\n\
+         [[package]]\nname = \"tool\"\nversion = \"0.1.0\"\ndependencies = [\n \"fleetcrypt 0.4.1 ({old})\",\n]\n"
+    );
+    std::fs::write(app.join("Cargo.lock"), lock).unwrap();
+    let rows = cv_rows(&app, &home);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert!(
+        rows[0].contains("set `tag = \"v0.9.1\"` on `fleetcrypt` in Cargo.toml"),
+        "{rows:?}"
+    );
+    assert!(
+        rows[0].contains("cargo update -p fleetcrypt@0.4.1\t"),
+        "{rows:?}"
+    );
+}
+
 /// syn 3 keeps a match arm's guard inside its pattern (`Pat::Guard`). An
 /// analysis reading `arm.pat` directly would stop seeing the variant of every
 /// guarded arm: `variants` still lists a variant matched only under a guard.

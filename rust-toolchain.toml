@@ -1,0 +1,5 @@
+# The fleet's Rust toolchain (FleetCptn fleet/standard/crates.kdl `toolchain`,
+# gated by `unruster crate-versions`).
+[toolchain]
+channel = "1.97.1"
+components = ["rustfmt", "clippy"]

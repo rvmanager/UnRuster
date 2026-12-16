@@ -1182,7 +1182,14 @@ loss from casts and conversions, processes that will not stop.
       exception (Xtensa firmware on `esp`) is a waiver keyed
       toolchain@<the lock's directory>.
     off-list, git: set `tag = "<tag>"` (or `rev`) on the dependency in
-      Cargo.toml, then cargo update -p <crate>
+      Cargo.toml, then cargo update -p <crate> (`<crate>@<locked>` when
+      the lock holds two).
+    off-list, held from another repository: every package depending on
+      the lock is a path package outside the root (taken by `path =
+      "../StoreBis/…"`, `x.workspace = true` there), so the row names
+      them and the workspace manifest that sets the tag or requirement;
+      it moves there, and this lock follows on its next cargo build.
+      Until then it is a waiver naming that repository.
     twice: `cargo tree -i <crate>@<version>` names what holds the older
       one; move that dependency, or have the list allow the pair (`also`)
     unlisted: `unruster crate <name>` (below) names a listed crate that

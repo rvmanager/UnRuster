@@ -496,7 +496,7 @@ checksum = "7dd6e30e90baa6f72411720665d41d89b9a3d039dc45b8faea1ddd07f617f6af"
 
 [[package]]
 name = "unruster"
-version = "0.1.130"
+version = "0.1.131"
 dependencies = [
  "anyhow",
  "assert_cmd",
