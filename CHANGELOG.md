@@ -3,6 +3,12 @@
 One line per user-visible change, newest release first. A fix for a field
 report names its entry in `FIELD_REPORTS.md`.
 
+## 0.1.133 — 2026-12-16
+
+- Every command reads `.gitignore` whether or not the tree has a `.git`: a
+  tree exported from git (a release build's `git archive`) no longer has its
+  `target/` scanned whole (field report 2026-12-16 #110).
+
 ## 0.1.132 — 2026-12-16
 
 - field-uses / fields: a binding of a struct, tuple-struct or enum-variant

@@ -477,6 +477,7 @@ fn lock_files(dir: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let walk = ignore::WalkBuilder::new(dir)
         .standard_filters(true)
+        .require_git(false)
         .max_depth(Some(4))
         .build();
     for e in walk.flatten() {

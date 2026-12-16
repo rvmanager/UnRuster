@@ -157,9 +157,12 @@ pub enum Scope {
 }
 
 /// Directory walker honoring .gitignore plus the user's `--exclude` globs.
+/// `.gitignore` is read with or without a `.git`: a tree exported from git (a
+/// release build's `git archive`, a tarball) has none, and its `target/`
+/// was scanned whole (FIELD_REPORTS 2026-12-16 #110).
 pub fn build_walker(root: &Path, excludes: &[String]) -> anyhow::Result<ignore::Walk> {
     let mut walker = ignore::WalkBuilder::new(root);
-    walker.standard_filters(true);
+    walker.standard_filters(true).require_git(false);
     if !excludes.is_empty() {
         let mut ov = ignore::overrides::OverrideBuilder::new(root);
         for glob in excludes {

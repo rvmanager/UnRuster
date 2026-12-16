@@ -13425,6 +13425,27 @@ fn a_read_through_a_variant_patterns_binding_is_a_read() {
     assert!(fields.contains("author (1)"), "{fields}");
 }
 
+/// #110: a tree exported from git (a release build's `git archive`) has no
+/// `.git`, and its `.gitignore` was not read, so `target/` — build scripts'
+/// generated sources, a cloned workspace — was scanned whole.
+#[test]
+fn gitignore_is_read_without_a_git_directory() {
+    let dir = scratch("gitignore-no-git");
+    assert!(!dir.join(".git").exists());
+    std::fs::write(dir.join(".gitignore"), "target/\n").unwrap();
+    std::fs::write(dir.join("src/lib.rs"), "pub fn kept() {}\n").unwrap();
+    std::fs::create_dir_all(dir.join("target/junk/src")).unwrap();
+    std::fs::write(
+        dir.join("target/junk/src/lib.rs"),
+        "pub fn ignored_by_gitignore() {}\n",
+    )
+    .unwrap();
+    let out = String::from_utf8_lossy(&ur_stdout(&["--root", dir.to_str().unwrap(), "inventory"]))
+        .to_string();
+    assert!(out.contains("kept"), "{out}");
+    assert!(!out.contains("ignored_by_gitignore"), "{out}");
+}
+
 #[test]
 fn an_empty_declaration_is_not_reported_as_the_wrong_kind() {
     // `enum-coverage Never` used to answer "not as an enum — it is: enum",

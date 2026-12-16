@@ -141,7 +141,11 @@ pub fn by_qualifier(s: &[Sighting]) -> BTreeMap<String, usize> {
 pub fn read_tree(root: &Path, exclude: &[String]) -> (Vec<SourceFile>, Vec<Unreadable>) {
     let mut out = Vec::new();
     let mut unreadable: Vec<Unreadable> = Vec::new();
-    let walker = ignore::WalkBuilder::new(root).hidden(false).build();
+    // `.gitignore` read without a `.git` too, as the scan reads it.
+    let walker = ignore::WalkBuilder::new(root)
+        .hidden(false)
+        .require_git(false)
+        .build();
     for entry in walker.flatten() {
         let p = entry.path();
         if p.extension().map(|e| e != "rs").unwrap_or(true) {
