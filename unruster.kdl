@@ -1,0 +1,5 @@
+// unruster's own configuration for this repository (explain: crate-versions).
+// The fleet's one version per crate, kept in FleetCptn.
+crates "../FleetCptn/fleet/standard/crates.kdl"
+
+// unruster: ok(crate-versions/config) 2026-12-15 — FleetCptn has not written fleet/standard/crates.kdl yet (FIELD_REPORTS 2026-12-15 #102 rollout); orphaned the day it lands

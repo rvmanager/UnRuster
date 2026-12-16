@@ -109,6 +109,7 @@ fn populate_hits(ctx: &AnalysisCtx, call_source: &[ParsedFile]) {
         suppressions: ctx.suppressions,
         suggest_waivers: false,
         suggest_waivers_named: false,
+        tree: ctx.tree,
     };
 
     // Two passes over the same waivers. Pass 1 is configured exactly as
@@ -937,7 +938,9 @@ fn apply(ctx: &AnalysisCtx, source: &str, opts: &WaiverOpts) -> Result<usize> {
                     preview(ctx, &file, a.line, &target, Some(&rebuilt));
                     lines[a.line - 1] = rebuilt;
                 }
-                crate::suppress::Scope::Item => {
+                // A whole-file waiver (`unruster.kdl`) is written as a line of
+                // its own, like an item's: it covers the file wherever it sits.
+                crate::suppress::Scope::Item | crate::suppress::Scope::File => {
                     let indent: String = target.chars().take_while(|c| c.is_whitespace()).collect();
                     let inserted = format!("{}{}", indent, comment);
                     preview(ctx, &file, a.line, &target, None);

@@ -744,7 +744,6 @@ const TYPE_QUERIES: &[TypeQuery] = &[
 fn check_type_query_forms(ctx: &AnalysisCtx, budget: usize, out: &mut Vec<Violation>) -> usize {
     let quiet = crate::emit::Out::silent();
     let probe = AnalysisCtx {
-        // unruster: ok(config-drift/AnalysisCtx) 2026-08-15 — the third probe context, and it disagrees on `summary` on purpose: this one compares the counts the runs return, which are produced inside the row loops, so it cannot skip them the way `populate_hits` does
         files: ctx.files,
         idx: ctx.idx,
         sem: ctx.sem,
@@ -762,6 +761,7 @@ fn check_type_query_forms(ctx: &AnalysisCtx, budget: usize, out: &mut Vec<Violat
         suppressions: ctx.suppressions,
         suggest_waivers: false,
         suggest_waivers_named: false,
+        tree: ctx.tree,
     };
     let mut pairs = 0;
     for d in type_probe_set(ctx, budget) {

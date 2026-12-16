@@ -49,6 +49,10 @@ pub struct AnalysisCtx<'a> {
     pub suggest_waivers: bool,
     /// `--suggest-waivers` was actually on the command line.
     pub suggest_waivers_named: bool,
+    /// The scanned root and how it was scanned, for the checks that read the
+    /// repository's files rather than its Rust: `crate-versions` reads every
+    /// `Cargo.lock` under it and the `unruster.kdl` at it.
+    pub tree: crate::crate_versions::Tree<'a>,
 }
 
 /// A check's findings, split by whether they clear that check's gating
@@ -290,6 +294,38 @@ impl AnalysisCtx<'_> {
                 line.len()
             ));
         }
+    }
+
+    /// As [`Self::suggest`], for a check whose waivers live in a file of their
+    /// own rather than above a line of Rust: `crate-versions` rows sit in a
+    /// `Cargo.lock`, which cargo rewrites without its comments, so the waiver
+    /// goes in `unruster.kdl`, where one line covers the whole file.
+    pub fn suggest_in_file(
+        &self,
+        check: &str,
+        key: Option<&str>,
+        today: crate::suppress::Date,
+        file: &str,
+    ) {
+        if !self.suggest_waivers {
+            return;
+        }
+        let spec = match key {
+            Some(k) => format!("{}/{}", check, k),
+            None => check.to_string(),
+        };
+        self.out.hint(&format!(
+            "  ↳ add anywhere in {} (a waiver there covers the whole repository) —",
+            file
+        ));
+        self.out
+            .hint(&format!("  // unruster: ok({}) {} — WHY?", spec, today));
+        self.out.tag_last_row(&[
+            ("waiver_check", check.to_string()),
+            ("waiver_key", key.unwrap_or_default().to_string()),
+            ("waiver_file", file.to_string()),
+            ("waiver_line", "1".to_string()),
+        ]);
     }
 
     /// The target did not resolve: say which of the two reasons, and return the

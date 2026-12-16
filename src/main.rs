@@ -22,6 +22,7 @@ mod contract_drift;
 mod conversion_pairs;
 mod conversions;
 mod corpus;
+mod crate_versions;
 mod dead_code;
 mod divergence;
 mod doc_drift;
@@ -502,6 +503,14 @@ enum Cmd {
     /// btree. Values headed for a secret-named binding (`token`, `nonce`,
     /// `key`, …) are left as v4. Gating in `audit`.
     UuidNotV7,
+    /// Check the locked crate versions of every `Cargo.lock` under the root
+    /// against the fleet's master list, named by `crates "<path>"` in the
+    /// repository's `unruster.kdl`: a crate locked at a version the list does
+    /// not give, or locked twice, gates in `audit`; a direct dependency the
+    /// list does not name, and a feature it does not name, are advisory.
+    /// Waivers go in `unruster.kdl`. Lock files only: no network, no
+    /// `cargo metadata`.
+    CrateVersions,
     /// Find stringly-typed code: branching/matching on string literals.
     /// Catches `x == "lit"`, `x.eq("lit")`, `match x { "lit" => ... }`,
     /// `assert_eq!(x, "lit")`. Each row = candidate for an enum or newtype
@@ -671,6 +680,7 @@ fn cmd_name(cmd: &Cmd) -> &'static str {
         Cmd::Conversions(_) => "conversions",
         Cmd::ConversionPairs => "conversion-pairs",
         Cmd::UuidNotV7 => "uuid-not-v7",
+        Cmd::CrateVersions => "crate-versions",
         Cmd::Stringly(_) => "stringly",
         Cmd::Tests(_) => "tests",
         Cmd::Waivers(_) => "waivers",
@@ -731,6 +741,7 @@ impl Cmd {
             | Cmd::Conversions(_)
             | Cmd::ConversionPairs
             | Cmd::UuidNotV7
+            | Cmd::CrateVersions
             | Cmd::Stringly(_)
             | Cmd::Tests(_)
             | Cmd::Waivers(_) => false,
@@ -799,6 +810,7 @@ impl Cmd {
             | Cmd::Conversions(_)
             | Cmd::ConversionPairs
             | Cmd::UuidNotV7
+            | Cmd::CrateVersions
             | Cmd::Stringly(_)
             | Cmd::Tests(_) => false,
             // `waivers` returns a count only for `--fail-on-stale`, which is
@@ -2023,6 +2035,7 @@ fn traits_of(cmd: &Cmd) -> CmdTraits {
         Cmd::Audit(_) => t.waivers().corpus(),
         Cmd::Divergence(_) | Cmd::DeadCode(_) | Cmd::ConversionPairs => t.waivers(),
         Cmd::UuidNotV7 => t.waivers(),
+        Cmd::CrateVersions => t.waivers(),
         Cmd::ConfigDrift(_) | Cmd::BuilderDrift(_) => t.waivers(),
         // Groups `facts` bodies by their canonical form, so it needs the corpus.
         Cmd::Clones(_) => t.waivers().corpus(),
@@ -2107,6 +2120,7 @@ const WAIVER_AWARE_NAMES: &[&str] = &[
     "concepts",
     "config-drift",
     "conversion-pairs",
+    "crate-versions",
     "dead-code",
     "divergence",
     "doc-drift",
@@ -2855,6 +2869,7 @@ fn dispatch(
         Cmd::Conversions(a) => conversions::run(ctx, &a.class, a.by),
         Cmd::ConversionPairs => conversion_pairs::run(ctx),
         Cmd::UuidNotV7 => uuid_not_v7::run(ctx),
+        Cmd::CrateVersions => crate_versions::run(ctx),
         Cmd::Stringly(a) => stringly::run(ctx, a.include_substring, a.include_map_keys, a.by),
         Cmd::Tests(a) => {
             // Always scan the full tree — under --scope production the tests we
@@ -2981,7 +2996,10 @@ fn battery_at_ref(
     let files = parse::parse_dir(&snap.scan_root, scope, cfg, exclude)?;
     let idx = index::NameIndex::build(&files);
     let sem = semantic::Semantic::build(&files);
-    let sup = suppress::scan(&files);
+    let mut sup = suppress::scan(&files);
+    // Today's `unruster.kdl` waivers: the snapshot's `crate-versions` rows are
+    // matched against the config at the real root, where the list is found.
+    sup.scan_config(&root.join(crate_versions::CONFIG_FILE));
     // No cache for the snapshot: it lives in a temp directory that is deleted
     // when `snap` drops, so caching its facts would fill the store with entries
     // keyed to paths nobody will ask about again.
@@ -3003,6 +3021,12 @@ fn battery_at_ref(
         suppressions: &sup,
         suggest_waivers: false,
         suggest_waivers_named: false,
+        tree: crate_versions::Tree {
+            root: &snap.scan_root,
+            config_dir: root,
+            excludes: exclude,
+            scope,
+        },
     };
     audit::run_silent_battery(&sctx, &files, audit::BatteryConfig::gating(), sel);
     // Rewrite the temp-dir paths back to how the caller spells them, so a
@@ -3525,7 +3549,7 @@ fn main() -> Result<()> {
     } else {
         Vec::new()
     };
-    let suppressions = if no_suppress {
+    let mut suppressions = if no_suppress {
         suppress::Suppressions::default()
     } else if test_crate_files.is_empty() {
         suppress::scan(&files)
@@ -3537,6 +3561,11 @@ fn main() -> Result<()> {
                 .chain(test_crate_files.iter().map(|p| p.as_path())),
         )
     };
+    // The waivers in `unruster.kdl`, which cover `crate-versions` rows: those
+    // sit in `Cargo.lock` files, where no comment survives cargo.
+    if !no_suppress {
+        suppressions.scan_config(&root.join(crate_versions::CONFIG_FILE));
+    }
     let traits = traits_of(&cmd);
     let changed = match changed_since.as_deref() {
         Some(r) => match context::changed_set(r, &root) {
@@ -3596,6 +3625,7 @@ fn main() -> Result<()> {
         // spelling. Inline under every section only when asked.
         suggest_waivers: suggest_waivers || matches!(cmd, Cmd::Audit(_)),
         suggest_waivers_named: suggest_waivers,
+        tree: crate_versions::Tree::new(&root, &exclude, scope),
     };
     // Silence here is worse than absence: an agent that runs
     // `--suggest-waivers` on an unsupported check gets no line, no error, and

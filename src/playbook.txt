@@ -1121,6 +1121,57 @@ loss from casts and conversions, processes that will not stop.
   The SQL side (column defaults, uuid_generate_v4() in queries) is
   dbsqler's `uuid-not-v7`; the two use the same secret vocabulary.
 
+◇ CRATE-VERSIONS (locked crates off the fleet's one version per crate)
+  unruster crate-versions                         # gating in `audit`
+  Reads every Cargo.lock under the root (not target/, vendor/, nor
+  tests/ fixtures/ testdata/ unless --scope all) and holds it to the
+  fleet's master list. Lock files only: no network, no `cargo metadata`.
+  Why it matters: a crate locked at one version, built with one set of
+  features, compiles once on the machine for every repository that
+  locks the same — a shared build cache (sccache) reuses it — and an
+  upgrade happens once, on purpose. Without a gate every repository
+  drifts on its own, and consolidation decays the day after it lands.
+  The repository's unruster.kdl, at its root, names the list relative
+  to itself:
+    crates "../FleetCptn/fleet/standard/crates.kdl"
+  The list (KDL), one `crate` node per crate:
+    crate "tokio" "1.48.0"                  // registry: the exact version
+    crate "fleetcrypt" tag="v0.9.1"         // git: by tag
+    crate "sdk" rev="0123abc"               //   or by rev (a sha prefix)
+    crate "windows-sys" "0.61.2" {
+        also "0.59.0" reason="mio 1.1 still needs it"  // a second allowed
+    }
+    crate "rustls" "0.23.35" {
+        features "ring" "std" "tls12"       // the features of the one build
+    }
+  Rows (`problem` column):
+    off-list  gates     a listed crate locked at another version (one row
+                        per lock file and version)
+    twice     gates     an unlisted crate locked at 2+ versions in the
+                        repository
+    config    gates     no unruster.kdl, no `crates` key, an unknown
+                        setting, or a list that does not read
+    list      gates     a broken list entry (at the list's own line)
+    lock      gates     a Cargo.lock that does not parse
+    unlisted  advisory  a direct dependency the list does not name: a new
+                        crate is a list change, made in FleetCptn
+    feature   advisory  a Cargo.toml asking a listed crate for a feature
+                        its `features` do not name
+  Fix (the row's `fix` column says which):
+    off-list, registry: cargo update -p <crate>@<locked> --precise <v>
+      — and raise the Cargo.toml requirement if cargo refuses
+    off-list, git: set `tag = "<tag>"` (or `rev`) on the dependency in
+      Cargo.toml, then cargo update -p <crate>
+    twice: `cargo tree -i <crate>@<version>` names what holds the older
+      one; move that dependency, or have the list allow the pair (`also`)
+    unlisted / feature: change the list in FleetCptn, or the manifest.
+  A crate a repository cannot move yet is a verdict, written in
+  unruster.kdl (Cargo.lock keeps no comments; a waiver there covers the
+  whole repository):
+    // unruster: ok(crate-versions/<crate>@<locked>) <date> — <why>
+  `--suggest-waivers` prints the line. When the lock moves, the waiver
+  matches nothing and `waivers --orphaned` lists it.
+
 ◇ SHUTDOWN (a process that will not stop when asked)
   unruster shutdown                     # every rule, every score
   unruster shutdown --min-score 0.8     # the tier `audit` gates on
@@ -1306,6 +1357,10 @@ today's date already filled in.
     dead-code                  the item's own name
     conversion-pairs           the type pair, `A<->B` (alphabetical)
     uuid-not-v7                the generator (new_v4, new_v1, now_v1)
+    crate-versions             <crate>@<locked> (off-list), <crate>@<a>+<b>
+                               (twice), <crate> (unlisted), <crate>/<feature>
+                               (feature), or config / list / lock; written
+                               in unruster.kdl, where it covers the file
   For divergence and enum-coverage the key is subtracted from the gap
   rather than matching the row whole, so two waivers can jointly clear
   a site whose delta spans two variants.

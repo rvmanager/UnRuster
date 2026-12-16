@@ -262,6 +262,9 @@ pub enum Scope {
     Site,
     /// A whole item and everything lexically inside it.
     Item,
+    /// A whole file: a waiver in `unruster.kdl`, which covers every
+    /// `crate-versions` row of the repository its key matches.
+    File,
 }
 
 impl Scope {
@@ -269,6 +272,7 @@ impl Scope {
         match self {
             Scope::Site => "site",
             Scope::Item => "item",
+            Scope::File => "file",
         }
     }
 }
@@ -537,7 +541,13 @@ impl Suppressions {
             }
             if !key_matches(w.key.as_deref(), site.key) {
                 if let (Some(k), false) = (site.key, claimed) {
-                    w.near_keys.borrow_mut().insert(k.to_string());
+                    // A whole-file waiver covers every row of its check, so
+                    // any other key is "on its lines": only one about the same
+                    // subject (`tokio@1.47.1` beside `ok(…/tokio@1.46.0)`) is
+                    // evidence of a stale key rather than of a finding gone.
+                    if w.scope != Scope::File || same_subject(w.key.as_deref(), k) {
+                        w.near_keys.borrow_mut().insert(k.to_string());
+                    }
                 }
                 continue;
             }
@@ -559,6 +569,28 @@ impl Suppressions {
         hit
     }
 
+    /// Add the waivers of a configuration file (`unruster.kdl`): the same
+    /// `// unruster: ok(<check>/<key>)` lines, each covering the whole file,
+    /// since the rows they retire sit in files that hold no comments. A file
+    /// that is not there has none.
+    pub fn scan_config(&mut self, path: &std::path::Path) {
+        // unruster: ok(error-swallows/let-else-ok) 2026-12-15 — no config file
+        // is the usual case, and one that does not read is reported by the
+        // check that needs it (`crate-versions`, as a `config` row).
+        let Ok(src) = std::fs::read_to_string(path) else {
+            return;
+        };
+        let mut found = Suppressions::default();
+        scan_source(&mut found, &display_path(path), &src, &FileSpans::empty());
+        self.unexplained += found.unexplained;
+        let last = src.lines().count().max(1);
+        for mut w in found.waivers {
+            w.covers = (1, last);
+            w.scope = Scope::File;
+            self.push(w);
+        }
+    }
+
     fn push(&mut self, w: Waiver) {
         self.by_file
             .entry(w.file.clone())
@@ -566,6 +598,13 @@ impl Suppressions {
             .push(self.waivers.len());
         self.waivers.push(w);
     }
+}
+
+/// Do two keys name the same subject — the part before the first `@` or `/`
+/// (`tokio` in `tokio@1.47.1` and in `tokio/full`)?
+fn same_subject(waiver: Option<&str>, finding: &str) -> bool {
+    let subject = |k: &str| k.split(['@', '/']).next().unwrap_or("").to_string();
+    waiver.is_some_and(|w| subject(w) == subject(finding))
 }
 
 /// Checks that ask the same question of the same site, and the name they are
@@ -637,6 +676,7 @@ pub const WAIVABLE_CHECKS: &[&str] = &[
     "concepts",
     "config-drift",
     "conversion-pairs",
+    "crate-versions",
     "dead-code",
     "divergence",
     "divergence-handling",

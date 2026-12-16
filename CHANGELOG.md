@@ -3,6 +3,20 @@
 One line per user-visible change, newest release first. A fix for a field
 report names its entry in `FIELD_REPORTS.md`.
 
+## 0.1.128 — 2026-12-15
+
+- crate-versions (new, gating in `audit`): every `Cargo.lock` under the
+  root is held to the fleet's master list, named by `crates "<path>"` in
+  the repository's new `unruster.kdl`. Gates a listed crate locked at
+  another version (`off-list`), an unlisted crate locked twice (`twice`),
+  and a missing or unreadable config, list or lock. A direct dependency the
+  list does not name (`unlisted`) and a feature it does not name
+  (`feature`) are advisory. Waivers go in `unruster.kdl`, where one covers
+  the whole file; `explain crate-versions` has the list format and the
+  repair. Rollout: once installed, every Rust repository with a
+  `Cargo.lock` gates until it has an `unruster.kdl` and matches the list
+  (FIELD_REPORTS 2026-12-15 #102).
+
 ## 0.1.127 — 2026-12-13
 
 - concepts: `Self` in a signature is the impl's own type, so two types'

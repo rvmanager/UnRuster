@@ -2485,3 +2485,56 @@ String`: a certbot command for a lineage and its domains, a dnf `baseurl` list f
   to a helper both share, plus `Ok(Self { … })`, is a wrapper, not a clone).
 - **Waived meanwhile:** `// unruster: ok(near-clones/parse) 2026-12-13 — …` above `src/font/kern.rs:28`.
 - **Resolution (0.1.127):** two bodies under the short-body size (40 tokens), each building `Self` in impls of different types, are now ranked down by 0.20, like self-named, SQL-only and subject-only pairs: 0.75 → 0.55, listed, not gating. Their differing leaves are each type's own constants, and a function over both would still return a different type each time. A drifted constant between them stays readable. Test: `near_clones_ranks_down_constructors_of_different_types`.
+
+### 2026-12-15 #102 — missing capability: no check that a repository's locked crate versions are the fleet's chosen ones — FleetCptn (every Rust repository)   [fixed in 0.1.128]
+
+- **Version:** `unruster 0.1.127`
+- **Command:** `unruster audit --gating-only`, from each Rust repository's root (its gate step)
+- **Row:** none: nothing compares a repository's `Cargo.lock` with a version the fleet has chosen,
+  so every repository drifts on its own and the gate is silent.
+- **Code:** the fleet's ten Rust offerings and its tools, `~/projects/*/Cargo.lock`. Measured
+  2026-11/12 by the FleetCptn session:
+  - 4209 crate builds across ten offerings for 1204 distinct crate versions;
+  - tokio locked at 4 versions across the fleet, rustls at 4, hyper at 3, reqwest 0.12 and 0.13
+    both inside KeyMoot (66 crate names locked twice in KeyMoot alone: old and new RustCrypto,
+    ring beside aws-lc-rs); fleetcrypt pinned at six tags (`v0.3.0` to `v0.9.1`), KeyMoot's SDK
+    four ways;
+  - 2026-12-15, with sccache: Sonzor's release build after Canary's reused 13 of its 270 Rust
+    crates from Canary's (4.8 %), while Canary built again reused 85 % (88 s → 28 s). The crates
+    are the same; their locked versions and features are not.
+- **Why it is wrong:** the operator wants one version per crate across the fleet (2026-12-15), so a
+  crate compiles once on the Mac for every offering (sccache, a shared build cache) and an upgrade
+  happens once, deliberately. Without a gate, consolidation decays the day after it lands.
+- **Wanted** (the operator's request; the design is unruster's):
+  1. **A master version list**, kept in FleetCptn (proposed: `fleet/standard/crates.kdl`, its
+     format unruster's to define): per crate the fleet's version (exact, as locked), for registry
+     and git crates alike (a git crate by its tag or rev, as fleetcrypt), optionally the features
+     that make one build of it.
+  2. **A gating check** (say `crate-versions`) that reads every `Cargo.lock` of the repository and
+     gates a crate the list names but which is locked at another version, and a crate locked twice
+     at different versions (unless the list allows the pair, as an upstream that forces it).
+     A direct dependency the list does not name is advisory at first (a new crate is a list
+     change in FleetCptn, not a repository's choice).
+  3. **Finding the list:** a key in the repository's unruster config naming its path (FleetCptn's
+     own repository and the offerings at `../FleetCptn/fleet/standard/…`), a clear row when the
+     key is missing or the file is unreadable, never a silent pass.
+  4. `--suggest-waivers` for a crate an offering cannot move yet, its reason naming why;
+     `explain crate-versions` with the repair recipe (`cargo update -p <crate> --precise <v>`,
+     or the `Cargo.toml` requirement to raise).
+  5. Fast enough for the gate: lock files only, no network, no `cargo metadata` call needed.
+- **Rollout, for the release note:** once it gates, every repository fails until it is aligned.
+  The FleetCptn session writes the list (newest versions across the fleet) and sends each
+  offering its report in the same step, so the gate and the alignment land together.
+- **Waived meanwhile:** nothing (a missing capability carries nothing).
+- **Resolution (0.1.128):** new check `crate-versions`, in `audit` and as `unruster crate-versions`. It reads every `Cargo.lock` under the root (not `target/`, `vendor/`, or test fixtures), with no network and no `cargo metadata`. The list is named by `crates "<path>"` in the repository's new `unruster.kdl`, relative to that file. The list is KDL, one node per crate: `crate "tokio" "1.48.0"`, `crate "fleetcrypt" tag="v0.9.1"` (or `rev="<sha prefix>"`), with optional children `also "<version|tag>" reason="…"` (a second version allowed) and `features "a" "b"`. These rows gate:
+  - `off-list`: a listed crate locked at another version, one row per lock file and version, its `fix` column giving `cargo update -p <crate>@<locked> --precise <v>` or the tag to set;
+  - `twice`: an unlisted crate locked at two or more versions in the repository;
+  - `config`: no `unruster.kdl`, no `crates` key, an unknown setting, or a list that does not read (never a silent pass);
+  - `list`: a broken list entry, at the list's own line;
+  - `lock`: a lock file that does not parse.
+
+  These rows are advisory:
+  - `unlisted`: a direct dependency the list does not name;
+  - `feature`: a `Cargo.toml` asking a listed crate for a feature its `features` do not name.
+
+  A repository with no `Cargo.lock` gets no rows. Waivers live in `unruster.kdl`, since `Cargo.lock` keeps no comments. One line there covers the whole repository for its key (`crate-versions/tokio@1.47.1`, `…/hyper@0.14.32+1.7.0`, `…/config`). `--suggest-waivers` prints it, and `waivers --orphaned` lists it once the lock moves. `explain crate-versions` gives the format and the repair recipe. This repository carries its own `unruster.kdl`, with a `config` waiver until FleetCptn writes the list. Tests: `crate_versions_*` in `tests/cli.rs`.

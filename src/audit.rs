@@ -28,9 +28,9 @@ use crate::emit::{row, site};
 use crate::metrics::SortKey;
 use crate::parse::ParsedFile;
 use crate::{
-    arith_drift, casts, concepts, conversion_pairs, dead_code, doc_drift, error_swallows, metrics,
-    near_clones, panics, parallel_matches, pass_through, shutdown, stringly, uuid_not_v7,
-    validation, vocabulary,
+    arith_drift, casts, concepts, conversion_pairs, crate_versions, dead_code, doc_drift,
+    error_swallows, metrics, near_clones, panics, parallel_matches, pass_through, shutdown,
+    stringly, uuid_not_v7, validation, vocabulary,
 };
 
 /// Cyclomatic-complexity threshold above which a fn counts as an audit
@@ -117,6 +117,7 @@ pub const CHECKS: &[&str] = &[
     "dead-code",
     "conversion-pairs",
     "uuid-not-v7",
+    "crate-versions",
     "error-swallows",
     "panics",
     "shutdown",
@@ -250,6 +251,7 @@ fn tier_floor(check: &str) -> f64 {
         "concepts" => crate::concepts::GATING_SCORE,
         "doc-drift" => crate::doc_drift::GATING_SCORE,
         "validation-drift" => crate::validation::GATING_SCORE,
+        "crate-versions" => crate::crate_versions::GATING_SCORE,
         // `vocabulary` gates on a status rather than a score, and its rows
         // carry no `score` cell for the floor to read.
         _ => f64::INFINITY,
@@ -470,7 +472,7 @@ pub fn run_silent_battery(
     // `sel` is honoured here as well as in `run`. It has to be: this is the
     // baseline half of `--since`, and a baseline that ran a check the current
     // run skipped reports every one of that check's findings as `gone`.
-    let checks: [(&str, &dyn Fn() -> anyhow::Result<usize>); 23] = [
+    let checks: [(&str, &dyn Fn() -> anyhow::Result<usize>); 24] = [
         ("divergence", &|| {
             divergence::run(ctx, None, cfg.divergence_min_score)
         }),
@@ -485,6 +487,7 @@ pub fn run_silent_battery(
         }),
         ("conversion-pairs", &|| conversion_pairs::run(ctx)),
         ("uuid-not-v7", &|| uuid_not_v7::run(ctx)),
+        ("crate-versions", &|| crate_versions::run(ctx)),
         ("clones", &|| clones::run(ctx, clones::DEFAULT_MIN_TOKENS)),
         ("near-clones", &|| {
             near_clones::run(
@@ -654,6 +657,7 @@ pub fn run(
             suppressions: ctx.suppressions,
             suggest_waivers: ctx.suggest_waivers,
             suggest_waivers_named: ctx.suggest_waivers_named,
+            tree: ctx.tree,
         };
         &dense
     } else {
@@ -965,6 +969,17 @@ pub fn run(
         Gate::Gating,
         None,
         &mut || Ok(Counts::flat(uuid_not_v7::run(ctx)?)),
+    )?;
+    section(
+        "[high] crate-versions — locked crates off the fleet's list, or locked twice; gating on \
+         off-list/twice/config/list/lock (explain: crate-versions)",
+        "crate-versions",
+        // Tiered: a crate locked off the list, or twice, gates; a direct
+        // dependency the list does not name, and a feature it does not name,
+        // are context — a new crate is a list change, made in FleetCptn.
+        Gate::Tiered,
+        None,
+        &mut || crate_versions::run_counted(ctx),
     )?;
     section(
         &format!(
@@ -1348,6 +1363,7 @@ pub fn run(
             suppressions: ctx.suppressions,
             suggest_waivers: false,
             suggest_waivers_named: false,
+            tree: ctx.tree,
         };
         let prev = ctx
             .suppressions

@@ -18829,3 +18829,209 @@ fn near_clones_ranks_down_constructors_of_different_types() {
     let gating = run_in(&dir, &cache, &["audit", "--gating-only"]);
     assert!(!gating.contains("near-clones\t"), "{gating}");
 }
+
+// ── crate-versions: locked crates against the fleet's list (FIELD_REPORTS 2026-12-15 #102) ──
+
+/// A lock file with one crate off the list (tokio), a git crate at the wrong
+/// tag (fleetcrypt), an unlisted crate locked twice (hyper) and an unlisted
+/// direct dependency (reqwest).
+const CV_LOCK: &str = "version = 4\n\n\
+[[package]]\nname = \"app\"\nversion = \"0.1.0\"\ndependencies = [\n \"fleetcrypt\",\n \"reqwest\",\n \"serde\",\n \"tokio\",\n]\n\n\
+[[package]]\nname = \"fleetcrypt\"\nversion = \"0.8.0\"\nsource = \"git+https://git.example/fleetcrypt?tag=v0.8.0#0123456789abcdef0123456789abcdef01234567\"\n\n\
+[[package]]\nname = \"hyper\"\nversion = \"0.14.32\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\n\n\
+[[package]]\nname = \"hyper\"\nversion = \"1.7.0\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\n\n\
+[[package]]\nname = \"reqwest\"\nversion = \"0.12.28\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\ndependencies = [\n \"hyper 0.14.32\",\n \"hyper 1.7.0\",\n]\n\n\
+[[package]]\nname = \"serde\"\nversion = \"1.0.228\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\n\n\
+[[package]]\nname = \"tokio\"\nversion = \"1.47.1\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\n";
+
+const CV_LIST: &str =
+    "crate \"tokio\" \"1.48.0\" {\n    features \"macros\" \"rt-multi-thread\"\n}\n\
+crate \"serde\" \"1.0.228\"\ncrate \"fleetcrypt\" tag=\"v0.9.1\"\n";
+
+/// `<tmp>/unruster-cv-<name>/{fleet/crates.kdl, app/…}`; `config` is the
+/// app's `unruster.kdl`, if any. Returns the app's root.
+fn cv_repo(name: &str, list: &str, config: Option<&str>) -> std::path::PathBuf {
+    let base = std::env::temp_dir().join(format!("unruster-cv-{name}"));
+    let _ = std::fs::remove_dir_all(&base);
+    let app = base.join("app");
+    std::fs::create_dir_all(app.join("src")).unwrap();
+    std::fs::create_dir_all(base.join("fleet")).unwrap();
+    std::fs::write(base.join("fleet/crates.kdl"), list).unwrap();
+    std::fs::write(
+        app.join("Cargo.toml"),
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\n\
+         tokio = { version = \"1\", features = [\"full\"] }\nserde = \"1\"\nreqwest = \"0.12\"\n",
+    )
+    .unwrap();
+    std::fs::write(app.join("src/main.rs"), "fn main() {}\n").unwrap();
+    std::fs::write(app.join("Cargo.lock"), CV_LOCK).unwrap();
+    if let Some(c) = config {
+        std::fs::write(app.join("unruster.kdl"), c).unwrap();
+    }
+    app
+}
+
+const CV_CONFIG: &str = "crates \"../fleet/crates.kdl\"\n";
+
+/// The reported gap: nothing compared a lock file with the fleet's versions,
+/// so `audit` passed a repository with every kind of drift in it.
+#[test]
+fn crate_versions_gates_a_crate_off_the_list_and_one_locked_twice() {
+    let app = cv_repo("gates", CV_LIST, Some(CV_CONFIG));
+    let root = app.to_str().unwrap();
+    let out = ur_stdout_allow_findings(&["--root", root, "crate-versions"]);
+    let rows = rows_of(&out);
+    let problem = |p: &str, krate: &str| {
+        rows.iter()
+            .find(|r| r.contains(&format!("\t{p}\t{krate}\t")))
+            .cloned()
+            .unwrap_or_else(|| panic!("no {p} row for {krate}: {rows:?}"))
+    };
+    let tokio = problem("off-list", "tokio");
+    assert!(tokio.starts_with("1.00\t"), "{tokio}");
+    assert!(tokio.contains("\t1.47.1\t1.48.0\t"), "{tokio}");
+    assert!(
+        tokio.contains("cargo update -p tokio@1.47.1 --precise 1.48.0"),
+        "{tokio}"
+    );
+    let fleetcrypt = problem("off-list", "fleetcrypt");
+    assert!(
+        fleetcrypt.contains("git tag v0.8.0\tgit tag v0.9.1"),
+        "{fleetcrypt}"
+    );
+    let hyper = problem("twice", "hyper");
+    assert!(hyper.contains("0.14.32, 1.7.0"), "{hyper}");
+    // Advisory: a new crate is a list change; a feature the list does not name.
+    assert!(problem("unlisted", "reqwest").starts_with("0.30\t"));
+    let feature = problem("feature", "tokio");
+    assert!(feature.contains("feature full"), "{feature}");
+    assert!(feature.contains("Cargo.toml:"), "{feature}");
+    assert!(!rows.iter().any(|r| r.contains("\tserde\t")), "{rows:?}");
+    assert_eq!(rows.len(), 5, "{rows:?}");
+
+    let audit = ur()
+        .args(["--root", root, "audit", "--gating-only"])
+        .output()
+        .unwrap();
+    assert_eq!(audit.status.code(), Some(1), "{}", all_output(&audit));
+    let text = all_output(&audit);
+    assert!(text.contains("3 gating + 2 advisory"), "{text}");
+    assert!(
+        text.contains("// unruster: ok(crate-versions/tokio@1.47.1)"),
+        "{text}"
+    );
+}
+
+/// No list, never a silent pass: a missing `unruster.kdl`, a config without
+/// the key, and a list that does not read each gate with a row saying so.
+#[test]
+fn crate_versions_never_passes_without_a_list() {
+    for (name, config, says) in [
+        ("no-config", None, "no unruster.kdl names"),
+        ("no-key", Some("// nothing\n"), "names no `crates` list"),
+        (
+            "no-list",
+            Some("crates \"../fleet/missing.kdl\"\n"),
+            "missing.kdl does not read",
+        ),
+        (
+            "typo",
+            Some("crate \"../fleet/crates.kdl\"\n"),
+            "unknown setting `crate`",
+        ),
+    ] {
+        let app = cv_repo(name, CV_LIST, config);
+        let out = ur()
+            .args([
+                "--root",
+                app.to_str().unwrap(),
+                "audit",
+                "--only",
+                "crate-versions",
+            ])
+            .output()
+            .unwrap();
+        let text = all_output(&out);
+        assert_eq!(out.status.code(), Some(1), "{name}: {text}");
+        assert!(text.contains("\tconfig\t"), "{name}: {text}");
+        assert!(text.contains(says), "{name}: {text}");
+    }
+    // A broken list entry is a row at the list's own line.
+    let app = cv_repo(
+        "bad-entry",
+        "crate \"tokio\" \"1.47.1\"\ncrate \"serde\"\n",
+        Some(CV_CONFIG),
+    );
+    let out = ur_stdout_allow_findings(&["--root", app.to_str().unwrap(), "crate-versions"]);
+    let rows = rows_of(&out);
+    assert!(
+        rows.iter()
+            .any(|r| r.contains("\tlist\t") && r.contains("crates.kdl:2")),
+        "{rows:?}"
+    );
+}
+
+/// The list allows a second version with `also`, and a git crate by rev.
+#[test]
+fn crate_versions_honours_an_also_pair_and_a_git_rev() {
+    let list = "crate \"tokio\" \"1.48.0\" {\n    also \"1.47.1\" reason=\"sdk pins it\"\n}\n\
+                crate \"serde\" \"1.0.228\"\ncrate \"fleetcrypt\" rev=\"0123456789\"\n\
+                crate \"reqwest\" \"0.12.28\"\n\
+                crate \"hyper\" \"1.7.0\" {\n    also \"0.14.32\" reason=\"reqwest 0.12\"\n}\n";
+    let app = cv_repo("also", list, Some(CV_CONFIG));
+    let out = ur_stdout_allow_findings(&["--root", app.to_str().unwrap(), "crate-versions"]);
+    let rows = rows_of(&out);
+    assert!(rows.is_empty(), "{rows:?}");
+}
+
+/// Waivers live in `unruster.kdl` (a `Cargo.lock` keeps no comments), cover
+/// the whole repository by key, and go orphaned once the lock moves.
+#[test]
+fn crate_versions_waiver_lives_in_unruster_kdl() {
+    let config = format!(
+        "{CV_CONFIG}// unruster: ok(crate-versions/hyper@0.14.32+1.7.0) 2026-12-15 — reqwest 0.12 still pulls hyper 0.14\n\
+         // unruster: ok(crate-versions/serde@1.0.100) 2026-12-15 — the lock moved since\n"
+    );
+    let app = cv_repo("waiver", CV_LIST, Some(&config));
+    let root = app.to_str().unwrap();
+    let out = ur_stdout_allow_findings(&["--root", root, "crate-versions"]);
+    let rows = rows_of(&out);
+    assert!(!rows.iter().any(|r| r.contains("\ttwice\t")), "{rows:?}");
+    assert!(
+        rows.iter().any(|r| r.contains("\toff-list\ttokio\t")),
+        "{rows:?}"
+    );
+
+    let orphaned = ur_stdout(&["--root", root, "waivers", "--orphaned"]);
+    let orphaned = String::from_utf8(orphaned).unwrap();
+    assert!(orphaned.contains("serde@1.0.100"), "{orphaned}");
+    assert!(!orphaned.contains("hyper@"), "{orphaned}");
+    assert!(orphaned.contains("\tfile\t"), "{orphaned}");
+}
+
+/// A crate with no lock file is a library: its dependents choose the
+/// versions, so there is nothing to hold to the list and no config needed.
+#[test]
+fn crate_versions_is_silent_without_a_lock_file() {
+    let app = cv_repo("no-lock", CV_LIST, None);
+    std::fs::remove_file(app.join("Cargo.lock")).unwrap();
+    let out = ur()
+        .args([
+            "--root",
+            app.to_str().unwrap(),
+            "audit",
+            "--only",
+            "crate-versions",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", all_output(&out));
+}
+
+#[test]
+fn crate_versions_explain_gives_the_list_format_and_the_repair() {
+    let out = String::from_utf8(ur_stdout(&["explain", "crate-versions"])).unwrap();
+    assert!(out.contains("crate \"fleetcrypt\" tag=\"v0.9.1\""), "{out}");
+    assert!(out.contains("--precise"), "{out}");
+    assert!(out.contains("unruster.kdl"), "{out}");
+}
