@@ -13365,6 +13365,66 @@ fn a_field_that_is_built_and_never_read_says_so() {
     assert!(all.contains("written and never read: radius"), "{all}");
 }
 
+/// #109: a field read through a binding of an enum variant's tuple pattern
+/// (`Occ::Surface(s) => s.role`), an `if let`, a guard, `let … else`, a
+/// tuple struct and `Self::` is a read, typed from the declaration; and a
+/// field read only on a receiver of unknown type (a closure's parameter over
+/// a chain) is not "never read".
+#[test]
+fn a_read_through_a_variant_patterns_binding_is_a_read() {
+    let dir = scratch("variant-binding");
+    std::fs::write(
+        dir.join("src/lib.rs"),
+        "pub struct Surface { pub role: u8, pub decal: Option<u8>, pub slant: u8, \
+         pub flow: u8, pub tint: u8, pub author: Option<usize>, pub kept: u8 }\n\
+         pub struct Wrap(pub Box<Surface>);\n\
+         pub enum Occ { Surface(Surface), Pair(u8, Surface), Empty }\n\
+         pub fn role_of(o: &Occ) -> u8 {\n\
+             match o {\n\
+                 Occ::Surface(s) if s.decal.is_none() => s.role,\n\
+                 Occ::Pair(_, t) => t.role,\n\
+                 _ => 0,\n\
+             }\n\
+         }\n\
+         pub fn slant_of(o: &Occ) -> u8 { if let Occ::Surface(s) = o { s.slant } else { 0 } }\n\
+         pub fn flow_of(o: &Occ) -> u8 { let Occ::Surface(s) = o else { return 0 }; s.flow }\n\
+         pub fn tint_of(w: &Wrap) -> u8 { let Wrap(s) = w; s.tint }\n\
+         impl Occ {\n\
+             pub fn kept(&self) -> u8 { match self { Self::Surface(s) => s.kept, _ => 0 } }\n\
+         }\n\
+         pub fn authored(v: &[Surface]) -> usize { v.iter().filter(|f| f.author.is_some()).count() }\n\
+         pub fn make() -> Occ {\n\
+             Occ::Surface(Surface { role: 1, decal: None, slant: 0, flow: 0, tint: 0, author: None, kept: 0 })\n\
+         }\n",
+    )
+    .unwrap();
+    let root = dir.to_str().unwrap();
+    let out = |args: &[&str]| {
+        let mut full = vec!["--root", root];
+        full.extend(args);
+        all_output(&ur().args(&full).output().unwrap())
+    };
+    for (field, reads) in [
+        ("role", 2),
+        ("decal", 1),
+        ("slant", 1),
+        ("flow", 1),
+        ("tint", 1),
+        ("kept", 1),
+    ] {
+        let o = out(&["field-uses", "Surface", field]);
+        assert!(o.contains(&format!("({reads} reads,")), "{field}: {o}");
+        assert!(!o.contains("never used"), "{field}: {o}");
+    }
+    let author = out(&["field-uses", "Surface", "author"]);
+    assert!(!author.contains("never used"), "{author}");
+    assert!(author.contains("1 read(s) of `.author`"), "{author}");
+    assert!(author.contains("--candidates"), "{author}");
+    let fields = out(&["fields", "Surface"]);
+    assert!(!fields.contains("written and never read"), "{fields}");
+    assert!(fields.contains("author (1)"), "{fields}");
+}
+
 #[test]
 fn an_empty_declaration_is_not_reported_as_the_wrong_kind() {
     // `enum-coverage Never` used to answer "not as an enum — it is: enum",

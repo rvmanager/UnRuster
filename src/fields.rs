@@ -154,13 +154,18 @@ pub fn run(ctx: &AnalysisCtx, ty: &str, show_attrs: bool) -> anyhow::Result<usiz
     // 2. Count read/write/init sites per field, via the same strict collector
     //    `field-uses` uses — so these counts equal the sum of its rows.
     let mut write_only: Vec<&str> = Vec::new();
+    // Write-only by the strict count, but read on a receiver of unknown type.
+    let mut unverified: Vec<String> = Vec::new();
     for fd in &defs {
         let (reads, writes, inits) =
             crate::field_uses::count_kinds(files, ty, &fd.name, &ctx.sem.fn_sigs);
         // Built and never read. `r:0` was already in the row; naming it is the
         // difference between a count and a finding — see `note_write_only`.
         if reads == 0 && inits > 0 {
-            write_only.push(&fd.name);
+            match crate::field_uses::unverified_reads(files, ty, &fd.name, &ctx.sem.fn_sigs) {
+                0 => write_only.push(&fd.name),
+                n => unverified.push(format!("{} ({})", fd.name, n)),
+            }
         }
         if !summary {
             let mut cells: Vec<(&'static str, crate::emit::Val)> = vec![
@@ -198,6 +203,14 @@ pub fn run(ctx: &AnalysisCtx, ty: &str, show_attrs: bool) -> anyhow::Result<usiz
         ctx.out.advice(&format!(
             "(note: {} of these field(s) carry attributes (serde, cfg, …) — `--attrs` prints them)",
             with_attrs
+        ));
+    }
+    if !unverified.is_empty() {
+        ctx.out.note(&format!(
+            "note: no verified read, but read(s) on receivers of unknown type that may be \
+             them: {} — `unruster field-uses {} <field> --candidates` lists them.",
+            unverified.join(", "),
+            ty
         ));
     }
     if !write_only.is_empty() {

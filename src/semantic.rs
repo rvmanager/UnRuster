@@ -259,8 +259,16 @@ pub struct FnSigIndex {
     /// with conflicting return types, the entry is removed (ambiguous).
     pub by_last: BTreeMap<String, Option<String>>,
     /// (struct last-name, field name) → field-type last segment. Lets the
-    /// local inferencer resolve `x.field` / `self.field` receivers.
+    /// local inferencer resolve `x.field` / `self.field` receivers. A struct
+    /// variant's fields are keyed `Enum::Variant`.
     pub field_types: BTreeMap<(String, String), String>,
+    /// A tuple struct's or tuple variant's positions (`W`, `Occ::Surface`) →
+    /// each one's type last segment, through `Box`/`Rc`/`Arc`: what a pattern
+    /// `Occ::Surface(s)` binds `s` to.
+    pub tuple_fields: BTreeMap<String, Vec<Option<String>>>,
+    /// A tuple variant by its bare name (`Surface(s)` under `use Occ::*`);
+    /// `None` when two enums' variants of that name disagree.
+    pub variants_by_name: BTreeMap<String, Option<Vec<Option<String>>>>,
 }
 
 impl FnSigIndex {
@@ -273,6 +281,8 @@ impl FnSigIndex {
             v.visit_file(&f.ast);
             let mut fv = FieldTypeVisitor {
                 out: &mut idx.field_types,
+                tuples: &mut idx.tuple_fields,
+                by_name: &mut idx.variants_by_name,
             };
             fv.visit_file(&f.ast);
         }
@@ -295,17 +305,185 @@ impl FnSigIndex {
 
 struct FieldTypeVisitor<'a> {
     out: &'a mut BTreeMap<(String, String), String>,
+    tuples: &'a mut BTreeMap<String, Vec<Option<String>>>,
+    by_name: &'a mut BTreeMap<String, Option<Vec<Option<String>>>>,
+}
+
+impl<'a> FieldTypeVisitor<'a> {
+    /// Record one struct's or variant's fields under `key`.
+    fn fields(&mut self, key: &str, fields: &syn::Fields) -> Option<Vec<Option<String>>> {
+        match fields {
+            syn::Fields::Named(fs) => {
+                for f in &fs.named {
+                    if let (Some(id), Some(ty)) = (&f.ident, type_last_segment(&f.ty)) {
+                        self.out.insert((key.to_string(), id.to_string()), ty);
+                    }
+                }
+                None
+            }
+            syn::Fields::Unnamed(fs) => {
+                let tys: Vec<Option<String>> =
+                    fs.unnamed.iter().map(|f| payload_type(&f.ty)).collect();
+                self.tuples.insert(key.to_string(), tys.clone());
+                Some(tys)
+            }
+            syn::Fields::Unit => None,
+        }
+    }
 }
 
 impl<'ast, 'a> Visit<'ast> for FieldTypeVisitor<'a> {
     fn visit_item_struct(&mut self, i: &'ast syn::ItemStruct) {
-        if let syn::Fields::Named(fs) = &i.fields {
-            for f in &fs.named {
-                if let (Some(id), Some(ty)) = (&f.ident, type_last_segment(&f.ty)) {
-                    self.out.insert((i.ident.to_string(), id.to_string()), ty);
+        self.fields(&i.ident.to_string(), &i.fields);
+    }
+
+    fn visit_item_enum(&mut self, i: &'ast syn::ItemEnum) {
+        for v in &i.variants {
+            let key = format!("{}::{}", i.ident, v.ident);
+            if let Some(tys) = self.fields(&key, &v.fields) {
+                match self.by_name.entry(v.ident.to_string()) {
+                    std::collections::btree_map::Entry::Vacant(e) => {
+                        e.insert(Some(tys));
+                    }
+                    std::collections::btree_map::Entry::Occupied(mut e) => {
+                        if e.get().as_ref() != Some(&tys) {
+                            e.insert(None);
+                        }
+                    }
                 }
             }
         }
+        visit::visit_item_enum(self, i);
+    }
+}
+
+/// A payload's type as a field read through it sees it: `Box<Surface>`,
+/// `Rc<…>` and `Arc<…>` deref to `Surface`.
+fn payload_type(t: &syn::Type) -> Option<String> {
+    if let syn::Type::Path(p) = t {
+        let last = p.path.segments.last()?;
+        if matches!(last.ident.to_string().as_str(), "Box" | "Rc" | "Arc") {
+            if let syn::PathArguments::AngleBracketed(a) = &last.arguments {
+                if let Some(syn::GenericArgument::Type(inner)) = a.args.first() {
+                    return payload_type(inner);
+                }
+            }
+        }
+    }
+    type_last_segment(t)
+}
+
+/// The bindings a pattern makes whose type its paths say: `Occ::Surface(s)`
+/// binds `s` to the variant's payload type, `Point { x, .. }` binds `x` to
+/// the field's, `W(inner)` to the tuple struct's; through `&`, `( )`, `|`,
+/// `@`, guards, tuples and slices (FIELD_REPORTS 2026-12-16 #109). `self_ty`
+/// resolves `Self::Variant`.
+pub(crate) fn pat_bindings(
+    p: &syn::Pat,
+    sigs: &FnSigIndex,
+    self_ty: Option<&str>,
+) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    bind_pat(p, None, sigs, self_ty, &mut out);
+    out
+}
+
+fn bind_pat(
+    p: &syn::Pat,
+    expected: Option<String>,
+    sigs: &FnSigIndex,
+    self_ty: Option<&str>,
+    out: &mut BTreeMap<String, String>,
+) {
+    // The path of a struct or variant pattern as the index keys it:
+    // `Occ::Surface` (`Self::` resolved), else its last segment.
+    let keys = |path: &syn::Path| -> Vec<String> {
+        let segs: Vec<String> = path.segments.iter().map(|s| s.ident.to_string()).collect();
+        let mut keys = Vec::new();
+        if let [.., owner, last] = segs.as_slice() {
+            let owner = match (owner.as_str(), self_ty) {
+                ("Self", Some(t)) => t,
+                _ => owner.as_str(),
+            };
+            keys.push(format!("{}::{}", owner, last));
+        }
+        if let Some(last) = segs.last() {
+            keys.push(last.clone());
+        }
+        keys
+    };
+    match p {
+        syn::Pat::Ident(i) => {
+            if let Some(t) = &expected {
+                out.insert(i.ident.to_string(), t.clone());
+            }
+            if let Some((_, sub)) = &i.subpat {
+                bind_pat(sub, expected, sigs, self_ty, out);
+            }
+        }
+        syn::Pat::TupleStruct(ts) => {
+            let keys = keys(&ts.path);
+            let single = ts.path.segments.len() == 1;
+            let tys = keys
+                .iter()
+                .find_map(|k| sigs.tuple_fields.get(k))
+                .cloned()
+                .or_else(|| {
+                    // A bare variant name, if no tuple struct has it.
+                    let name = keys.last()?;
+                    if single && sigs.tuple_fields.contains_key(name) {
+                        return None;
+                    }
+                    sigs.variants_by_name.get(name).cloned().flatten()
+                })
+                .unwrap_or_default();
+            let elems: Vec<&syn::Pat> = ts.elems.iter().collect();
+            let rest = elems.iter().position(|e| matches!(e, syn::Pat::Rest(_)));
+            for (i, e) in elems.iter().enumerate() {
+                let at = match rest {
+                    Some(r) if i > r => (tys.len() + i).checked_sub(elems.len()),
+                    _ => Some(i),
+                };
+                let ty = at.and_then(|a| tys.get(a).cloned().flatten());
+                bind_pat(e, ty, sigs, self_ty, out);
+            }
+        }
+        syn::Pat::Struct(st) => {
+            let keys = keys(&st.path);
+            for f in &st.fields {
+                let ty = match &f.member {
+                    syn::Member::Named(id) => keys
+                        .iter()
+                        .find_map(|k| sigs.field_type(k, &id.to_string()))
+                        .map(str::to_string),
+                    syn::Member::Unnamed(ix) => keys
+                        .iter()
+                        .find_map(|k| sigs.tuple_fields.get(k))
+                        .and_then(|tys| tys.get(ix.index as usize).cloned().flatten()),
+                };
+                bind_pat(&f.pat, ty, sigs, self_ty, out);
+            }
+        }
+        syn::Pat::Reference(r) => bind_pat(&r.pat, expected, sigs, self_ty, out),
+        syn::Pat::Paren(pp) => bind_pat(&pp.pat, expected, sigs, self_ty, out),
+        syn::Pat::Guard(g) => bind_pat(&g.pat, expected, sigs, self_ty, out),
+        syn::Pat::Type(pt) => bind_pat(&pt.pat, type_last_segment(&pt.ty), sigs, self_ty, out),
+        syn::Pat::Or(o) => {
+            for c in &o.cases {
+                bind_pat(c, expected.clone(), sigs, self_ty, out);
+            }
+        }
+        syn::Pat::Tuple(t) => {
+            for e in &t.elems {
+                bind_pat(e, None, sigs, self_ty, out);
+            }
+        }
+        syn::Pat::Slice(sl) => {
+            for e in &sl.elems {
+                bind_pat(e, None, sigs, self_ty, out);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -401,6 +579,24 @@ impl FnTypes {
         infer_expr_type(expr, sigs, &self.bindings)
     }
 
+    /// [`FnTypes::type_of`] with the bindings of the patterns `expr` sits
+    /// under (a match arm's, an `if let`'s), innermost last, over the fn's.
+    pub fn type_of_under(
+        &self,
+        expr: &syn::Expr,
+        sigs: &FnSigIndex,
+        scopes: &[BTreeMap<String, String>],
+    ) -> Option<String> {
+        if scopes.is_empty() {
+            return self.type_of(expr, sigs);
+        }
+        let mut bindings = self.bindings.clone();
+        for s in scopes {
+            bindings.extend(s.iter().map(|(k, v)| (k.clone(), v.clone())));
+        }
+        infer_expr_type(expr, sigs, &bindings)
+    }
+
     /// Like [`FnTypes::type_of`], but `None` unless the answer is *grounded* —
     /// traceable to a type annotation, a parameter, a struct literal, an
     /// explicit cast, or arithmetic over those. Never guesses a method's return
@@ -461,6 +657,19 @@ impl<'ast, 'a> Visit<'ast> for TypeInferVisitor<'a> {
                     self.ft.bindings.insert(name, ty);
                 }
             }
+        } else if matches!(
+            l.pat,
+            syn::Pat::TupleStruct(_)
+                | syn::Pat::Struct(_)
+                | syn::Pat::Tuple(_)
+                | syn::Pat::Slice(_)
+                | syn::Pat::Or(_)
+        ) {
+            // `let Occ::Surface(s) = o else { … };`, `let W(inner) = w;`.
+            let self_ty = self.ft.bindings.get("Self").cloned();
+            self.ft
+                .bindings
+                .extend(pat_bindings(&l.pat, self.sigs, self_ty.as_deref()));
         } else if let Some(name) = name_opt {
             if let Some(init) = &l.init {
                 if let Some(ty) = infer_expr_type(&init.expr, self.sigs, &self.ft.bindings) {

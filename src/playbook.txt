@@ -30,8 +30,11 @@ PRECISE (raw AST shape — trustworthy):
 
 APPROXIMATE (semantic-lite, may have false positives/negatives):
 - field-uses `via=ti`: receiver type inferred from local lets, params,
-  and obvious constructors. Misses method-chain results, generics,
-  trait dispatch, closure captures.
+  obvious constructors, and the bindings of struct, tuple-struct and
+  enum-variant patterns (match arms, `if let`, `while let`, `let … else`).
+  Misses method-chain results, generics, trait dispatch, closure
+  parameters and captures: when only such receivers read a field, the
+  note says so and points to `--candidates` instead of "never read".
 - type-refs `via=alias`: walks `type X = Y;` chains. Misses associated-
   type re-exports (`impl Foo { type Out = Bar; }`).
 - callers `Type::method`: also matches paths where the head segment is

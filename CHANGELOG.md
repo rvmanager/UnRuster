@@ -3,6 +3,16 @@
 One line per user-visible change, newest release first. A fix for a field
 report names its entry in `FIELD_REPORTS.md`.
 
+## 0.1.132 — 2026-12-16
+
+- field-uses / fields: a binding of a struct, tuple-struct or enum-variant
+  pattern (`Occ::Surface(s) => s.role`, `if let`, `while let`, `let … else`,
+  guards, `Self::Variant`, through `Box`/`Rc`/`Arc` payloads) is typed from
+  the declaration, so its field reads count; and a field read only on
+  receivers of unknown type (a closure's parameter over a chain) is no longer
+  called never read: the note counts those reads and points to
+  `--candidates` (field report 2026-12-16 #109).
+
 ## 0.1.131 — 2026-12-16
 
 - crate-versions: an off-list lock that only path packages of another

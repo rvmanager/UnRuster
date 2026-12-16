@@ -35,6 +35,9 @@ struct FieldVisitor<'a> {
     /// Per-fn-body type maps. Pushed on fn entry, popped on exit. The last
     /// entry is the currently-enclosing fn.
     fn_types_stack: Vec<FnTypes>,
+    /// The typed bindings of the match arms and `if let`/`while let`
+    /// patterns being visited, innermost last (`Occ::Surface(s) => s.role`).
+    pat_scopes: Vec<std::collections::BTreeMap<String, String>>,
     in_write_lhs: bool,
 
     fn_sigs: &'a FnSigIndex,
@@ -91,7 +94,31 @@ impl<'a> FieldVisitor<'a> {
     fn infer_receiver(&self, base: &syn::Expr) -> Option<String> {
         self.fn_types_stack
             .last()
-            .and_then(|ft| ft.type_of(base, self.fn_sigs))
+            .and_then(|ft| ft.type_of_under(base, self.fn_sigs, &self.pat_scopes))
+    }
+
+    /// The typed bindings of a pattern, `Self::` read in the enclosing impl.
+    fn bindings_of(&self, p: &syn::Pat) -> std::collections::BTreeMap<String, String> {
+        crate::semantic::pat_bindings(
+            p,
+            self.fn_sigs,
+            self.scope.impl_stack.last().map(String::as_str),
+        )
+    }
+
+    /// The bindings of every `let` in a condition: `if let A(x) = o`, and
+    /// each `let` of a chain joined by `&&`.
+    fn cond_bindings(&self, e: &syn::Expr) -> std::collections::BTreeMap<String, String> {
+        match e {
+            syn::Expr::Let(l) => self.bindings_of(&l.pat),
+            syn::Expr::Binary(b) if matches!(b.op, syn::BinOp::And(_)) => {
+                let mut out = self.cond_bindings(&b.left);
+                out.extend(self.cond_bindings(&b.right));
+                out
+            }
+            syn::Expr::Paren(p) => self.cond_bindings(&p.expr),
+            _ => Default::default(),
+        }
     }
 
     /// Classify the receiver of a `<base>.<target_field>` access.
@@ -133,6 +160,35 @@ impl<'ast, 'a> Visit<'ast> for FieldVisitor<'a> {
     scope_visits!(item_mod, item_impl, item_trait, trait_item_fn_typed);
 
     fn_visits!(around enter_fn, leave_fn; item_fn, impl_item_fn);
+
+    fn visit_arm(&mut self, a: &'ast syn::Arm) {
+        let b = self.bindings_of(&a.pat);
+        self.pat_scopes.push(b);
+        visit::visit_arm(self, a);
+        self.pat_scopes.pop();
+    }
+
+    fn visit_expr_if(&mut self, e: &'ast syn::ExprIf) {
+        let b = self.cond_bindings(&e.cond);
+        if b.is_empty() {
+            visit::visit_expr_if(self, e);
+            return;
+        }
+        self.pat_scopes.push(b);
+        self.visit_expr(&e.cond);
+        self.visit_block(&e.then_branch);
+        self.pat_scopes.pop();
+        if let Some((_, els)) = &e.else_branch {
+            self.visit_expr(els);
+        }
+    }
+
+    fn visit_expr_while(&mut self, e: &'ast syn::ExprWhile) {
+        let b = self.cond_bindings(&e.cond);
+        self.pat_scopes.push(b);
+        visit::visit_expr_while(self, e);
+        self.pat_scopes.pop();
+    }
 
     fn visit_expr_assign(&mut self, e: &'ast syn::ExprAssign) {
         self.in_write_lhs = true;
@@ -271,6 +327,22 @@ pub fn count_kinds(
     (reads, writes, inits)
 }
 
+/// Reads of `.field` on a receiver whose type is not known, so not verified
+/// as `ty`'s: a closure's parameter over a chain (`.filter(|f| f.author…)`).
+/// The strict count leaves them out, so a zero there is "no verified read",
+/// not "never read" (FIELD_REPORTS 2026-12-16 #109).
+pub fn unverified_reads(
+    files: &[ParsedFile],
+    ty: &str,
+    field: &str,
+    fn_sigs: &FnSigIndex,
+) -> usize {
+    collect(files, ty, field, false, fn_sigs, false)
+        .iter()
+        .filter(|h| h.via == "?" && matches!(h.kind, FieldKind::Read))
+        .count()
+}
+
 fn collect(
     files: &[ParsedFile],
     ty: &str,
@@ -288,6 +360,7 @@ fn collect(
             target_field: field,
             strict,
             fn_types_stack: Vec::new(),
+            pat_scopes: Vec::new(),
             in_write_lhs: false,
             fn_sigs,
             hits: Vec::new(),
@@ -378,6 +451,16 @@ fn note_write_only(
         && opts.via_receiver.is_none()
         && opts.min_confidence.is_none();
     if !unfiltered || reads > 0 || inits == 0 {
+        return;
+    }
+    let unverified = unverified_reads(ctx.files, ty, field, &ctx.sem.fn_sigs);
+    if unverified > 0 {
+        ctx.out.note(&format!(
+            "note: no read of `{}::{}` is verified, but {} read(s) of `.{}` are on receivers of \
+             unknown type (a closure's parameter, a chain's result) and may be it: \
+             `--candidates` lists them. Check those before taking the field for unused.",
+            ty, field, unverified, field
+        ));
         return;
     }
     ctx.out.note(&format!(

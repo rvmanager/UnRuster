@@ -2675,3 +2675,56 @@ Also seen for #106 (families locked in step), md2pdf 2026-12-16: `cargo update -
 - **Why it is wrong:** the row is right (two tags locked) but its repair is one the reader has already done, and `cargo update -p fleetcrypt` is ambiguous with two locked. Nothing in this repository can move it: the tag is set in the other repository's workspace. The lock entry carries no source path, but the dependents in `Cargo.lock` (`storebis-client`, … with no `source`, i.e. path packages) do, and a path package outside the root is a different workspace. Expected: when every dependent of the off-list git package is a path package outside the repository root, the fix names that holder ("held by storebis-client, storebis-grant, storebis-seal, path dependencies from ../StoreBis: move the tag there"), as the `twice` rows already point to `cargo tree -i`. The same holds for a registry crate pinned by a path dependency's manifest.
 - **Waived meanwhile:** nothing; the row stays open until StoreBis moves to v0.9.1.
 - **Resolution (0.1.131):** a path dependency the manifests take from outside the root marks that package, and the path packages only it brings in, as another repository's. When every package depending on an off-list lock is one of those, the fix names them and the workspace manifest the repository's own path dependencies among them belong to (the nearest `Cargo.toml` with `[workspace]` upward), for a tag, a rev, a git source or a registry requirement on another semver line: TorqStead's row now reads `held by storebis-client, storebis-grant, storebis-seal, path packages of another repository: the tag is set in ../StoreBis/Server/Cargo.toml; set \`tag = "v0.9.1"\` there, and this lock follows on its next cargo build`. Their dependencies no longer count as the repository's own (no `unlisted` row, no "raise it in Cargo.toml"). Where the repository's own fix stays, a lock holding two versions updates with `-p fleetcrypt@0.4.1`. The row itself still gates, as reported: the waiver names StoreBis. Test: `crate_versions_names_the_outside_workspace_that_holds_an_old_tag`.
+
+### 2026-12-16 #109 — field-uses / fields: a read through a binding from an enum variant's tuple pattern (`Occ::Surface(s) => s.role`) is not counted, and the note says the field is never read — Augrym   [fixed in 0.1.132]
+
+- **Version:** unruster 0.1.131
+- **Command:** `unruster field-uses Surface role` (and `unruster fields Surface`), from `~/projects/Augrym/Toolbelt/plat`
+- **Row:**
+  ```
+  (0 reads, 0 writes, 5 inits; via: 0 type-inferred, 0 unknown receiver; strict=true)
+  note: no site reads `Surface::role` — 5 init(s) and no read, so the value is written and never used. Confirm with `--scope all` before removing it: a field read only from tests looks exactly like this one.
+  ```
+  `fields Surface` says the same of all eight fields: `note: written and never read: material, shape, decal, slant, role, flow, pattern, author`.
+- **Code:** the smallest repro, a crate of its own:
+  ```rust
+  pub struct Surface {
+      pub role: u8,
+  }
+
+  pub enum Occ {
+      Surface(Surface),
+      Empty,
+  }
+
+  pub fn role_of(o: &Occ) -> u8 {
+      match o {
+          Occ::Surface(s) => s.role,
+          Occ::Empty => 0,
+      }
+  }
+
+  pub fn make() -> Occ {
+      Occ::Surface(Surface { role: 1 })
+  }
+  ```
+  `unruster field-uses Surface role` gives `(0 reads, 0 writes, 1 inits …)` and the never-read note. In Augrym, `Toolbelt/plat/src/expand.rs` `merge` and `merge_group` read `s.role`, `s.material`, `s.decal` and the rest through `Occ::Surface(s)` (also `if let Occ::Surface(s) = o`, and `match o { Occ::Surface(s) if s.decal.is_none() … }`).
+- **Why it is wrong:** a miss that misleads. `s` is bound by a tuple-variant pattern whose payload type is plain from the enum's declaration, so every `s.<field>` is a read of `Surface`. The run counts none, still reports `0 unknown receiver` and `strict=true`, and its note invites removing fields the code reads in many places. Expected: infer a pattern binding's type from the variant's field type (match arms, `if let`, `let … else`, guards), or at least count these as unknown receivers, not as no reads.
+- **Waived meanwhile:** nothing (an advisory note, not a gating row)
+- **Resolution (0.1.132):** the index behind the local inference now holds each tuple struct's and enum variant's payload types (through `Box`/`Rc`/`Arc`) and each struct variant's fields, and a pattern's bindings take their type from it: match arms (guards included), `if let` and `while let` (each `let` of a `&&` chain), `let … else` and destructuring `let`, `Self::Variant` in an impl, a bare variant name when one enum has it. The arm's and the `if let`'s bindings hold only inside them. In Augrym's plat, `field-uses Surface role` now counts 15 reads and `fields Surface` reads seven of the eight fields. The eighth, `author`, is read only as `.filter(|f| f.author.is_some())`, a closure's parameter over a chain, which the inference does not type: rather than "never read", the note now says that N reads of `.author` are on receivers of unknown type and points to `--candidates` (`fields` lists it as `author (6)`), which is the report's second ask. Test: `a_read_through_a_variant_patterns_binding_is_a_read`.
+
+### 2026-12-16 #110 — every command: outside a git repository `.gitignore` is not read, though the help says "respects .gitignore", so `target/` is scanned — FleetCptn (fltmgr's release builds of every Rust offering)   [open]
+
+- **Version:** unruster 0.1.131
+- **Command:** `unruster audit --gating-only`, run by an offering's `buildtools/release.sh` in the export fltmgr's `release` builds from (`$TMPDIR/fltmgr-build/<offering>/<release>/`: `git archive` of the commit, no `.git`, by design since fltmgr V213); and `unruster inventory` in the scratch crate below
+- **Row:** none wrong, a slow run: Augrym's audit took about 13 minutes in the export and well under one in its checkout (fltmgr FINDINGS V289, "Also seen"). In the export, `target/` holds the build cache fltmgr links in (`target/x86_64-unknown-linux-musl`, `target/release`: build scripts' generated `.rs` under `build/*/out/`) and the dbmule clone the release script builds (`target/dbmule`, a whole Rust workspace).
+- **Code:** a crate with `.gitignore` = `target/`, `src/lib.rs` = `pub fn kept() {}` and `target/junk/src/lib.rs` = `pub fn ignored_by_gitignore() {}`, no `.git`:
+  ```
+  $ unruster inventory | grep -E 'kept|ignored_by'
+  fn	pub	1	kept	src/lib.rs:1
+  fn	pub	1	target::junk::ignored_by_gitignore	target/junk/src/lib.rs:1
+  $ git init -q . && unruster inventory | grep -E 'kept|ignored_by'
+  fn	pub	1	kept	src/lib.rs:1
+  ```
+- **Why it is wrong:** `--root`'s help says "respects .gitignore" without a condition, and `--exclude` "Applied on top of .gitignore". The `ignore` crate reads `.gitignore` only inside a git repository unless `WalkBuilder::require_git(false)` is set, so a tree exported from git (a release build, a `git archive`, a tarball) is scanned whole, `target/` included: slow, and its findings can include code that is not the repository's. Expected: read `.gitignore` files whether or not a `.git` is present (`require_git(false)`), or say in the run's notes that they were not read and why. typescripter may share it (not checked).
+- **Waived meanwhile:** nothing; fltmgr keeps its export without `.git` (V213) and does not work around it
