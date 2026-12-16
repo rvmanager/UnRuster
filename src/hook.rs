@@ -104,7 +104,7 @@ pub fn parse_event(raw: &str) -> Option<Event> {
 /// than the feature. It is string-literal aware, so a `"content"` appearing
 /// *inside* a value cannot be mistaken for the key — which matters here more
 /// than usual, since the values are Rust source and may well contain the word.
-fn json_string(raw: &str, key: &str) -> Option<String> {
+pub(crate) fn json_string(raw: &str, key: &str) -> Option<String> {
     let needle = format!("\"{}\"", key);
     let bytes = raw.as_bytes();
     let mut i = 0usize;

@@ -36,8 +36,9 @@
 //!   versions in the repository.
 //! * `config` / `list` / `lock` (gate) — no `unruster.kdl`, no `crates` key,
 //!   a list or lock file that does not read: never a silent pass.
-//! * `unlisted` (advisory) — a direct dependency the list does not name: a new
-//!   crate is a change to the list, not a repository's choice.
+//! * `unlisted` (gates) — a direct dependency the list does not name: a new
+//!   crate is a change to the list, not a repository's choice, and `unruster
+//!   crate <name>` (see [`crate::crate_advice`]) is asked before it is made.
 //! * `feature` (advisory) — a manifest asking a listed crate for a feature
 //!   the list does not name. Lock files do not record features, so this one
 //!   reads the `Cargo.toml` dependency declarations.
@@ -116,19 +117,24 @@ impl Problem {
 
     fn gates(self) -> bool {
         match self {
-            Problem::Config | Problem::List | Problem::Lock | Problem::OffList | Problem::Twice => {
-                true
-            }
-            Problem::Unlisted | Problem::Feature => false,
+            // An unlisted direct dependency gates: adding a crate is a list
+            // change, and `unruster crate <name>` is asked before it is made.
+            Problem::Config
+            | Problem::List
+            | Problem::Lock
+            | Problem::OffList
+            | Problem::Twice
+            | Problem::Unlisted => true,
+            Problem::Feature => false,
         }
     }
 }
 
-struct Finding {
+pub(crate) struct Finding {
     problem: Problem,
     krate: String,
     locked: String,
-    wants: String,
+    pub(crate) wants: String,
     fix: String,
     file: String,
     line: usize,
@@ -163,19 +169,19 @@ impl Finding {
 
 /// One crate the list names.
 #[derive(Debug, Default)]
-struct Want {
-    version: Option<String>,
-    tag: Option<String>,
-    rev: Option<String>,
+pub(crate) struct Want {
+    pub(crate) version: Option<String>,
+    pub(crate) tag: Option<String>,
+    pub(crate) rev: Option<String>,
     /// Further identities allowed beside the first (versions, tags or revs).
-    also: Vec<String>,
+    pub(crate) also: Vec<String>,
     /// The features the fleet builds it with; `None` when the list is silent.
-    features: Option<BTreeSet<String>>,
+    pub(crate) features: Option<BTreeSet<String>>,
 }
 
 impl Want {
     /// Does a locked package match this entry, or one of its `also`s?
-    fn accepts(&self, p: &Pkg) -> bool {
+    pub(crate) fn accepts(&self, p: &Pkg) -> bool {
         let id = p.identity();
         if self.also.iter().any(|a| a == &id || p.git_rev_is(a)) {
             return true;
@@ -188,7 +194,7 @@ impl Want {
     }
 
     /// The identity the list wants, as a row prints it.
-    fn shown(&self) -> String {
+    pub(crate) fn shown(&self) -> String {
         match (&self.tag, &self.rev, &self.version) {
             (Some(t), _, _) => format!("git tag {}", t),
             (None, Some(r), _) => format!("git rev {}", r),
@@ -370,11 +376,11 @@ fn kdl_error_at(src: &str, e: &kdl::KdlError) -> (usize, String) {
 
 /// The list this repository is held to: its path as rows print it, its
 /// entries, and the rows its own broken entries make.
-type LoadedList = (String, HashMap<String, Want>, Vec<Finding>);
+pub(crate) type LoadedList = (String, HashMap<String, Want>, Vec<Finding>);
 
 /// Read `unruster.kdl` and the list it names. `Err` carries the row that says
 /// why there is no list — the check never passes for want of one.
-fn load_list(tree: &Tree) -> Result<LoadedList, Box<Finding>> {
+pub(crate) fn load_list(tree: &Tree) -> Result<LoadedList, Box<Finding>> {
     let path = tree.config_path();
     let file = display_path(&path);
     let config_row = |line: usize, what: String, fix: &str| {
@@ -476,29 +482,29 @@ fn load_list(tree: &Tree) -> Result<LoadedList, Box<Finding>> {
 // ---------------------------------------------------------------------------
 
 #[derive(Debug)]
-struct Git {
-    tag: Option<String>,
-    rev: Option<String>,
-    sha: String,
+pub(crate) struct Git {
+    pub(crate) tag: Option<String>,
+    pub(crate) rev: Option<String>,
+    pub(crate) sha: String,
 }
 
 #[derive(Debug)]
-struct Pkg {
-    name: String,
-    version: String,
+pub(crate) struct Pkg {
+    pub(crate) name: String,
+    pub(crate) version: String,
     /// `None`: a path package — a workspace member or a local path
     /// dependency, which the repository builds itself.
-    source: Option<String>,
-    git: Option<Git>,
-    deps: Vec<String>,
-    file: String,
-    line: usize,
+    pub(crate) source: Option<String>,
+    pub(crate) git: Option<Git>,
+    pub(crate) deps: Vec<String>,
+    pub(crate) file: String,
+    pub(crate) line: usize,
 }
 
 impl Pkg {
     /// What makes two locks of the same crate the same build input: the
     /// version from a registry, the tag or rev (else the commit) from git.
-    fn identity(&self) -> String {
+    pub(crate) fn identity(&self) -> String {
         match &self.git {
             None => self.version.clone(),
             Some(g) => match (&g.tag, &g.rev) {
@@ -509,7 +515,7 @@ impl Pkg {
         }
     }
 
-    fn shown(&self) -> String {
+    pub(crate) fn shown(&self) -> String {
         match &self.git {
             None => self.version.clone(),
             Some(g) => match (&g.tag, &g.rev) {
@@ -550,7 +556,7 @@ fn parse_git(source: &str) -> Option<Git> {
 /// Every `[[package]]` of one lock file. The line is the package's `name =`
 /// line, found by walking the `[[package]]` headers in step with the parsed
 /// array — cargo writes both in the same order.
-fn parse_lock(src: &str, file: &str) -> Result<Vec<Pkg>, (usize, String)> {
+pub(crate) fn parse_lock(src: &str, file: &str) -> Result<Vec<Pkg>, (usize, String)> {
     let doc = toml_edit::Document::parse(src.to_string())
         .map_err(|e| (1, format!("Cargo.lock is not valid TOML: {}", e.message())))?;
     let headers: Vec<usize> = src
@@ -614,7 +620,7 @@ fn direct_deps(pkgs: &[Pkg]) -> BTreeSet<String> {
 /// Directories whose lock files and manifests are not the repository's own
 /// builds: build output and third-party code committed as is, always; test
 /// fixtures, unless `--scope all`.
-fn skipped_dir(rel: &Path, scope: Scope) -> bool {
+pub(crate) fn skipped_dir(rel: &Path, scope: Scope) -> bool {
     rel.components().any(|c| {
         let c = c.as_os_str().to_string_lossy();
         matches!(
@@ -841,7 +847,11 @@ fn findings(tree: &Tree) -> anyhow::Result<Found> {
             krate: name.clone(),
             locked: shown.into_iter().collect::<Vec<_>>().join(", "),
             wants: "a list entry: a new crate is a list change".to_string(),
-            fix: format!("add `crate \"{}\" \"<version>\"` to {}", name, list_file),
+            fix: format!(
+                "`unruster crate {}` names a listed alternative, or the line that registers it \
+                 in {}",
+                name, list_file
+            ),
             file: file.clone(),
             line: *line,
             key: name.clone(),

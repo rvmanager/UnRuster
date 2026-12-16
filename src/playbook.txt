@@ -1153,7 +1153,7 @@ loss from casts and conversions, processes that will not stop.
                         setting, or a list that does not read
     list      gates     a broken list entry (at the list's own line)
     lock      gates     a Cargo.lock that does not parse
-    unlisted  advisory  a direct dependency the list does not name: a new
+    unlisted  gates     a direct dependency the list does not name: a new
                         crate is a list change, made in FleetCptn
     feature   advisory  a Cargo.toml asking a listed crate for a feature
                         its `features` do not name
@@ -1164,13 +1164,36 @@ loss from casts and conversions, processes that will not stop.
       Cargo.toml, then cargo update -p <crate>
     twice: `cargo tree -i <crate>@<version>` names what holds the older
       one; move that dependency, or have the list allow the pair (`also`)
-    unlisted / feature: change the list in FleetCptn, or the manifest.
+    unlisted: `unruster crate <name>` (below) names a listed crate that
+      does the job, or the line that registers it in the list.
+    feature: change the list in FleetCptn, or the manifest.
   A crate a repository cannot move yet is a verdict, written in
   unruster.kdl (Cargo.lock keeps no comments; a waiver there covers the
   whole repository):
     // unruster: ok(crate-versions/<crate>@<locked>) <date> — <why>
   `--suggest-waivers` prints the line. When the lock moves, the waiver
   matches nothing and `waivers --orphaned` lists it.
+
+  BEFORE ADDING A CRATE, ask:
+    unruster crate <name>                 # the fleet's version, or why not
+    unruster crate <name> --need <v>      # the upgrade path to <v>
+  Listed: the fleet's version and the `Cargo.toml` line that takes it,
+  and the newest release cargo's local index cache knows (no network).
+  `--need <v>` above the list's version prints the upgrade path: the
+  list line to change, then one `upgrade` row per repository on the
+  list (an `unruster.kdl` naming the same list, beside FleetCptn) that
+  locks an older version, with its `cargo update --precise` and, for a
+  semver-incompatible step, the requirement to raise first.
+  Not listed (crate explosion is the cost being avoided):
+    built        the fleet already locks it as a dependency: register
+                 that version, it costs no new build
+    alternative  a listed crate sharing its crates.io categories,
+                 keywords or description words (read from cargo's
+                 unpacked sources; `cargo fetch` first if it says
+                 `unknown`) — take it instead
+    register     the line to add to the list, when nothing fits
+  `gate --hook` asks the same for every crate a Cargo.toml edit adds,
+  and stops the edit once with the answer.
 
 ◇ SHUTDOWN (a process that will not stop when asked)
   unruster shutdown                     # every rule, every score

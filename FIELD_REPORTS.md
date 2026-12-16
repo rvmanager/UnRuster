@@ -2538,3 +2538,9 @@ String`: a certbot command for a lineage and its domains, a dnf `baseurl` list f
   - `feature`: a `Cargo.toml` asking a listed crate for a feature its `features` do not name.
 
   A repository with no `Cargo.lock` gets no rows. Waivers live in `unruster.kdl`, since `Cargo.lock` keeps no comments. One line there covers the whole repository for its key (`crate-versions/tokio@1.47.1`, `…/hyper@0.14.32+1.7.0`, `…/config`). `--suggest-waivers` prints it, and `waivers --orphaned` lists it once the lock moves. `explain crate-versions` gives the format and the repair recipe. This repository carries its own `unruster.kdl`, with a `config` waiver until FleetCptn writes the list. Tests: `crate_versions_*` in `tests/cli.rs`.
+- **Extended (0.1.129), at the operator's request:** `unruster crate <name> [--need <v>]` answers before a crate is added:
+  - for a listed crate, the fleet's version and the newest published one;
+  - with `--need`, the upgrade path across the repositories on the list;
+  - for an unlisted crate, listed alternatives, its transitive builds in the fleet, and the line that registers it.
+
+  `gate --hook` asks it for each crate a `Cargo.toml` edit adds. `unlisted` now gates: the list should name every direct dependency in the fleet. Tests: `crate_*` and `gate_hook_stops_a_manifest_edit_that_adds_an_unlisted_crate`.

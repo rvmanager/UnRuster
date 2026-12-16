@@ -18901,8 +18901,11 @@ fn crate_versions_gates_a_crate_off_the_list_and_one_locked_twice() {
     );
     let hyper = problem("twice", "hyper");
     assert!(hyper.contains("0.14.32, 1.7.0"), "{hyper}");
-    // Advisory: a new crate is a list change; a feature the list does not name.
-    assert!(problem("unlisted", "reqwest").starts_with("0.30\t"));
+    // Advisory: a feature the list does not name.
+    // Gates: a new crate is a list change, asked with `unruster crate`.
+    let reqwest = problem("unlisted", "reqwest");
+    assert!(reqwest.starts_with("1.00\t"), "{reqwest}");
+    assert!(reqwest.contains("unruster crate reqwest"), "{reqwest}");
     let feature = problem("feature", "tokio");
     assert!(feature.contains("feature full"), "{feature}");
     assert!(feature.contains("Cargo.toml:"), "{feature}");
@@ -18915,7 +18918,7 @@ fn crate_versions_gates_a_crate_off_the_list_and_one_locked_twice() {
         .unwrap();
     assert_eq!(audit.status.code(), Some(1), "{}", all_output(&audit));
     let text = all_output(&audit);
-    assert!(text.contains("3 gating + 2 advisory"), "{text}");
+    assert!(text.contains("4 gating + 1 advisory"), "{text}");
     assert!(
         text.contains("// unruster: ok(crate-versions/tokio@1.47.1)"),
         "{text}"
@@ -19034,4 +19037,252 @@ fn crate_versions_explain_gives_the_list_format_and_the_repair() {
     assert!(out.contains("crate \"fleetcrypt\" tag=\"v0.9.1\""), "{out}");
     assert!(out.contains("--precise"), "{out}");
     assert!(out.contains("unruster.kdl"), "{out}");
+}
+
+// ── crate: asked before a crate is added ─────────────────────────────────────
+
+/// A fleet beside a list keeper: `<base>/FleetCptn/{.git, fleet/standard/
+/// crates.kdl}`, offerings `alpha` (tokio 1.47.1) and `beta` (tokio 0.2.25,
+/// a semver-incompatible step away) whose `unruster.kdl` names that list, and
+/// a fake `CARGO_HOME` whose index knows tokio up to 1.50.0 and whose unpacked
+/// sources describe `chrono`, `jiff` and `ring`. Returns `(base, cargo_home)`.
+fn crate_fleet(name: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+    let base = std::env::temp_dir().join(format!("unruster-crate-{name}"));
+    let _ = std::fs::remove_dir_all(&base);
+    let put = |rel: &str, text: &str| {
+        let p = base.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    };
+    std::fs::create_dir_all(base.join("FleetCptn/.git")).unwrap();
+    put(
+        "FleetCptn/fleet/standard/crates.kdl",
+        "crate \"tokio\" \"1.48.0\"\ncrate \"chrono\" \"0.4.42\"\ncrate \"ring\" \"0.17.14\"\n",
+    );
+    for (repo, tokio) in [("alpha", "1.47.1"), ("beta", "0.2.25")] {
+        put(
+            &format!("{repo}/unruster.kdl"),
+            "crates \"../FleetCptn/fleet/standard/crates.kdl\"\n",
+        );
+        put(
+            &format!("{repo}/Cargo.toml"),
+            &format!("[package]\nname = \"{repo}\"\nversion = \"0.1.0\"\n\n[dependencies]\ntokio = \"1\"\n"),
+        );
+        put(&format!("{repo}/src/main.rs"), "fn main() {}\n");
+        put(
+            &format!("{repo}/Cargo.lock"),
+            &format!(
+                "version = 4\n\n[[package]]\nname = \"{repo}\"\nversion = \"0.1.0\"\ndependencies = [\n \"tokio\",\n]\n\n\
+                 [[package]]\nname = \"time\"\nversion = \"0.3.46\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\n\n\
+                 [[package]]\nname = \"tokio\"\nversion = \"{tokio}\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\n"
+            ),
+        );
+    }
+    let home = base.join("cargo-home");
+    let mut index = b"\x03\x02\x00\x00\x00etag: \"x\"\x00".to_vec();
+    for (v, yanked) in [
+        ("1.48.0", false),
+        ("1.50.0", false),
+        ("1.51.0", true),
+        ("2.0.0-alpha.1", false),
+    ] {
+        index.extend_from_slice(
+            format!(
+                "{v}\0{{\"name\":\"tokio\",\"vers\":\"{v}\",\"deps\":[],\"yanked\":{yanked}}}\0"
+            )
+            .as_bytes(),
+        );
+    }
+    let idx = home.join("registry/index/index.crates.io-test/.cache/to/ki/tokio");
+    std::fs::create_dir_all(idx.parent().unwrap()).unwrap();
+    std::fs::write(idx, index).unwrap();
+    for (dir, desc, keywords, categories) in [
+        (
+            "chrono-0.4.42",
+            "Date and time library for Rust",
+            "[\"date\", \"time\", \"calendar\"]",
+            "[\"date-and-time\"]",
+        ),
+        (
+            "jiff-0.2.16",
+            "A date-time library that encourages you to jump into the pit of success.",
+            "[\"date\", \"time\", \"calendar\", \"zone\"]",
+            "[\"date-and-time\"]",
+        ),
+        (
+            "ring-0.17.14",
+            "An experiment.",
+            "[\"crypto\", \"cryptography\"]",
+            "[\"cryptography\"]",
+        ),
+        (
+            "serde_bytes-0.11.0",
+            "Optimized handling of &[u8] for Serde",
+            "[\"serde\"]",
+            "[\"encoding\"]",
+        ),
+    ] {
+        let name = dir.rsplit_once('-').unwrap().0;
+        let p = home.join(format!(
+            "registry/src/index.crates.io-test/{dir}/Cargo.toml"
+        ));
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(
+            p,
+            format!("[package]\nname = \"{name}\"\ndescription = \"{desc}\"\nkeywords = {keywords}\ncategories = {categories}\n"),
+        )
+        .unwrap();
+    }
+    (base, home)
+}
+
+fn crate_rows(base: &std::path::Path, home: &std::path::Path, args: &[&str]) -> Vec<String> {
+    let alpha = base.join("alpha");
+    let mut all = vec!["--root", alpha.to_str().unwrap(), "crate"];
+    all.extend_from_slice(args);
+    let out = ur().env("CARGO_HOME", home).args(&all).output().unwrap();
+    assert!(out.status.success(), "{}", all_output(&out));
+    rows_of(&out.stdout)
+}
+
+/// The answer for a listed crate: the fleet's version, the line that takes
+/// it, and the newest release cargo's index knows — not the yanked one, not
+/// the pre-release.
+#[test]
+fn crate_answers_with_the_fleets_version_and_the_newest_published() {
+    let (base, home) = crate_fleet("listed");
+    let rows = crate_rows(&base, &home, &["tokio"]);
+    assert!(rows[0].starts_with("listed\ttokio\t1.48.0\t"), "{rows:?}");
+    assert!(rows[0].contains("tokio = \"1.48\""), "{rows:?}");
+    assert!(
+        rows.iter()
+            .any(|r| r.starts_with("newer\ttokio\t1.50.0\t") && r.contains("--need 1.50.0")),
+        "{rows:?}"
+    );
+}
+
+/// `--need` above the list: the list line first, then every repository on the
+/// list locking older, with its command — the semver-incompatible one told to
+/// raise its requirement.
+#[test]
+fn crate_need_prints_the_upgrade_path_for_every_repository_on_the_list() {
+    let (base, home) = crate_fleet("need");
+    let rows = crate_rows(&base, &home, &["tokio", "--need", "1.50.0"]);
+    assert!(
+        rows.iter()
+            .any(|r| r.starts_with("list\ttokio\t1.50.0\t")
+                && r.contains("crate \"tokio\" \"1.50.0\"")),
+        "{rows:?}"
+    );
+    let alpha = rows
+        .iter()
+        .find(|r| r.contains("1.47.1 -> 1.50.0"))
+        .expect("alpha");
+    assert!(alpha.contains("alpha: cd "), "{alpha}");
+    assert!(
+        alpha.contains("cargo update -p tokio@1.47.1 --precise 1.50.0"),
+        "{alpha}"
+    );
+    assert!(!alpha.contains("raise"), "{alpha}");
+    let beta = rows
+        .iter()
+        .find(|r| r.contains("0.2.25 -> 1.50.0"))
+        .expect("beta");
+    assert!(beta.contains("raise `tokio = \"1.50\"`"), "{beta}");
+    // At or below the list's version there is nothing to move.
+    let rows = crate_rows(&base, &home, &["tokio", "--need", "1.48.0"]);
+    assert!(
+        rows.iter().any(|r| r.starts_with("satisfied\t")),
+        "{rows:?}"
+    );
+    assert!(!rows.iter().any(|r| r.starts_with("upgrade\t")), "{rows:?}");
+}
+
+/// Not listed: a listed crate that does the job comes first, and the fleet's
+/// transitive copy; a crate nothing on the list resembles gets the line that
+/// registers it.
+#[test]
+fn crate_offers_a_listed_alternative_before_registering_a_new_one() {
+    let (base, home) = crate_fleet("unlisted");
+    let rows = crate_rows(&base, &home, &["jiff"]);
+    assert!(rows[0].starts_with("unlisted\tjiff\t"), "{rows:?}");
+    let alt = rows
+        .iter()
+        .find(|r| r.starts_with("alternative\t"))
+        .expect("an alternative");
+    assert!(alt.starts_with("alternative\tchrono\t0.4.42\t"), "{alt}");
+    assert!(alt.contains("date-and-time"), "{alt}");
+    assert!(
+        !rows.iter().any(|r| r.starts_with("alternative\tring")),
+        "{rows:?}"
+    );
+    assert!(
+        rows.iter().any(|r| r.starts_with("register\tjiff\t") && r.contains("if none of the alternatives")),
+        "{rows:?}"
+    );
+
+    let rows = crate_rows(&base, &home, &["serde_bytes"]);
+    assert!(
+        !rows.iter().any(|r| r.starts_with("alternative\t")),
+        "{rows:?}"
+    );
+    assert!(
+        rows.iter().any(|r| r.starts_with("register\tserde_bytes\t")
+            && r.contains("no listed crate does its job")),
+        "{rows:?}"
+    );
+
+    // Already built in the fleet: taking that version costs no new build.
+    let rows = crate_rows(&base, &home, &["time"]);
+    let built = rows
+        .iter()
+        .find(|r| r.starts_with("built\t"))
+        .expect("built");
+    assert!(
+        built.contains("0.3.46") && built.contains("alpha, beta"),
+        "{built}"
+    );
+    assert!(
+        rows.iter().any(|r| r.contains("crate \"time\" \"0.3.46\"")),
+        "{rows:?}"
+    );
+}
+
+/// The edit hook asks the list when a `Cargo.toml` edit adds a crate: it
+/// stops the edit once with the answer, and stays out of a listed one.
+#[test]
+fn gate_hook_stops_a_manifest_edit_that_adds_an_unlisted_crate() {
+    let (base, home) = crate_fleet("hook");
+    let alpha = base.join("alpha");
+    let cache = base.join("ack-cache");
+    let manifest = alpha.join("Cargo.toml");
+    let event = |text: &str| {
+        format!(
+            "{{\"tool_name\":\"Edit\",\"tool_input\":{{\"file_path\":\"{}\",\"old_string\":\"tokio = \\\"1\\\"\",\"new_string\":\"{}\"}}}}",
+            manifest.display(),
+            text
+        )
+    };
+    let call = |ev: String| {
+        ur().env("CARGO_HOME", &home)
+            .env("UNRUSTER_CACHE_DIR", &cache)
+            .args(["--root", alpha.to_str().unwrap(), "gate", "--hook"])
+            .write_stdin(ev)
+            .output()
+            .unwrap()
+    };
+    let adds_jiff = event("tokio = \\\"1\\\"\\njiff = \\\"0.2\\\"");
+    let first = call(adds_jiff.clone());
+    assert_eq!(first.status.code(), Some(2), "{}", all_output(&first));
+    let err = String::from_utf8_lossy(&first.stderr);
+    assert!(err.contains("jiff — not on the fleet's list"), "{err}");
+    assert!(err.contains("alternative chrono 0.4.42"), "{err}");
+    assert!(
+        call(adds_jiff).status.success(),
+        "an identical retry goes through"
+    );
+
+    let listed = call(event("tokio = \\\"1\\\"\\nchrono = \\\"0.4\\\""));
+    assert!(listed.status.success(), "{}", all_output(&listed));
+    assert!(listed.stdout.is_empty(), "{}", all_output(&listed));
 }

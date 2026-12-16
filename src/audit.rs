@@ -971,12 +971,12 @@ pub fn run(
         &mut || Ok(Counts::flat(uuid_not_v7::run(ctx)?)),
     )?;
     section(
-        "[high] crate-versions — locked crates off the fleet's list, or locked twice; gating on \
-         off-list/twice/config/list/lock (explain: crate-versions)",
+        "[high] crate-versions — locked crates off the fleet's list, locked twice, or not on it; \
+         gating on off-list/twice/unlisted/config/list/lock (explain: crate-versions)",
         "crate-versions",
-        // Tiered: a crate locked off the list, or twice, gates; a direct
-        // dependency the list does not name, and a feature it does not name,
-        // are context — a new crate is a list change, made in FleetCptn.
+        // Tiered: a crate locked off the list, twice, or not on it at all
+        // gates — a new crate is a list change, made in FleetCptn after
+        // `unruster crate <name>`; a feature the list does not name is context.
         Gate::Tiered,
         None,
         &mut || crate_versions::run_counted(ctx),

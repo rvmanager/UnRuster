@@ -3,6 +3,22 @@
 One line per user-visible change, newest release first. A fix for a field
 report names its entry in `FIELD_REPORTS.md`.
 
+## 0.1.129 — 2026-12-15
+
+- crate (new command): `unruster crate <name>` is asked before a crate is
+  added. For a listed crate it gives the fleet's version, the `Cargo.toml`
+  line and the newest release in cargo's local index cache. `--need <v>`
+  prints the upgrade path: the list line, then every repository on the list
+  that locks an older version, with its `cargo update --precise` (and the
+  requirement to raise for a semver-incompatible step). For an unlisted
+  crate it gives the listed crates that do the same job (shared crates.io
+  categories, keywords, description words), where the fleet already builds
+  it, and the line that registers it in the list.
+- gate --hook: a `Cargo.toml` edit that adds a crate the list does not name
+  is stopped once with that answer.
+- crate-versions: an unlisted direct dependency now gates; its row points
+  at `unruster crate <name>`.
+
 ## 0.1.128 — 2026-12-15
 
 - crate-versions (new, gating in `audit`): every `Cargo.lock` under the

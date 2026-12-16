@@ -22,6 +22,7 @@ mod contract_drift;
 mod conversion_pairs;
 mod conversions;
 mod corpus;
+mod crate_advice;
 mod crate_versions;
 mod dead_code;
 mod divergence;
@@ -284,6 +285,16 @@ enum Cmd {
     /// `gate --hook` reads a Claude Code `PreToolUse` event on stdin and
     /// answers on the tool's own protocol — see `explain pre-write-gate`.
     Gate(GateArgs),
+    /// Ask before adding a crate: the fleet's version of it from the list
+    /// `unruster.kdl` names, and the newest one published (cargo's local
+    /// index cache, no network). `--need <v>` above the list's version prints
+    /// the upgrade path: the list line to change and every repository on the
+    /// list that locks an older version, with the command that moves it. For a
+    /// crate the list does not name: the listed crates that do the same job
+    /// (shared crates.io categories, keywords and description words), where
+    /// the fleet already builds it, and the line that registers it.
+    /// `gate --hook` asks this for every crate a `Cargo.toml` edit adds.
+    Crate(CrateArgs),
     /// The documentation and the code disagreeing. Four classes: a `# Panics`
     /// section over a body that cannot panic, a documented `pub` fn that panics
     /// without one, an `# Errors` section over a fn returning no `Result`, and
@@ -640,6 +651,7 @@ fn cmd_name(cmd: &Cmd) -> &'static str {
         Cmd::NearClones(_) => "near-clones",
         Cmd::Similar(_) => "similar",
         Cmd::Gate(_) => "gate",
+        Cmd::Crate(_) => "crate",
         Cmd::DocDrift(_) => "doc-drift",
         Cmd::Asserts(_) => "asserts",
         Cmd::ValidationDrift(_) => "validation-drift",
@@ -714,6 +726,7 @@ impl Cmd {
             | Cmd::Asserts(_)
             | Cmd::ValidationDrift(_)
             | Cmd::Gate(_)
+            | Cmd::Crate(_)
             | Cmd::Cache(_)
             | Cmd::BlindSpots
             | Cmd::Inventory(_)
@@ -773,6 +786,7 @@ impl Cmd {
             // rows without `|| true`; the hook path (`--hook`) has its own
             // protocol and decides there.
             | Cmd::Gate(_)
+            | Cmd::Crate(_)
             | Cmd::Cache(_)
             | Cmd::BlindSpots
             | Cmd::Inventory(_)
@@ -995,6 +1009,16 @@ struct NearClonesArgs {
     /// gates on.
     #[arg(long, default_value_t = 0.0)]
     min_score: f64,
+}
+
+#[derive(Args)]
+struct CrateArgs {
+    /// The crate about to be added (its crates.io name).
+    name: String,
+    /// The version the work needs, when the list's is too old: prints the
+    /// upgrade path for every repository on the list.
+    #[arg(long, value_name = "VERSION")]
+    need: Option<String>,
 }
 
 #[derive(Args)]
@@ -2069,6 +2093,7 @@ fn traits_of(cmd: &Cmd) -> CmdTraits {
         // scans the whole tree, tests included, so the scope note would be
         // wrong here rather than merely redundant.
         Cmd::Gate(_) => t.catalogue(),
+        Cmd::Crate(_) => t.catalogue(),
 
         // `.corpus()` because `waivers` re-runs the battery to count hits, and
         // three of those checks (`clones`, `near-clones`, `concepts`) read
@@ -2652,7 +2677,7 @@ fn dispatch(
         // cannot be added without deciding where it runs; reaching one means
         // that early return was removed, which is a bug worth naming rather
         // than a silent no-op.
-        Cmd::Gate(_) | Cmd::Cache(_) => anyhow::bail!(
+        Cmd::Gate(_) | Cmd::Cache(_) | Cmd::Crate(_) => anyhow::bail!(
             "internal: `gate`/`cache` run before the tree scan and should have \
              returned in main"
         ),
@@ -3299,6 +3324,33 @@ fn run_gate_hook(
     if !matches!(ev.tool_name.as_str(), "Write" | "Edit" | "MultiEdit") {
         return Ok(());
     }
+    // A manifest edit that adds a crate: the fleet's list is asked first.
+    if ev.file_path.ends_with("Cargo.toml") {
+        let lines = crate_advice::hook_lines(root, &ev.file_path, &ev.text);
+        if lines.is_empty() {
+            return Ok(());
+        }
+        let body = format!(
+            "unruster gate: {} adds crate(s) the fleet's list does not name. A new crate \
+             is a list change, not a repository's choice — take a listed alternative, or \
+             register it in the list (FleetCptn) first. `unruster crate <name>` says the \
+             same at any time:\n{}\n(Repeat the edit and it will go through; `audit` gates \
+             the unlisted crate until the list names it.)",
+            ev.file_path,
+            lines.join("\n")
+        );
+        let blocking = match mode {
+            hook::Mode::Block => true,
+            hook::Mode::WarnOnce => !hook::seen_before(root, &lines.join("\n")),
+            hook::Mode::Warn | hook::Mode::Off => false,
+        };
+        if blocking {
+            eprintln!("{}", body);
+            std::process::exit(2);
+        }
+        println!("{}", hook::advisory_json(&body));
+        return Ok(());
+    }
     if !ev.file_path.ends_with(".rs") || ev.text.trim().is_empty() {
         return Ok(());
     }
@@ -3423,6 +3475,10 @@ fn main() -> Result<()> {
     // and parses only the files whose exact bytes it has not seen.
     if let Cmd::Cache(a) = &cli.cmd {
         return run_cache(&out, &cli.root, a);
+    }
+    // Lock files, the list and cargo's registry: no Rust is read, so no scan.
+    if let Cmd::Crate(a) = &cli.cmd {
+        return crate_advice::run(&out, &cli.root, &cli.exclude, &a.name, a.need.as_deref());
     }
     if let Cmd::Gate(a) = &cli.cmd {
         let cache = open_cache(cli.no_cache, &cli.root);
