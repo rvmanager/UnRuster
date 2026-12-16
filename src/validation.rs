@@ -409,6 +409,7 @@ fn pat_names(p: &syn::Pat, out: &mut Vec<String>) {
         syn::Pat::TupleStruct(t) => t.elems.iter().for_each(|e| pat_names(e, out)),
         syn::Pat::Type(t) => pat_names(&t.pat, out),
         syn::Pat::Reference(r) => pat_names(&r.pat, out),
+        syn::Pat::Guard(g) => pat_names(&g.pat, out),
         _ => {}
     }
 }
@@ -737,7 +738,7 @@ impl<'ast> Visit<'ast> for Collector<'_> {
     /// either. A bare `None` arm value refuses nothing here (#10).
     fn visit_expr_match(&mut self, e: &'ast syn::ExprMatch) {
         for arm in &e.arms {
-            if arm_hands_on(&arm.pat) {
+            if arm_hands_on(crate::ast::arm_pat(arm)) {
                 continue;
             }
             let kind = match crate::ast::peel_expr(&arm.body) {
@@ -750,7 +751,7 @@ impl<'ast> Visit<'ast> for Collector<'_> {
             if let Some(k) = kind.filter(|k| *k != "tail-none") {
                 let line = line_of_span(arm.fat_arrow_token.spans[0]);
                 self.hit(k, line, Some(&e.expr), None);
-                if let Some((_, g)) = &arm.guard {
+                if let Some(g) = crate::ast::arm_guard(arm) {
                     self.hit(k, line, Some(g), None);
                 }
             }

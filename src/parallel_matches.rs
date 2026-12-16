@@ -138,6 +138,7 @@ impl<'a> ParaVisitor<'a> {
             }
             syn::Pat::Reference(r) => self.collect_variants(&r.pat, out),
             syn::Pat::Paren(p) => self.collect_variants(&p.pat, out),
+            syn::Pat::Guard(g) => self.collect_variants(&g.pat, out),
             _ => {}
         }
     }
@@ -512,20 +513,21 @@ impl<'ast, 'a> Visit<'ast> for ParaVisitor<'a> {
         let mut rejecting = false;
         self.qualifier.borrow_mut().take();
         for arm in &e.arms {
-            for v in self.variant_in_pattern(&arm.pat) {
+            let pat = crate::ast::arm_pat(arm);
+            for v in self.variant_in_pattern(pat) {
                 if !variants.contains(&v) {
                     variants.push(v);
                 }
             }
-            if Self::is_wildcard(&arm.pat) {
+            if Self::is_wildcard(pat) {
                 wildcard = true;
                 if arm_routes_through_scrutinee(&arm.body, &e.expr) {
                     trait_routed = true;
                 }
-                if arm.guard.is_none()
+                if crate::ast::arm_guard(arm).is_none()
                     && arm_rejects(
                         &arm.body,
-                        &rejection_names(&arm.pat, &e.expr),
+                        &rejection_names(pat, &e.expr),
                         self.helpers
                             .get_or_init(|| rejecting_helpers(self.all_files)),
                     )

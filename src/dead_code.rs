@@ -624,7 +624,7 @@ fn referenced_types(files: &[ParsedFile]) -> BTreeSet<String> {
         fn visit_item_impl(&mut self, i: &'ast syn::ItemImpl) {
             let own = crate::ast::type_short(&i.self_ty);
             // A trait impl still names the trait; the self type is skipped.
-            if let Some((_, tr, _)) = &i.trait_ {
+            if let Some((tr, _)) = &i.trait_ {
                 self.visit_path(tr);
             }
             for g in &i.generics.params {

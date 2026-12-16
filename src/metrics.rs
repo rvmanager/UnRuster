@@ -198,14 +198,14 @@ impl<'ast> Visit<'ast> for ComplexityVisitor {
 
     fn visit_expr_match(&mut self, e: &'ast syn::ExprMatch) {
         for arm in &e.arms {
-            if !Self::is_wildcard_pat(&arm.pat) {
+            if !Self::is_wildcard_pat(crate::ast::arm_pat(arm)) {
                 self.cyclo += 1;
             }
         }
         self.enter();
         self.visit_expr(&e.expr);
         for arm in &e.arms {
-            if let Some((_, g)) = &arm.guard {
+            if let Some(g) = crate::ast::arm_guard(arm) {
                 self.cyclo += 1;
                 self.visit_expr(g);
             }

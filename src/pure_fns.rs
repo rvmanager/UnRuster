@@ -318,7 +318,7 @@ impl<'ast> Visit<'ast> for DeclCollector<'_> {
         let of_trait = i
             .trait_
             .as_ref()
-            .and_then(|(_, path, _)| path.segments.last())
+            .and_then(|(path, _)| path.segments.last())
             .map(|s| s.ident.to_string());
         for item in &i.items {
             if let syn::ImplItem::Fn(f) = item {

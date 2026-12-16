@@ -635,7 +635,7 @@ impl<'ast, 'a> Visit<'ast> for IndexVisitor<'a> {
         let trait_name = i
             .trait_
             .as_ref()
-            .and_then(|(_, p, _)| p.segments.last().map(|s| s.ident.to_string()));
+            .and_then(|(p, _)| p.segments.last().map(|s| s.ident.to_string()));
         // `_with_args`, not `path_to_string`: without the generic arguments a
         // file with eight `impl From<T> for Val` blocks renders eight rows all
         // reading `impl From for Val`, and the only thing telling them apart is
@@ -648,8 +648,12 @@ impl<'ast, 'a> Visit<'ast> for IndexVisitor<'a> {
         // filters on those, and a filter that demanded the arguments would make
         // the common query unspellable.
         let header = match &i.trait_ {
-            Some((bang, trait_path, _)) => {
-                let prefix = if bang.is_some() { "!" } else { "" };
+            Some((trait_path, _)) => {
+                let prefix = if i.modifiers.polarity.is_some() {
+                    "!"
+                } else {
+                    ""
+                };
                 format!(
                     "impl {}{} for {}",
                     prefix,

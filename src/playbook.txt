@@ -1134,7 +1134,8 @@ loss from casts and conversions, processes that will not stop.
   The repository's unruster.kdl, at its root, names the list relative
   to itself:
     crates "../FleetCptn/fleet/standard/crates.kdl"
-  The list (KDL), one `crate` node per crate:
+  The list (KDL), one `crate` node per crate, and the fleet's toolchain:
+    toolchain "1.97.1"                      // every lock builds with it
     crate "tokio" "1.48.0"                  // registry: the exact version
     crate "fleetcrypt" tag="v0.9.1"         // git: by tag
     crate "sdk" rev="0123abc"               //   or by rev (a sha prefix)
@@ -1155,11 +1156,31 @@ loss from casts and conversions, processes that will not stop.
     lock      gates     a Cargo.lock that does not parse
     unlisted  gates     a direct dependency the list does not name: a new
                         crate is a list change, made in FleetCptn
+    toolchain gates     a lock whose directory builds with another
+                        toolchain than the list's: no rust-toolchain
+                        [.toml] governs it (rustup's nearest one upward;
+                        it follows `stable`), or one names another
+                        channel. `components`/`targets` are its own.
     feature   advisory  a Cargo.toml asking a listed crate for a feature
-                        its `features` do not name
+                        outside what its `features` turn on (expanded
+                        through the crate's own [features], read from
+                        cargo's unpacked sources: `full` is tokio's
+                        `rt`, `macros`, …)
   Fix (the row's `fix` column says which):
-    off-list, registry: cargo update -p <crate>@<locked> --precise <v>
-      — and raise the Cargo.toml requirement if cargo refuses
+    off-list, registry: cargo update -p <crate>@<locked> --precise <v>,
+      where <v> is the list's version or the `also` on the locked
+      version's semver line. Another line: a direct dependency raises
+      its Cargo.toml requirement first (and adapts the code); one a
+      third-party crate holds names `cargo tree -i`, and moves with that
+      crate or becomes an `also`.
+    off-list, a family pinned with `=` (wasm-bindgen/js-sys/web-sys,
+      serde/serde_core): no member moves alone, so every member's row
+      prints one `cargo update -p a@x -p b@y …` naming the whole family,
+      unlisted members included (found from cargo's index cache).
+    toolchain: add rust-toolchain.toml at the repository root,
+      [toolchain] channel = "<the list's>", or set that channel; a real
+      exception (Xtensa firmware on `esp`) is a waiver keyed
+      toolchain@<the lock's directory>.
     off-list, git: set `tag = "<tag>"` (or `rev`) on the dependency in
       Cargo.toml, then cargo update -p <crate>
     twice: `cargo tree -i <crate>@<version>` names what holds the older

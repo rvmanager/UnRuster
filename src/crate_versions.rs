@@ -19,6 +19,7 @@
 //! and the list names one version per crate:
 //!
 //! ```kdl
+//! toolchain "1.97.1"                    // the fleet's Rust toolchain
 //! crate "tokio" "1.48.0" {
 //!     features "macros" "rt-multi-thread" "net" "time"
 //! }
@@ -39,14 +40,20 @@
 //! * `unlisted` (gates) — a direct dependency the list does not name: a new
 //!   crate is a change to the list, not a repository's choice, and `unruster
 //!   crate <name>` (see [`crate::crate_advice`]) is asked before it is made.
+//! * `toolchain` (gates) — a lock whose directory builds with another Rust
+//!   toolchain than the list's `toolchain "…"`: no `rust-toolchain[.toml]`
+//!   governs it, or one names another channel. rustc is part of every sccache
+//!   key, so two toolchains share nothing.
 //! * `feature` (advisory) — a manifest asking a listed crate for a feature
-//!   the list does not name. Lock files do not record features, so this one
-//!   reads the `Cargo.toml` dependency declarations.
+//!   outside what the list's features turn on (through the crate's own
+//!   `[features]`, from cargo's unpacked sources). Lock files do not record
+//!   features, so this one reads the `Cargo.toml` dependency declarations.
 //!
 //! **Waivers** live in `unruster.kdl` itself — `Cargo.lock` is rewritten by
 //! cargo and keeps no comments. A `// unruster: ok(crate-versions/<key>) …`
 //! line anywhere in it covers the whole repository for that key.
 
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
@@ -100,6 +107,7 @@ enum Problem {
     Twice,
     Unlisted,
     Feature,
+    Toolchain,
 }
 
 impl Problem {
@@ -112,6 +120,7 @@ impl Problem {
             Problem::Twice => "twice",
             Problem::Unlisted => "unlisted",
             Problem::Feature => "feature",
+            Problem::Toolchain => "toolchain",
         }
     }
 
@@ -124,7 +133,8 @@ impl Problem {
             | Problem::Lock
             | Problem::OffList
             | Problem::Twice
-            | Problem::Unlisted => true,
+            | Problem::Unlisted
+            | Problem::Toolchain => true,
             Problem::Feature => false,
         }
     }
@@ -140,7 +150,8 @@ pub(crate) struct Finding {
     line: usize,
     /// The waiver key: `<crate>@<locked>` for `off-list`, `<crate>@<a>+<b>`
     /// for `twice`, `<crate>` for `unlisted`, `<crate>/<feature>` for
-    /// `feature`, and the problem's own name for `config`/`list`/`lock`.
+    /// `feature`, `toolchain@<lock's directory>` for `toolchain`, and the
+    /// problem's own name for `config`/`list`/`lock`.
     key: String,
     /// Where its waiver goes: the repository's `unruster.kdl`, whatever file
     /// the row is in. Set by [`run_counted`] once the findings are in.
@@ -193,6 +204,28 @@ impl Want {
         }
     }
 
+    /// The version a registry lock should move to: the list's, or the `also`
+    /// on the locked version's semver line when there is one — a third-party
+    /// crate holding `crypto-common 0.1` moves to the `also` 0.1.7, which
+    /// cargo can do, not to 0.2.2, which it cannot (FIELD_REPORTS 2026-12-16
+    /// #103). `None` for a git entry.
+    pub(crate) fn target_for(&self, p: &Pkg) -> Option<String> {
+        if self.tag.is_some() || self.rev.is_some() {
+            return None;
+        }
+        let main = self.version.clone()?;
+        if p.git.is_some() || crate::crate_advice::compatible(&p.version, &main) {
+            return Some(main);
+        }
+        Some(
+            self.also
+                .iter()
+                .find(|a| crate::crate_advice::compatible(&p.version, a))
+                .cloned()
+                .unwrap_or(main),
+        )
+    }
+
     /// The identity the list wants, as a row prints it.
     pub(crate) fn shown(&self) -> String {
         match (&self.tag, &self.rev, &self.version) {
@@ -235,8 +268,9 @@ fn args_and_props(node: &kdl::KdlNode) -> ArgsAndProps {
 /// Parse the master list. Problems in it are rows at the list's own lines: a
 /// broken entry fails every repository's gate until it is fixed, once, in the
 /// one place it is kept.
-fn parse_list(src: &str, file: &str) -> (HashMap<String, Want>, Vec<Finding>) {
+fn parse_list(src: &str, file: &str) -> List {
     let mut wants: HashMap<String, Want> = HashMap::new();
+    let mut toolchain: Option<String> = None;
     let mut bad = Vec::new();
     let mut flag = |line: usize, what: String| {
         bad.push(Finding::plain(
@@ -252,16 +286,34 @@ fn parse_list(src: &str, file: &str) -> (HashMap<String, Want>, Vec<Finding>) {
         Err(e) => {
             let (line, msg) = kdl_error_at(src, &e);
             flag(line, format!("the list is not valid KDL: {}", msg));
-            return (wants, bad);
+            return List {
+                file: file.to_string(),
+                wants,
+                toolchain,
+                bad,
+            };
         }
     };
     for node in doc.nodes() {
         let line = line_at_offset(src, node.span().offset());
+        if node.name().value() == "toolchain" {
+            let (args, props) = args_and_props(node);
+            match (args.as_slice(), props.is_empty(), &toolchain) {
+                ([Some(t)], true, None) => toolchain = Some(t.clone()),
+                ([Some(_)], true, Some(_)) => flag(line, "`toolchain` is given twice".to_string()),
+                _ => flag(
+                    line,
+                    "`toolchain` takes one string: the fleet's channel, like \"1.97.1\""
+                        .to_string(),
+                ),
+            }
+            continue;
+        }
         if node.name().value() != "crate" {
             flag(
                 line,
                 format!(
-                    "unknown node `{}` (the list holds `crate` nodes)",
+                    "unknown node `{}` (the list holds `crate` nodes and one `toolchain`)",
                     node.name().value()
                 ),
             );
@@ -353,7 +405,12 @@ fn parse_list(src: &str, file: &str) -> (HashMap<String, Want>, Vec<Finding>) {
         }
         wants.insert(name, want);
     }
-    (wants, bad)
+    List {
+        file: file.to_string(),
+        wants,
+        toolchain,
+        bad,
+    }
 }
 
 /// Where a KDL parse failed, and what it said.
@@ -374,13 +431,21 @@ fn kdl_error_at(src: &str, e: &kdl::KdlError) -> (usize, String) {
 // The repository's configuration
 // ---------------------------------------------------------------------------
 
-/// The list this repository is held to: its path as rows print it, its
-/// entries, and the rows its own broken entries make.
-pub(crate) type LoadedList = (String, HashMap<String, Want>, Vec<Finding>);
+/// The list this repository is held to.
+pub(crate) struct List {
+    /// Its path, as rows print it.
+    pub(crate) file: String,
+    pub(crate) wants: HashMap<String, Want>,
+    /// The fleet's Rust toolchain (`toolchain "1.97.1"`), when the list names
+    /// one (FIELD_REPORTS 2026-12-16 #104).
+    pub(crate) toolchain: Option<String>,
+    /// The rows the list's own broken entries make.
+    pub(crate) bad: Vec<Finding>,
+}
 
 /// Read `unruster.kdl` and the list it names. `Err` carries the row that says
 /// why there is no list — the check never passes for want of one.
-pub(crate) fn load_list(tree: &Tree) -> Result<LoadedList, Box<Finding>> {
+pub(crate) fn load_list(tree: &Tree) -> Result<List, Box<Finding>> {
     let path = tree.config_path();
     let file = display_path(&path);
     let config_row = |line: usize, what: String, fix: &str| {
@@ -473,8 +538,7 @@ pub(crate) fn load_list(tree: &Tree) -> Result<LoadedList, Box<Finding>> {
              beside this repository",
         )
     })?;
-    let (wants, bad) = parse_list(&list_src, &list_file);
-    Ok((list_file, wants, bad))
+    Ok(parse_list(&list_src, &list_file))
 }
 
 // ---------------------------------------------------------------------------
@@ -602,19 +666,34 @@ pub(crate) fn parse_lock(src: &str, file: &str) -> Result<Vec<Pkg>, (usize, Stri
 /// The names a lock file's path packages depend on directly, among the
 /// packages it locks from a registry or git.
 fn direct_deps(pkgs: &[Pkg]) -> BTreeSet<String> {
-    let sourced: BTreeSet<&str> = pkgs
+    direct_ids(pkgs).into_iter().map(|(n, _)| n).collect()
+}
+
+/// The registry or git packages the repository's own packages depend on, as
+/// `(name, version)`: a lock entry names the version only when two are locked
+/// (`"syn 2.0.117"`), and then the other one is somebody else's.
+fn direct_ids(pkgs: &[Pkg]) -> BTreeSet<(String, String)> {
+    let sourced: Vec<&Pkg> = pkgs.iter().filter(|p| p.source.is_some()).collect();
+    let mut out = BTreeSet::new();
+    // `"name"`, `"name version"` or `"name version (source)"`.
+    for d in pkgs
         .iter()
-        .filter(|p| p.source.is_some())
-        .map(|p| p.name.as_str())
-        .collect();
-    pkgs.iter()
         .filter(|p| p.source.is_none())
         .flat_map(|p| p.deps.iter())
-        // `"name"`, `"name version"` or `"name version (source)"`.
-        .filter_map(|d| d.split_whitespace().next())
-        .filter(|n| sourced.contains(n))
-        .map(str::to_string)
-        .collect()
+    {
+        let mut words = d.split_whitespace();
+        let Some(name) = words.next() else {
+            continue;
+        };
+        let version = words.next();
+        for p in sourced
+            .iter()
+            .filter(|p| p.name == name && version.is_none_or(|v| v == p.version))
+        {
+            out.insert((p.name.clone(), p.version.clone()));
+        }
+    }
+    out
 }
 
 /// Directories whose lock files and manifests are not the repository's own
@@ -741,6 +820,7 @@ fn findings(tree: &Tree) -> anyhow::Result<Found> {
     let mut out = Vec::new();
     let mut pkgs: Vec<Pkg> = Vec::new();
     let mut direct: BTreeMap<String, (String, usize)> = BTreeMap::new();
+    let mut direct_versions: BTreeSet<(String, String)> = BTreeSet::new();
     for path in &locks {
         let file = display_path(path);
         let parsed = std::fs::read_to_string(path)
@@ -748,6 +828,7 @@ fn findings(tree: &Tree) -> anyhow::Result<Found> {
             .and_then(|src| parse_lock(&src, &file));
         match parsed {
             Ok(ps) => {
+                direct_versions.extend(direct_ids(&ps));
                 for d in direct_deps(&ps) {
                     if let Some(p) = ps.iter().find(|p| p.name == d && p.source.is_some()) {
                         direct.entry(d).or_insert((p.file.clone(), p.line));
@@ -764,7 +845,12 @@ fn findings(tree: &Tree) -> anyhow::Result<Found> {
             )),
         }
     }
-    let (list_file, wants, bad) = match load_list(tree) {
+    let List {
+        file: list_file,
+        wants,
+        toolchain,
+        bad,
+    } = match load_list(tree) {
         Ok(l) => l,
         Err(f) => {
             out.push(*f);
@@ -772,6 +858,9 @@ fn findings(tree: &Tree) -> anyhow::Result<Found> {
         }
     };
     out.extend(bad);
+    if let Some(tc) = &toolchain {
+        out.extend(toolchain_rows(tree, &locks, tc));
+    }
 
     let mut by_name: BTreeMap<&str, Vec<&Pkg>> = BTreeMap::new();
     for p in &pkgs {
@@ -787,12 +876,26 @@ fn findings(tree: &Tree) -> anyhow::Result<Found> {
                     if !seen.insert((p.file.as_str(), p.identity())) {
                         continue;
                     }
+                    let target = want.target_for(p);
+                    let wants_shown = match &target {
+                        Some(t) if Some(t) != want.version.as_ref() => {
+                            format!("{} (the `also` on this line)", t)
+                        }
+                        Some(t) => t.clone(),
+                        None => want.shown(),
+                    };
                     out.push(Finding {
                         problem: Problem::OffList,
                         krate: name.to_string(),
                         locked: p.shown(),
-                        wants: want.shown(),
-                        fix: off_list_fix(name, p, want),
+                        wants: wants_shown,
+                        fix: off_list_fix(
+                            name,
+                            p,
+                            want,
+                            target.as_deref(),
+                            direct_versions.contains(&(name.to_string(), p.version.clone())),
+                        ),
                         file: p.file.clone(),
                         line: p.line,
                         key: format!("{}@{}", name, p.identity()),
@@ -858,6 +961,7 @@ fn findings(tree: &Tree) -> anyhow::Result<Found> {
             waiver_file: String::new(),
         });
     }
+    let mut tables: HashMap<String, Option<BTreeMap<String, Vec<String>>>> = HashMap::new();
     for path in &manifests {
         // unruster: ok(error-swallows/let-else-ok) 2026-12-15 — a manifest the
         // walk found and that no longer reads asks for no features.
@@ -866,12 +970,43 @@ fn findings(tree: &Tree) -> anyhow::Result<Found> {
         };
         let file = display_path(path);
         for (name, feature, line) in asked_features(&src) {
-            let Some(allowed) = wants.get(&name).and_then(|w| w.features.as_ref()) else {
+            let Some(want) = wants.get(&name) else {
                 continue;
             };
-            if allowed.contains(&feature) {
+            let Some(allowed) = want.features.as_ref() else {
+                continue;
+            };
+            let table = tables.entry(name.clone()).or_insert_with(|| {
+                let locked = by_name
+                    .get(name.as_str())
+                    .into_iter()
+                    .flatten()
+                    .map(|p| &p.version);
+                want.version
+                    .iter()
+                    .chain(locked)
+                    .find_map(|v| crate::crate_advice::feature_table(&name, v))
+            });
+            // The list's features turn on more than they name: `full` is
+            // tokio's `rt`, `macros`, `net`… (FIELD_REPORTS 2026-12-16 #105).
+            let built = match table {
+                Some(t) => {
+                    feature_closure(t, allowed.iter().cloned().chain(["default".to_string()]))
+                }
+                None => allowed.clone(),
+            };
+            if built.contains(&feature) {
                 continue;
             }
+            let unread = if table.is_none() {
+                format!(
+                    " ({}'s own [features] are not in cargo's local sources, so the list's \
+                     features were compared by name; `cargo fetch` lets the check expand them)",
+                    name
+                )
+            } else {
+                String::new()
+            };
             out.push(Finding {
                 problem: Problem::Feature,
                 krate: name.clone(),
@@ -881,8 +1016,8 @@ fn findings(tree: &Tree) -> anyhow::Result<Found> {
                     allowed.iter().cloned().collect::<Vec<_>>().join(" ")
                 ),
                 fix: format!(
-                    "drop the feature, or add it to `{}`'s features in {}",
-                    name, list_file
+                    "drop the feature, or add it to `{}`'s features in {}{}",
+                    name, list_file, unread
                 ),
                 file: file.clone(),
                 line,
@@ -891,17 +1026,19 @@ fn findings(tree: &Tree) -> anyhow::Result<Found> {
             });
         }
     }
+    group_families(&mut out, &pkgs);
     Ok((out, locks.len(), Some(list_file)))
 }
 
-/// The command that moves one lock to the list's version.
-fn off_list_fix(name: &str, p: &Pkg, want: &Want) -> String {
+/// The command that moves one lock to the list's version: `target`, the
+/// list's version or the `also` on the locked version's line.
+fn off_list_fix(name: &str, p: &Pkg, want: &Want, target: Option<&str>, direct: bool) -> String {
     let dir = Path::new(&p.file)
         .parent()
         .map(|d| d.to_string_lossy().to_string())
         .filter(|d| !d.is_empty());
     let cd = dir.map(|d| format!("cd {} && ", d)).unwrap_or_default();
-    match (&want.tag, &want.rev, &want.version, &p.git) {
+    match (&want.tag, &want.rev, target, &p.git) {
         (Some(t), _, _, _) => format!(
             "set `tag = \"{}\"` on `{}` in Cargo.toml, then {}cargo update -p {}",
             t, name, cd, name
@@ -910,17 +1047,302 @@ fn off_list_fix(name: &str, p: &Pkg, want: &Want) -> String {
             "set `rev = \"{}\"` on `{}` in Cargo.toml, then {}cargo update -p {}",
             r, name, cd, name
         ),
-        (None, None, Some(v), None) => format!(
-            "{}cargo update -p {}@{} --precise {} (raise the Cargo.toml requirement if it \
-             refuses)",
-            cd, name, p.version, v
-        ),
         (None, None, Some(v), Some(_)) => format!(
             "depend on `{} = \"{}\"` from the registry, not git, then {}cargo update -p {}",
             name, v, cd, name
         ),
+        (None, None, Some(v), None) if crate::crate_advice::compatible(&p.version, v) => {
+            format!(
+                "{}cargo update -p {}@{} --precise {}",
+                cd, name, p.version, v
+            )
+        }
+        // Another semver line: cargo cannot get there by `--precise`.
+        (None, None, Some(v), None) if direct => format!(
+            "raise `{} = \"{}\"` in Cargo.toml (another semver line: adapt the code), then \
+             {}cargo update -p {}@{}",
+            name,
+            crate::crate_advice::requirement(v),
+            cd,
+            name,
+            p.version
+        ),
+        (None, None, Some(_), None) => format!(
+            "a dependency holds {} {}'s semver line, which the list does not name: `{}cargo \
+             tree -i {}@{}` names it; it moves when that dependency does, or the list names \
+             this line with an `also`",
+            name, p.version, cd, name, p.version
+        ),
         (None, None, None, _) => "-".to_string(),
     }
+}
+
+/// Every feature `start` turns on, through the crate's own `[features]`:
+/// `full = ["rt", "macros", …]`, a `dep:x` or `x/feature` entry turning on
+/// the optional dependency `x` (which is a feature name too, unless `x?/`).
+fn feature_closure(
+    table: &BTreeMap<String, Vec<String>>,
+    start: impl IntoIterator<Item = String>,
+) -> BTreeSet<String> {
+    let mut seen = BTreeSet::new();
+    let mut todo: Vec<String> = start.into_iter().collect();
+    while let Some(f) = todo.pop() {
+        if !seen.insert(f.clone()) {
+            continue;
+        }
+        for e in table.get(&f).into_iter().flatten() {
+            if let Some(dep) = e.strip_prefix("dep:") {
+                seen.insert(dep.to_string());
+            } else if let Some((dep, _)) = e.split_once('/') {
+                if !dep.ends_with('?') {
+                    todo.push(dep.to_string());
+                }
+            } else {
+                todo.push(e.clone());
+            }
+        }
+    }
+    seen
+}
+
+/// Off-list locks cargo can only move together: `js-sys 0.3.104` requires
+/// `wasm-bindgen = "=0.2.127"`, so neither moves alone, and each row's own
+/// `--precise` fails (FIELD_REPORTS 2026-12-16 #106). From cargo's index cache
+/// (no network), two ways a `=` ties packages of one lock file: the target
+/// version pins a dependency (`serde 1.0.230` → `serde_core =1.0.230`), or a
+/// locked dependent pins the old version (`js-sys 0.3.104` → `wasm-bindgen
+/// =0.2.127`). The rows of a family that cannot move alone get one command
+/// naming all of it, unlisted members included.
+fn group_families(out: &mut [Finding], pkgs: &[Pkg]) {
+    let mut by_file: BTreeMap<&str, Vec<&Pkg>> = BTreeMap::new();
+    for p in pkgs.iter().filter(|p| p.git.is_none()) {
+        by_file.entry(p.file.as_str()).or_default().push(p);
+    }
+    for (file, lock) in by_file {
+        // spec `name@from` → target, for every package that has to move.
+        let mut moving: BTreeMap<String, Option<String>> = BTreeMap::new();
+        let mut todo: Vec<(String, String, Option<String>)> = Vec::new();
+        for f in out
+            .iter()
+            .filter(|f| f.problem == Problem::OffList && f.file == file)
+        {
+            let Some((name, from)) = f.key.split_once('@') else {
+                continue;
+            };
+            let to = f.wants.split(' ').next().map(str::to_string);
+            if lock.iter().any(|p| p.name == name && p.version == from) {
+                moving.insert(f.key.clone(), to.clone());
+                todo.push((name.to_string(), from.to_string(), to));
+            }
+        }
+        // Union-find over specs, by name.
+        let mut parent: BTreeMap<String, String> = BTreeMap::new();
+        fn root(parent: &mut BTreeMap<String, String>, x: &str) -> String {
+            let mut r = x.to_string();
+            while let Some(p) = parent.get(&r).filter(|p| **p != r) {
+                r = p.clone();
+            }
+            parent.insert(x.to_string(), r.clone());
+            r
+        }
+        let join = |parent: &mut BTreeMap<String, String>, a: &str, b: &str| {
+            let (ra, rb) = (root(parent, a), root(parent, b));
+            if ra != rb {
+                parent.insert(ra, rb);
+            }
+        };
+        while let Some((name, from, to)) = todo.pop() {
+            let me = format!("{}@{}", name, from);
+            // The target pins a dependency that the lock holds elsewhere.
+            if let Some(to) = &to {
+                for (dep, req) in crate::crate_advice::requirements(&name, to).unwrap_or_default() {
+                    let Some(x) = req.trim().strip_prefix('=').map(str::trim) else {
+                        continue;
+                    };
+                    for d in lock.iter().filter(|d| d.name == dep && d.version != x) {
+                        let spec = format!("{}@{}", d.name, d.version);
+                        join(&mut parent, &me, &spec);
+                        if let Entry::Vacant(slot) = moving.entry(spec) {
+                            slot.insert(Some(x.to_string()));
+                            todo.push((d.name.clone(), d.version.clone(), Some(x.to_string())));
+                        }
+                    }
+                }
+            }
+            // A locked dependent pins the version being left.
+            let pinned = format!("={}", from);
+            for q in lock.iter().filter(|q| {
+                q.deps
+                    .iter()
+                    .any(|d| d == &name || *d == format!("{} {}", name, from))
+            }) {
+                let reqs =
+                    crate::crate_advice::requirements(&q.name, &q.version).unwrap_or_default();
+                if !reqs.iter().any(|(d, r)| d == &name && r.trim() == pinned) {
+                    continue;
+                }
+                let spec = format!("{}@{}", q.name, q.version);
+                join(&mut parent, &me, &spec);
+                if let Entry::Vacant(slot) = moving.entry(spec) {
+                    let to_q = to.as_ref().and_then(|t| {
+                        let vs = crate::crate_advice::versions_pinning(&q.name, &name, t);
+                        vs.iter()
+                            .find(|v| crate::crate_advice::compatible(&q.version, v))
+                            .or(vs.first())
+                            .cloned()
+                    });
+                    slot.insert(to_q.clone());
+                    todo.push((q.name.clone(), q.version.clone(), to_q));
+                }
+            }
+        }
+        let mut groups: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for spec in moving.keys() {
+            groups
+                .entry(root(&mut parent, spec))
+                .or_default()
+                .push(spec.clone());
+        }
+        for members in groups.into_values().filter(|m| m.len() > 1) {
+            let cd = Path::new(file)
+                .parent()
+                .map(|d| d.to_string_lossy().to_string())
+                .filter(|d| !d.is_empty())
+                .map(|d| format!("cd {} && ", d))
+                .unwrap_or_default();
+            let specs: Vec<String> = members.iter().map(|m| format!("-p {}", m)).collect();
+            let targets: Vec<String> = members
+                .iter()
+                .map(|m| {
+                    let name = m.split('@').next().unwrap_or(m);
+                    match moving.get(m).cloned().flatten() {
+                        Some(t) => format!("{} {}", name, t),
+                        None => name.to_string(),
+                    }
+                })
+                .collect();
+            let fix = format!(
+                "{}cargo update {} — one command: `=` requirements tie these together, so no \
+                 one of them moves alone; each goes to its newest compatible release (expected: \
+                 {}), then run crate-versions again",
+                cd,
+                specs.join(" "),
+                targets.join(", ")
+            );
+            for f in out.iter_mut().filter(|f| {
+                f.problem == Problem::OffList && f.file == file && members.contains(&f.key)
+            }) {
+                f.fix = fix.clone();
+            }
+        }
+    }
+}
+
+/// The `rust-toolchain` file rustup reads for `dir`: the nearest one upward,
+/// `rust-toolchain` before `rust-toolchain.toml` in one directory.
+fn governing_toolchain(dir: &Path) -> Option<PathBuf> {
+    let abs = dir.canonicalize().ok()?;
+    abs.ancestors().find_map(|a| {
+        ["rust-toolchain", "rust-toolchain.toml"]
+            .iter()
+            .map(|n| a.join(n))
+            .find(|p| p.is_file())
+    })
+}
+
+/// The channel a toolchain file names, and its line: `[toolchain] channel =
+/// "…"`, or a legacy `rust-toolchain` holding the channel alone.
+fn toolchain_channel(src: &str) -> Option<(String, usize)> {
+    let line_of = |needle: &str| {
+        src.lines()
+            .position(|l| l.trim_start().starts_with(needle))
+            .map_or(1, |i| i + 1)
+    };
+    if let Ok(doc) = toml_edit::Document::parse(src.to_string()) {
+        if let Some(t) = doc.get("toolchain") {
+            let channel = t.get("channel").and_then(|c| c.as_str())?;
+            return Some((channel.to_string(), line_of("channel")));
+        }
+    }
+    let first = src
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty() && !l.starts_with('#'))?;
+    (!first.contains('=') && !first.starts_with('[')).then(|| (first.to_string(), line_of(first)))
+}
+
+/// One row per lock file whose directory builds with another toolchain than
+/// the fleet's: no `rust-toolchain[.toml]` governs it (it follows `stable`),
+/// or one names another channel (FIELD_REPORTS 2026-12-16 #104). `components`
+/// and `targets` are the repository's own and never compared.
+fn toolchain_rows(tree: &Tree, locks: &[PathBuf], fleet: &str) -> Vec<Finding> {
+    let mut out = Vec::new();
+    let mut seen = BTreeSet::new();
+    for lock in locks {
+        let dir = lock.parent().unwrap_or(Path::new("."));
+        let rel = dir
+            .strip_prefix(tree.root)
+            .ok()
+            .map(|r| r.to_string_lossy().to_string())
+            .filter(|r| !r.is_empty())
+            .unwrap_or_else(|| ".".to_string());
+        let key = format!("toolchain@{}", rel);
+        if !seen.insert(key.clone()) {
+            continue;
+        }
+        let pin = format!("[toolchain] channel = \"{}\"", fleet);
+        match governing_toolchain(dir) {
+            None => out.push(Finding {
+                problem: Problem::Toolchain,
+                krate: "-".to_string(),
+                locked: "no rust-toolchain.toml (follows stable)".to_string(),
+                wants: format!("toolchain {}", fleet),
+                fix: format!(
+                    "add rust-toolchain.toml at the repository root (it covers every lock below \
+                     it) or beside {}: {}",
+                    display_path(lock),
+                    pin
+                ),
+                file: display_path(lock),
+                line: 1,
+                key,
+                waiver_file: String::new(),
+            }),
+            Some(path) => {
+                // Inside the repository, as rows print paths; an ancestor's
+                // file (rustup walks up past the root) by its whole path.
+                // unruster: ok(error-swallows/.ok) 2026-12-16 — display only: a root that does not canonicalize prints the file's whole path, which still names it
+                let shown = tree
+                    .root
+                    .canonicalize()
+                    .ok()
+                    .and_then(|root| path.strip_prefix(root).ok().map(display_path))
+                    .unwrap_or_else(|| display_path(&path));
+                // A file rustup finds but this cannot read, or whose channel
+                // does not parse, is a row saying so — never a silent pass.
+                let (channel, line) = match std::fs::read_to_string(&path) {
+                    Ok(src) => toolchain_channel(&src)
+                        .unwrap_or_else(|| ("(no channel read)".to_string(), 1)),
+                    Err(e) => (format!("(the file does not read: {})", e), 1),
+                };
+                if channel == fleet {
+                    continue;
+                }
+                out.push(Finding {
+                    problem: Problem::Toolchain,
+                    krate: "-".to_string(),
+                    locked: format!("channel {}", channel),
+                    wants: format!("toolchain {}", fleet),
+                    fix: format!("set {} in {}", pin, shown),
+                    file: shown,
+                    line,
+                    key,
+                    waiver_file: String::new(),
+                });
+            }
+        }
+    }
+    out
 }
 
 pub fn run(ctx: &AnalysisCtx) -> anyhow::Result<usize> {
@@ -1004,7 +1426,7 @@ mod tests {
     #[test]
     fn a_list_entry_needs_a_version_and_an_also_needs_a_reason() {
         let src = "crate \"tokio\" \"1.48.0\"\ncrate \"serde\"\ncrate \"windows-sys\" \"0.61.2\" {\n    also \"0.59.0\"\n}\n";
-        let (wants, bad) = parse_list(src, "crates.kdl");
+        let List { wants, bad, .. } = parse_list(src, "crates.kdl");
         assert!(wants.contains_key("tokio"));
         let lines: Vec<usize> = bad.iter().map(|f| f.line).collect();
         assert_eq!(

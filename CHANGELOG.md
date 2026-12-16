@@ -3,6 +3,28 @@
 One line per user-visible change, newest release first. A fix for a field
 report names its entry in `FIELD_REPORTS.md`.
 
+## 0.1.130 — 2026-12-16
+
+- crate-versions: a lock on an `also`'s semver line moves to that `also`, and
+  no `--precise` is printed across a semver line: a direct dependency raises
+  its requirement, a third-party holder is named by `cargo tree -i` (field
+  report 2026-12-16 #103).
+- crate-versions: the list's `toolchain "…"` holds every lock file's
+  directory to the fleet's Rust toolchain via `rust-toolchain[.toml]`; new
+  gating `toolchain` row, waivable per directory (#104).
+- crate-versions: the list's features are expanded through the crate's own
+  `[features]` (cargo's unpacked sources), so `rt` under `full` is no row
+  (#105).
+- crate-versions: off-list locks tied by `=` requirements (wasm-bindgen and
+  js-sys, serde and serde_core) get one grouped `cargo update` naming the
+  whole family, found from cargo's index cache (#106).
+- error-swallows: a keyed `.get(…)`/`.get_object(…)` method call is I/O only
+  when awaited or on a receiver that leaves the process; an in-memory
+  dictionary lookup no longer gates as `io` (#107).
+- Parser: syn 3 (the fleet's version). A match arm's guard now lives in its
+  pattern; every analysis reads arms through `ast::arm_pat`/`arm_guard`, so
+  guarded arms are seen as before.
+
 ## 0.1.129 — 2026-12-15
 
 - crate (new command): `unruster crate <name>` is asked before a crate is

@@ -363,7 +363,7 @@ pub fn path_to_string_with_args(p: &syn::Path) -> String {
             // bound onto one spelling, the same identity collision the const
             // arm above had.
             syn::PathArguments::Parenthesized(p) => {
-                let args: Vec<String> = p.inputs.iter().map(type_to_string).collect();
+                let args: Vec<String> = p.inputs.iter().map(|a| type_to_string(&a.ty)).collect();
                 s.push('(');
                 s.push_str(&args.join(", "));
                 s.push(')');
@@ -548,7 +548,7 @@ pub fn type_to_string(t: &syn::Type) -> String {
         ),
         syn::Type::Ptr(p) => format!(
             "*{}{}",
-            if p.mutability.is_some() {
+            if matches!(p.mutability, syn::PointerMutability::Mut(_)) {
                 "mut "
             } else {
                 "const "
@@ -567,7 +567,7 @@ pub fn type_to_string(t: &syn::Type) -> String {
         ),
         syn::Type::ImplTrait(i) => format!("impl {}", bounds_to_string(&i.bounds)),
         syn::Type::TraitObject(o) => format!("dyn {}", bounds_to_string(&o.bounds)),
-        syn::Type::BareFn(f) => bare_fn_to_string(f),
+        syn::Type::FnPtr(f) => bare_fn_to_string(f),
         syn::Type::Macro(m) => format!("{}!", path_to_string(&m.mac.path)),
         syn::Type::Infer(_) => "_".to_string(),
         syn::Type::Never(_) => "!".to_string(),
@@ -588,11 +588,7 @@ fn bounds_to_string(
         .iter()
         .map(|b| match b {
             syn::TypeParamBound::Trait(t) => {
-                let q = if matches!(t.modifier, syn::TraitBoundModifier::Maybe(_)) {
-                    "?"
-                } else {
-                    ""
-                };
+                let q = if t.maybe.is_some() { "?" } else { "" };
                 format!("{}{}", q, path_to_string_with_args(&t.path))
             }
             syn::TypeParamBound::Lifetime(l) => format!("'{}", l.ident),
@@ -608,7 +604,7 @@ fn bounds_to_string(
 
 /// `fn(A, B) -> C`. The arity alone already separates fn pointers that the old
 /// single `fn(_)` spelling merged.
-fn bare_fn_to_string(f: &syn::TypeBareFn) -> String {
+fn bare_fn_to_string(f: &syn::TypeFnPtr) -> String {
     let args: Vec<String> = f.inputs.iter().map(|i| type_to_string(&i.ty)).collect();
     let variadic = if f.variadic.is_some() { ", ..." } else { "" };
     let ret = match &f.output {
@@ -1213,7 +1209,8 @@ macro_rules! local_scope_visits {
         }
 
         fn visit_arm(&mut self, a: &'ast syn::Arm) {
-            self.scopes.open_patterns(std::iter::once(&a.pat));
+            self.scopes
+                .open_patterns(std::iter::once(crate::ast::arm_pat(a)));
             syn::visit::visit_arm(self, a);
             self.scopes.close();
         }
@@ -1301,11 +1298,31 @@ pub fn peel_expr(mut e: &syn::Expr) -> &syn::Expr {
 /// references and parens? `Ok` is what makes an `if let` / `while let` an
 /// error path rather than an optional lookup; `Err` is an arm that handles a
 /// failure.
+/// A match arm's pattern without its `if` guard. syn 3 keeps the guard inside
+/// the pattern (`Pat::Guard`), so an analysis that read `arm.pat` directly
+/// would stop seeing the variant of every guarded arm: every arm's pattern is
+/// read through here, and its guard through [`arm_guard`].
+pub fn arm_pat(a: &syn::Arm) -> &syn::Pat {
+    match &a.pat {
+        syn::Pat::Guard(g) => &g.pat,
+        p => p,
+    }
+}
+
+/// A match arm's `if` guard, when it has one.
+pub fn arm_guard(a: &syn::Arm) -> Option<&syn::Expr> {
+    match &a.pat {
+        syn::Pat::Guard(g) => Some(&g.guard),
+        _ => None,
+    }
+}
+
 pub fn pat_is_variant(p: &syn::Pat, variant: &str) -> bool {
     match p {
         syn::Pat::TupleStruct(ts) => ts.path.segments.last().is_some_and(|s| s.ident == variant),
         syn::Pat::Reference(r) => pat_is_variant(&r.pat, variant),
         syn::Pat::Paren(p) => pat_is_variant(&p.pat, variant),
+        syn::Pat::Guard(g) => pat_is_variant(&g.pat, variant),
         _ => false,
     }
 }

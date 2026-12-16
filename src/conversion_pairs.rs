@@ -35,7 +35,7 @@ struct FromVisitor<'a> {
 
 impl<'ast, 'a> Visit<'ast> for FromVisitor<'a> {
     fn visit_item_impl(&mut self, i: &'ast syn::ItemImpl) {
-        let Some((_, trait_path, _)) = &i.trait_ else {
+        let Some((trait_path, _)) = &i.trait_ else {
             visit::visit_item_impl(self, i);
             return;
         };

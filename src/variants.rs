@@ -96,9 +96,9 @@ impl<'ast, 'a> Visit<'ast> for SiteVisitor<'a> {
     fn visit_arm(&mut self, a: &'ast syn::Arm) {
         let saved = self.in_pat;
         self.in_pat = true;
-        self.visit_pat(&a.pat);
+        self.visit_pat(crate::ast::arm_pat(a));
         self.in_pat = saved;
-        if let Some((_, g)) = &a.guard {
+        if let Some(g) = crate::ast::arm_guard(a) {
             self.visit_expr(g);
         }
         self.visit_expr(&a.body);

@@ -54,7 +54,7 @@ impl<'a> TakesMutVisitor<'a> {
 
     /// `&mut self` only counts when the enclosing impl is for the target type.
     fn receiver_hit(&self, r: &syn::Receiver) -> Option<String> {
-        if r.mutability.is_none() || r.reference.is_none() {
+        if !matches!(r.kind, syn::ReceiverKind::Reference(_, _, Some(_))) {
             return None;
         }
         let in_target = self
@@ -139,7 +139,7 @@ impl MutSurfaceVisitor<'_> {
         for input in &sig.inputs {
             let ty = match input {
                 syn::FnArg::Receiver(r) => {
-                    if r.mutability.is_none() || r.reference.is_none() {
+                    if !matches!(r.kind, syn::ReceiverKind::Reference(_, _, Some(_))) {
                         continue;
                     }
                     self.scope.impl_stack.last().cloned()

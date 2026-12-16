@@ -616,7 +616,7 @@ impl<'ast> Visit<'ast> for BindingCollector<'_> {
         visit::visit_expr_closure(self, c);
     }
     fn visit_arm(&mut self, a: &'ast syn::Arm) {
-        self.r.bind_pat(&a.pat);
+        self.r.bind_pat(crate::ast::arm_pat(a));
         visit::visit_arm(self, a);
     }
     fn visit_expr_for_loop(&mut self, e: &'ast syn::ExprForLoop) {

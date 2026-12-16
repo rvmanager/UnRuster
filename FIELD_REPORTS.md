@@ -2544,3 +2544,124 @@ String`: a certbot command for a lineage and its domains, a dnf `baseurl` list f
   - for an unlisted crate, listed alternatives, its transitive builds in the fleet, and the line that registers it.
 
   `gate --hook` asks it for each crate a `Cargo.toml` edit adds. `unlisted` now gates: the list should name every direct dependency in the fleet. Tests: `crate_*` and `gate_hook_stops_a_manifest_edit_that_adds_an_unlisted_crate`.
+
+### 2026-12-16 #103 — crate-versions (`off-list`): the fix column names the list's main version when the locked one sits on the line of an `also`, so it sends you to an update cargo cannot make — KeyMoot   [fixed in 0.1.130]
+
+- **Version:** unruster 0.1.129
+- **Command:** `unruster crate-versions` (and `unruster audit --gating-only`), from KeyMoot's root, `unruster.kdl` naming `../FleetCptn/fleet/standard/crates.kdl`
+- **Row:** `off-list	crypto-common	0.1.6	0.2.2	cd Server && cargo update -p crypto-common@0.1.6 --precise 0.2.2 (raise the Cargo.toml requirement if it refuses)	Server/Cargo.lock:821`
+- **Code:** the list has
+  ```kdl
+  crate "crypto-common" "0.2.2" {
+      also "0.1.7" reason="held by cipher, digest"
+  }
+  ```
+  and KeyMoot's `Server/Cargo.lock` locks `crypto-common 0.1.6` through `digest 0.10.7` ← `sha2 0.10.9` ← `wasm_split_macros 0.2.2` ← leptos 0.8.23, beside `crypto-common 0.2.2`.
+- **Why it is wrong:** 0.1.6 is off-list, rightly, but the allowed version on its line is the `also` 0.1.7, not 0.2.2. `cargo update -p crypto-common@0.1.6 --precise 0.2.2` cannot be done (digest 0.10 requires `^0.1`), and "raise the Cargo.toml requirement" points at a requirement the repository does not have: a third-party crate holds the line. I read the row as "needs an `also` in the fleet list" and nearly asked FleetCptn for one that already exists. `cargo update -p crypto-common@0.1.6 --precise 0.1.7` closes it (it also moves generic-array 0.14.9 to 0.14.7, which crypto-common 0.1.7 pins). Expected: when the locked version shares a semver line with an `also`, the target column and the fix name that `also` version.
+- **Waived meanwhile:** nothing; the lock moved to 0.1.7.
+- **Resolution (0.1.130):** the target of an `off-list` row is the list's version, or the `also` on the locked version's semver line (caret rule). That row shows `0.1.7 (the \`also\` on this line)` and the fix `cargo update -p crypto-common@0.1.6 --precise 0.1.7`. A `--precise` is never printed across a semver line any more:
+  - a direct dependency on another line is told to raise its `Cargo.toml` requirement (and adapt the code);
+  - a line a third-party crate holds gets `cargo tree -i <crate>@<locked>` and "moves with that dependency, or the list names this line with an \`also\`".
+
+  Tests: `crate_versions_sends_a_lock_on_an_also_line_to_the_also`, `crate_versions_never_prints_a_precise_across_a_semver_line`.
+
+### 2026-12-16 #104 — missing capability: no check that a repository builds with the fleet's Rust toolchain — FleetCptn (every Rust repository)   [fixed in 0.1.130]
+
+- **Version:** `unruster 0.1.129`
+- **Command:** `unruster audit --gating-only`, from each Rust repository's root (its gate step)
+- **Row:** none: nothing compares a repository's `rust-toolchain.toml` with the toolchain the fleet
+  has chosen, so a repository with no pin silently builds with whatever `stable` rustup has.
+- **Code:** the fleet's 43 Rust repositories, 2026-12-16 (FleetCptn session):
+  - 19 pin `channel = "1.97.1"` (KeyMoot, Sonzor, Weyzzer, … mostly in `Server/rust-toolchain.toml`);
+  - 22 pin nothing (Canary, FleetCptn, KnowBr, dbmule, fleetcrypt, rdnf5, typescripter, unruster
+    itself, …), so they follow `stable`;
+  - `MathePals/firmware/rust-toolchain.toml` says `channel = "stable"`;
+  - `MotorSpass/Firmware/main/rust-toolchain.toml` says `channel = "esp"` (Espressif's Xtensa fork,
+    a real exception).
+- **Why it is wrong:** the operator wants one toolchain across the fleet (2026-12-16). rustc's
+  version is part of every sccache key and of cargo's fingerprints, so the day `rustup update`
+  moves `stable` to 1.98 the unpinned repositories stop sharing compiled crates with the pinned
+  ones, the same split #102 removed for crate versions. Measured: today `stable` and `1.97.1` are
+  the same compiler and do share (a crate built with `+stable` is an sccache hit under `+1.97.1`).
+- **Wanted** (the design is unruster's):
+  1. **The fleet's toolchain in the crate list** (say `toolchain "1.97.1"` in
+     `fleet/standard/crates.kdl`); until then FleetCptn records it in
+     `fleet/standard/rust-toolchain.toml`.
+  2. **A gating row** (in `crate-versions`, or its own check) when a directory holding a
+     `Cargo.lock` builds with another toolchain: no `rust-toolchain[.toml]` governing it (the
+     nearest one upward, as rustup resolves it), or a `channel` other than the fleet's.
+     `components` and `targets` are the repository's own and never compared.
+  3. **A waiver with a reason** for a real exception (`channel = "esp"` in MotorSpass's Xtensa
+     firmware), via `--suggest-waivers`.
+  4. `explain` with the repair: the `rust-toolchain.toml` to add, copied from the fleet's.
+- **Waived meanwhile:** nothing (a missing capability carries nothing).
+- **Resolution (0.1.130):** the list takes one `toolchain "1.97.1"` node. With it, `crate-versions` gives each lock file's directory a gating `toolchain` row in two cases:
+  - no `rust-toolchain[.toml]` governs it (rustup's nearest one upward, `rust-toolchain` before `.toml`): the fix is the `rust-toolchain.toml` to add, `[toolchain] channel = "1.97.1"`;
+  - the governing file names another channel: the row sits at that file's `channel` line.
+
+  `components` and `targets` are never compared. The waiver key is `toolchain@<the lock's directory>` (`toolchain@.` at the root, `toolchain@Firmware/main` for MotorSpass's `esp`), printed by `--suggest-waivers`. `explain crate-versions` gives the repair. A list without `toolchain` checks nothing, so the rollout starts when FleetCptn adds the line. Test: `crate_versions_holds_each_lock_to_the_fleets_toolchain`.
+
+### 2026-12-16 #105 — crate-versions (`feature`): a feature that a listed feature already turns on (tokio `rt` under `full`) is a row, and the fix says "drop the feature" — FleetCptn (fleetcrypt, rdnf5, pg_vitess, HuugeSched, …)   [fixed in 0.1.130]
+
+- **Version:** `unruster 0.1.129`
+- **Command:** `unruster crate-versions --top 0`, from `~/projects/fleetcrypt`, with
+  `crate "tokio" "1.54.2" { features "full" }` in `FleetCptn/fleet/standard/crates.kdl`
+- **Row:** `feature	tokio	feature rt	features full	drop the feature, or add it to `tokio`'s features in ../FleetCptn/fleet/standard/crates.kdl	Cargo.toml:79`
+  (and `macros`, `net`, `io-util`; 76 such rows across 14 repositories)
+- **Code:** `tokio = { version = "1", features = ["rt", "macros", "net", "io-util"] }` (fleetcrypt
+  `Cargo.toml:79`): a library asking for the few tokio features it uses, which is right for a
+  library.
+- **Why it is wrong:** `full` turns on `rt`, `macros`, `net`, `io-util` (tokio's own `[features]`,
+  in `~/.cargo/registry/src/…/tokio-1.54.2/Cargo.toml`), so a dependent asking for `full` builds
+  exactly the list's tokio: nothing is outside "the one build". The row compares names, and its fix
+  ("drop the feature") would break the library. Expected: expand the list's `features` through the
+  crate's own `[features]` table (read from the registry source cache, no network) and row only a
+  feature outside that closure.
+- **Also, a miss for the same goal:** the check cannot see an application asking for *fewer*
+  features than the list (`tokio = { features = ["rt", "macros"] }` in a binary), which builds a
+  different tokio and shares nothing in sccache. Perhaps an advisory row when a repository with a
+  binary target resolves a listed crate to fewer than the list's closure (cargo's resolved
+  features are not in Cargo.lock, so this may need the union of the repository's own requests).
+- **Waived meanwhile:** nothing; FleetCptn names `full`'s parts in the list instead
+  (`features "full" "fs" "io-std" … "time" "test-util"`), which silences the false rows.
+- **Resolution (0.1.130):** the list's `features` are expanded through the crate's own `[features]` before comparing, read from cargo's unpacked registry sources at the list's version (else a version the repository locks), no network. The expansion includes `default`, and treats `dep:x` and `x/feature` as turning on the optional dependency `x`. Only a feature outside that closure is a row: `rt`, `macros` and `net` under `full` are not.
+
+  Without the crate's sources the names are compared as before, and the row says so (`cargo fetch` lets the check expand them).
+
+  Not done: the other direction, an application asking for fewer features than the list's closure. Cargo's resolved features are not in `Cargo.lock`, and the union of a repository's own requests is not what cargo builds once dependencies add theirs. It stays open as a separate gap if it is wanted.
+
+  Test: `crate_versions_expands_the_lists_features_through_the_crates_own`.
+
+### 2026-12-16 #106 — crate-versions (`off-list`): for a family cargo locks in step (wasm-bindgen, js-sys, web-sys, wasm-bindgen-futures), each row's one-crate `cargo update --precise` fails, and no row says to move the family together — Prusselise   [fixed in 0.1.130]
+
+- **Version:** `unruster 0.1.129`
+- **Command:** `unruster crate-versions`, from `~/projects/Prusselise`, `unruster.kdl` naming `../FleetCptn/fleet/standard/crates.kdl` (FleetCptn 41387ff)
+- **Row:** `1.00	off-list	wasm-bindgen	0.2.127	0.2.130	cargo update -p wasm-bindgen@0.2.127 --precise 0.2.130 (raise the Cargo.toml requirement if it refuses)	Cargo.lock:1362` (and the same shape for `js-sys 0.3.104→0.3.107`, `web-sys 0.3.104→0.3.107`, `wasm-bindgen-futures 0.4.77→0.4.80`)
+- **Code:** `Cargo.lock` of Prusselise before the fix; the family comes in through `reqwest 0.12` (wasm-only deps, still locked). `js-sys 0.3.104` requires `wasm-bindgen = "=0.2.127"`, and `wasm-bindgen-futures`/`web-sys` require `js-sys = "=0.3.104"`, so every one of the four printed commands fails, e.g. `error: failed to select a version for the requirement wasm-bindgen = "=0.2.127" … required by package js-sys v0.3.104`.
+- **Why it is wrong:** the fix column is the repair the reader runs, and here none of the four works on its own; the fallback hint ("raise the Cargo.toml requirement") is wrong too, since none of them is a direct dependency. What works is one update naming the whole family, including the unlisted members that also move (`wasm-bindgen-macro`, `-macro-support`, `-shared`): `cargo update -p wasm-bindgen -p js-sys -p web-sys -p wasm-bindgen-futures -p wasm-bindgen-macro -p wasm-bindgen-macro-support -p wasm-bindgen-shared`, which landed exactly on the list's versions. Perhaps: when off-list rows share an `=` requirement between them in `Cargo.lock`'s dependency edges (or a known family), print one grouped command instead of one per row; or at least say in `explain crate-versions` that `=`-pinned families move together.
+- **Waived meanwhile:** nothing; the grouped update fixed the rows.
+- **Resolution (0.1.130):** off-list locks tied by an `=` requirement are grouped per lock file, from cargo's index cache (no network). Two ties count:
+  - the target version pins a dependency the lock holds at another version (`serde 1.0.230` → `serde_core =1.0.230`);
+  - a locked dependent pins the version being left (`js-sys 0.3.104` → `wasm-bindgen =0.2.127`).
+
+  Both are followed transitively, and unlisted members are included (`wasm-bindgen-macro`). Each row of a family of two or more prints the one command, `cargo update -p js-sys@0.3.104 -p wasm-bindgen-macro@0.2.127 -p wasm-bindgen@0.2.127`, with the versions it should land on. Grouped `-p` takes each member to its newest compatible release, so the row says to run crate-versions again. A crate whose versions the index cache does not hold keeps its single-row fix. Test: `crate_versions_moves_an_exactly_pinned_family_in_one_command`.
+
+### 2026-12-16 #107 — error-swallows (`.ok`, `let-else-ok`, `match-err-wild`): a lookup in an in-memory lopdf `Dictionary` (`dict.get(b"Key")`) is classified `io` and gates at 0.55 — md2pdf   [fixed in 0.1.130]
+
+- **Version:** unruster 0.1.129
+- **Command:** `unruster audit --gating-only`, from `~/projects/md2pdf`
+- **Row:** `error-swallows	.ok	0.55	io	render::subset::subset_one	src/render/subset.rs:141` (and the same at `:142`, `:156`, `let-else-ok … :171`, `render::vector::register … src/render/vector.rs:212`; already at HEAD: `match-err-wild	0.65	io	render::vector::import`, `.ok	0.55	io	render::internal::add_outline`)
+- **Code:**
+  ```rust
+  let type0 = doc.get_dictionary(type0_id)?;            // lopdf::Document, parsed, in memory
+  let is_type0 = type0.get(b"Subtype").and_then(Object::as_name).ok() == Some(b"Type0");
+  // …
+  let Ok(font_file_id) = descriptor.get(b"FontFile2").and_then(Object::as_reference) else {
+      return Ok(()); // not embedded: nothing to shrink
+  };
+  ```
+- **Why it is wrong:** `lopdf::Dictionary::get` is a lookup in a map already in memory; its `Err` means "no such key" (or `ObjectType`, "not a name"), which in a PDF dictionary is an ordinary answer: an optional key that is absent. Nothing did I/O and nothing outside the process moved. The `io` class seems to come from the method name `get`, as in #40 (a `HashMap::get`) and #46 (a local closure named `get`). Note the same function also holds `.ok` rows scored `0.20 unknown` (`subset.rs:162`, `descendant.get(…).and_then(|d| doc.dereference(d))`), so the class flips with the chain's shape, not with what it does. Expected: a `get` on a value whose type is a map-like dictionary of an external crate (lopdf `Dictionary`, or any receiver not reached through a client, pool, socket or path) is `decode`, not `io`.
+- **Waived meanwhile:** the five rows in code this change wrote (`src/render/subset.rs:141`, `:142`, `:156`, `:171`; `src/render/vector.rs:212`), each `// unruster: ok(error-swallows/…) 2026-12-16 — absent PDF key is a valid answer, in-memory lookup — unruster FIELD_REPORTS 2026-12-16 #107`. The two rows already at HEAD (`vector::import`, `internal::add_outline`) are the same case and were left for md2pdf's own follow-up.
+- **Resolution (0.1.130):** a method-call `get` family verb with arguments (`dict.get(b"Key")`, `doc.get_object(id)`) is no longer I/O on its own. Like a zero-argument accessor, it counts as I/O only when awaited or on a receiver that leaves the process (`client.get(url)`). A path call that names the request (`ureq::get(url)`) is still I/O. All seven md2pdf rows drop below the gate; their waivers turn orphaned. Test: `a_keyed_get_is_a_lookup_unless_it_leaves_the_process` (unit, error_swallows).
+
+Also seen for #106 (families locked in step), md2pdf 2026-12-16: `cargo update -p serde@1.0.185 --precise 1.0.230` (the row's fix) fails with `failed to select a version for serde_core` because `serde_core`/`serde_derive` are locked at 1.0.229; `cargo update -p serde -p serde_core -p serde_derive -p serde_json` moved all four to the listed versions at once.

@@ -210,6 +210,7 @@ pub(crate) fn pat_idents(p: &syn::Pat, out: &mut BTreeSet<String>) {
         syn::Pat::Type(t) => pat_idents(&t.pat, out),
         syn::Pat::Reference(r) => pat_idents(&r.pat, out),
         syn::Pat::Paren(p) => pat_idents(&p.pat, out),
+        syn::Pat::Guard(g) => pat_idents(&g.pat, out),
         syn::Pat::Tuple(t) => t.elems.iter().for_each(|e| pat_idents(e, out)),
         syn::Pat::TupleStruct(t) => t.elems.iter().for_each(|e| pat_idents(e, out)),
         syn::Pat::Struct(s) => s.fields.iter().for_each(|f| pat_idents(&f.pat, out)),

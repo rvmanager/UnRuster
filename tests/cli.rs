@@ -19286,3 +19286,345 @@ fn gate_hook_stops_a_manifest_edit_that_adds_an_unlisted_crate() {
     assert!(listed.status.success(), "{}", all_output(&listed));
     assert!(listed.stdout.is_empty(), "{}", all_output(&listed));
 }
+
+// ── crate-versions: field reports 2026-12-16 #103–#106 ───────────────────────
+
+/// `<tmp>/unruster-cv2-<name>/{fleet/crates.kdl, app/<files>, cargo-home}`,
+/// the app's `unruster.kdl` naming the list. A fake `CARGO_HOME`: `index`
+/// holds each crate's index-cache lines, `sources` unpacked `Cargo.toml`s by
+/// directory (`tokio-1.54.2`). Returns `(app, cargo_home)`.
+fn cv_tree(
+    name: &str,
+    list: &str,
+    files: &[(&str, &str)],
+    index: &[(&str, &[&str])],
+    sources: &[(&str, &str)],
+) -> (std::path::PathBuf, std::path::PathBuf) {
+    let base = std::env::temp_dir().join(format!("unruster-cv2-{name}"));
+    let _ = std::fs::remove_dir_all(&base);
+    let put = |rel: std::path::PathBuf, text: &[u8]| {
+        std::fs::create_dir_all(rel.parent().unwrap()).unwrap();
+        std::fs::write(rel, text).unwrap();
+    };
+    put(base.join("fleet/crates.kdl"), list.as_bytes());
+    let app = base.join("app");
+    put(
+        app.join("unruster.kdl"),
+        b"crates \"../fleet/crates.kdl\"\n",
+    );
+    put(app.join("src/main.rs"), b"fn main() {}\n");
+    for (rel, text) in files {
+        put(app.join(rel), text.as_bytes());
+    }
+    let home = base.join("cargo-home");
+    std::fs::create_dir_all(home.join("registry/index/test/.cache")).unwrap();
+    for (krate, lines) in index {
+        let n = krate.to_lowercase();
+        let rel = match n.len() {
+            1 => format!("1/{n}"),
+            2 => format!("2/{n}"),
+            3 => format!("3/{}/{n}", &n[..1]),
+            _ => format!("{}/{}/{n}", &n[..2], &n[2..4]),
+        };
+        let mut bytes = b"\x03\x02\x00\x00\x00etag: \"x\"\x00".to_vec();
+        for l in *lines {
+            let v = l
+                .split("\"vers\":\"")
+                .nth(1)
+                .unwrap()
+                .split('"')
+                .next()
+                .unwrap();
+            bytes.extend_from_slice(format!("{v}\0{l}\0").as_bytes());
+        }
+        put(home.join("registry/index/test/.cache").join(rel), &bytes);
+    }
+    for (dir, toml) in sources {
+        put(
+            home.join(format!("registry/src/test/{dir}/Cargo.toml")),
+            toml.as_bytes(),
+        );
+    }
+    (app, home)
+}
+
+fn cv_rows(app: &std::path::Path, home: &std::path::Path) -> Vec<String> {
+    let out = ur()
+        .env("CARGO_HOME", home)
+        .args(["--root", app.to_str().unwrap(), "crate-versions"])
+        .output()
+        .unwrap();
+    rows_of(&out.stdout)
+}
+
+const REG: &str = "source = \"registry+https://github.com/rust-lang/crates.io-index\"";
+
+/// #103: a lock a third-party crate holds on the line of an `also` moves to
+/// that `also`, which cargo can do — not to the list's main version, which it
+/// cannot.
+#[test]
+fn crate_versions_sends_a_lock_on_an_also_line_to_the_also() {
+    let lock = format!(
+        "version = 4\n\n[[package]]\nname = \"app\"\nversion = \"0.1.0\"\ndependencies = [\n \"crypto-common 0.2.2\",\n \"digest\",\n]\n\n\
+         [[package]]\nname = \"crypto-common\"\nversion = \"0.1.6\"\n{REG}\n\n\
+         [[package]]\nname = \"crypto-common\"\nversion = \"0.2.2\"\n{REG}\n\n\
+         [[package]]\nname = \"digest\"\nversion = \"0.10.7\"\n{REG}\ndependencies = [\n \"crypto-common 0.1.6\",\n]\n"
+    );
+    let (app, home) = cv_tree(
+        "also-line",
+        "crate \"crypto-common\" \"0.2.2\" {\n    also \"0.1.7\" reason=\"held by cipher, digest\"\n}\n\
+         crate \"digest\" \"0.10.7\"\n",
+        &[
+            ("Cargo.toml", "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\ncrypto-common = \"0.2\"\ndigest = \"0.10\"\n"),
+            ("Cargo.lock", &lock),
+        ],
+        &[],
+        &[],
+    );
+    let rows = cv_rows(&app, &home);
+    let row = rows
+        .iter()
+        .find(|r| r.contains("\toff-list\tcrypto-common\t"))
+        .expect("{rows:?}");
+    assert!(
+        row.contains("\t0.1.6\t0.1.7 (the `also` on this line)\t"),
+        "{row}"
+    );
+    assert!(
+        row.contains("cargo update -p crypto-common@0.1.6 --precise 0.1.7"),
+        "{row}"
+    );
+    assert!(!row.contains("0.2.2"), "{row}");
+    assert_eq!(rows.len(), 1, "{rows:?}");
+}
+
+/// #103, the fix's other half: a lock on a line the list does not name at
+/// all. A third-party holder gets `cargo tree -i`, a direct dependency the
+/// requirement to raise — never a `--precise` cargo refuses.
+#[test]
+fn crate_versions_never_prints_a_precise_across_a_semver_line() {
+    let lock = format!(
+        "version = 4\n\n[[package]]\nname = \"app\"\nversion = \"0.1.0\"\ndependencies = [\n \"syn 2.0.117\",\n \"thing\",\n]\n\n\
+         [[package]]\nname = \"syn\"\nversion = \"1.0.109\"\n{REG}\n\n\
+         [[package]]\nname = \"syn\"\nversion = \"2.0.117\"\n{REG}\n\n\
+         [[package]]\nname = \"thing\"\nversion = \"1.0.0\"\n{REG}\ndependencies = [\n \"syn 1.0.109\",\n]\n"
+    );
+    let (app, home) = cv_tree(
+        "semver-line",
+        "crate \"syn\" \"3.0.10\"\ncrate \"thing\" \"1.0.0\"\n",
+        &[
+            ("Cargo.toml", "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\nsyn = \"2\"\nthing = \"1\"\n"),
+            ("Cargo.lock", &lock),
+        ],
+        &[],
+        &[],
+    );
+    let rows = cv_rows(&app, &home);
+    let held = rows
+        .iter()
+        .find(|r| r.contains("\tsyn\t1.0.109\t"))
+        .expect("{rows:?}");
+    assert!(held.contains("cargo tree -i syn@1.0.109"), "{held}");
+    assert!(!held.contains("--precise"), "{held}");
+    let direct = rows
+        .iter()
+        .find(|r| r.contains("\tsyn\t2.0.117\t"))
+        .expect("{rows:?}");
+    assert!(direct.contains("raise `syn = \"3.0\"`"), "{direct}");
+    assert!(!direct.contains("--precise"), "{direct}");
+}
+
+/// #105: the list's `full` turns on tokio's `rt` and `macros`; a library
+/// asking for those builds the list's tokio. Only a feature outside the
+/// closure is a row.
+#[test]
+fn crate_versions_expands_the_lists_features_through_the_crates_own() {
+    let lock = format!(
+        "version = 4\n\n[[package]]\nname = \"app\"\nversion = \"0.1.0\"\ndependencies = [\n \"tokio\",\n]\n\n\
+         [[package]]\nname = \"tokio\"\nversion = \"1.54.2\"\n{REG}\n"
+    );
+    let (app, home) = cv_tree(
+        "features",
+        "crate \"tokio\" \"1.54.2\" {\n    features \"full\"\n}\n",
+        &[
+            ("Cargo.toml", "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\ntokio = { version = \"1\", features = [\"rt\", \"macros\", \"tokio-macros\", \"tracing\"] }\n"),
+            ("Cargo.lock", &lock),
+        ],
+        &[],
+        &[(
+            "tokio-1.54.2",
+            "[package]\nname = \"tokio\"\nversion = \"1.54.2\"\n\n[features]\ndefault = []\n\
+             full = [\"macros\", \"rt\", \"net\"]\nmacros = [\"dep:tokio-macros\"]\nrt = []\nnet = []\n\
+             tracing = [\"dep:tracing\"]\n",
+        )],
+    );
+    let rows = cv_rows(&app, &home);
+    let features: Vec<&String> = rows.iter().filter(|r| r.contains("\tfeature\t")).collect();
+    assert_eq!(features.len(), 1, "{rows:?}");
+    assert!(features[0].contains("feature tracing"), "{rows:?}");
+    // Without tokio's own table the list is compared by name, and says so.
+    let bare = home.parent().unwrap().join("bare-home");
+    std::fs::create_dir_all(&bare).unwrap();
+    let rows = cv_rows(&app, &bare);
+    let rt = rows
+        .iter()
+        .find(|r| r.contains("feature rt"))
+        .expect("{rows:?}");
+    assert!(rt.contains("cargo fetch"), "{rt}");
+}
+
+/// #106: `js-sys 0.3.104` requires `wasm-bindgen = "=0.2.127"`, and
+/// `wasm-bindgen 0.2.130` requires `wasm-bindgen-macro = "=0.2.130"`: no row's
+/// own `--precise` can move, so each prints the one command for the family,
+/// the unlisted macro crate included.
+#[test]
+fn crate_versions_moves_an_exactly_pinned_family_in_one_command() {
+    let lock = format!(
+        "version = 4\n\n[[package]]\nname = \"app\"\nversion = \"0.1.0\"\ndependencies = [\n \"js-sys\",\n \"wasm-bindgen\",\n]\n\n\
+         [[package]]\nname = \"js-sys\"\nversion = \"0.3.104\"\n{REG}\ndependencies = [\n \"wasm-bindgen\",\n]\n\n\
+         [[package]]\nname = \"wasm-bindgen\"\nversion = \"0.2.127\"\n{REG}\ndependencies = [\n \"wasm-bindgen-macro\",\n]\n\n\
+         [[package]]\nname = \"wasm-bindgen-macro\"\nversion = \"0.2.127\"\n{REG}\n"
+    );
+    let dep = |n: &str, req: &str| {
+        format!("{{\"name\":\"{n}\",\"req\":\"{req}\",\"features\":[],\"optional\":false,\"default_features\":true,\"target\":null,\"kind\":\"normal\"}}")
+    };
+    let entry = |n: &str, v: &str, deps: &[String]| {
+        format!("{{\"name\":\"{n}\",\"vers\":\"{v}\",\"deps\":[{}],\"cksum\":\"x\",\"features\":{{}},\"yanked\":false}}", deps.join(","))
+    };
+    let js = [
+        entry("js-sys", "0.3.104", &[dep("wasm-bindgen", "=0.2.127")]),
+        entry("js-sys", "0.3.107", &[dep("wasm-bindgen", "=0.2.130")]),
+    ];
+    let wb = [
+        entry(
+            "wasm-bindgen",
+            "0.2.127",
+            &[dep("wasm-bindgen-macro", "=0.2.127")],
+        ),
+        entry(
+            "wasm-bindgen",
+            "0.2.130",
+            &[dep("wasm-bindgen-macro", "=0.2.130")],
+        ),
+    ];
+    let js: Vec<&str> = js.iter().map(String::as_str).collect();
+    let wb: Vec<&str> = wb.iter().map(String::as_str).collect();
+    let (app, home) = cv_tree(
+        "family",
+        "crate \"js-sys\" \"0.3.107\"\ncrate \"wasm-bindgen\" \"0.2.130\"\n",
+        &[
+            ("Cargo.toml", "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\njs-sys = \"0.3\"\nwasm-bindgen = \"0.2\"\n"),
+            ("Cargo.lock", &lock),
+        ],
+        &[("js-sys", &js), ("wasm-bindgen", &wb)],
+        &[],
+    );
+    let rows = cv_rows(&app, &home);
+    let family =
+        "cargo update -p js-sys@0.3.104 -p wasm-bindgen-macro@0.2.127 -p wasm-bindgen@0.2.127";
+    for krate in ["js-sys", "wasm-bindgen"] {
+        let row = rows
+            .iter()
+            .find(|r| r.contains(&format!("\toff-list\t{krate}\t")))
+            .expect("{rows:?}");
+        assert!(row.contains(family), "{row}");
+        assert!(row.contains("wasm-bindgen-macro 0.2.130"), "{row}");
+        assert!(!row.contains("--precise"), "{row}");
+    }
+}
+
+/// #104: the list names the fleet's toolchain; a lock that builds with
+/// another one gates — none pinned (it follows `stable`), or another channel —
+/// and the waiver for a real exception is keyed by the lock's directory.
+#[test]
+fn crate_versions_holds_each_lock_to_the_fleets_toolchain() {
+    let lock = "version = 4\n\n[[package]]\nname = \"app\"\nversion = \"0.1.0\"\n";
+    let (app, home) = cv_tree(
+        "toolchain",
+        "toolchain \"1.97.1\"\n",
+        &[
+            (
+                "Cargo.toml",
+                "[package]\nname = \"app\"\nversion = \"0.1.0\"\n",
+            ),
+            ("Cargo.lock", lock),
+            (
+                "firmware/Cargo.toml",
+                "[package]\nname = \"fw\"\nversion = \"0.1.0\"\n",
+            ),
+            ("firmware/Cargo.lock", lock),
+            (
+                "firmware/rust-toolchain.toml",
+                "[toolchain]\nchannel = \"esp\"\ncomponents = [\"rust-src\"]\n",
+            ),
+        ],
+        &[],
+        &[],
+    );
+    let rows = cv_rows(&app, &home);
+    let root = rows
+        .iter()
+        .find(|r| r.contains("follows stable"))
+        .expect("{rows:?}");
+    assert!(root.starts_with("1.00\ttoolchain\t"), "{root}");
+    assert!(root.contains("channel = \"1.97.1\""), "{root}");
+    let fw = rows
+        .iter()
+        .find(|r| r.contains("channel esp"))
+        .expect("{rows:?}");
+    assert!(fw.contains("firmware/rust-toolchain.toml:2"), "{fw}");
+    assert_eq!(rows.len(), 2, "{rows:?}");
+
+    let waivers = ur()
+        .env("CARGO_HOME", &home)
+        .args([
+            "--root",
+            app.to_str().unwrap(),
+            "crate-versions",
+            "--suggest-waivers",
+        ])
+        .output()
+        .unwrap();
+    let text = all_output(&waivers);
+    assert!(
+        text.contains("ok(crate-versions/toolchain@firmware)"),
+        "{text}"
+    );
+    assert!(text.contains("ok(crate-versions/toolchain@.)"), "{text}");
+
+    // Pinned to the fleet's channel: nothing to say.
+    std::fs::write(
+        app.join("rust-toolchain.toml"),
+        "[toolchain]\nchannel = \"1.97.1\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        app.join("firmware/rust-toolchain.toml"),
+        "[toolchain]\nchannel = \"1.97.1\"\ntargets = [\"riscv32imc-unknown-none-elf\"]\n",
+    )
+    .unwrap();
+    assert!(cv_rows(&app, &home).is_empty());
+}
+
+/// syn 3 keeps a match arm's guard inside its pattern (`Pat::Guard`). An
+/// analysis reading `arm.pat` directly would stop seeing the variant of every
+/// guarded arm: `variants` still lists a variant matched only under a guard.
+#[test]
+fn a_variant_matched_under_a_guard_is_still_a_match_site() {
+    let dir = std::env::temp_dir().join("unruster-guarded-arm");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::write(
+        dir.join("Cargo.toml"),
+        "[package]\nname = \"g\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/lib.rs"),
+        "pub enum Mode { Fast, Slow }\n\npub fn pick(m: Mode, n: u8) -> u8 {\n    match m {\n        Mode::Fast if n > 3 => 1,\n        Mode::Fast => 2,\n        Mode::Slow => 3,\n    }\n}\n",
+    )
+    .unwrap();
+    let out = ur_stdout_allow_findings(&["--root", dir.to_str().unwrap(), "variants", "Mode"]);
+    let text = String::from_utf8_lossy(&out).to_string();
+    assert!(text.contains("src/lib.rs:5"), "{text}");
+}

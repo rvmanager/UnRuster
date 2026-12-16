@@ -97,6 +97,7 @@ fn binding_of(p: &syn::Pat) -> Option<String> {
         syn::Pat::Ident(i) if i.subpat.is_none() => Some(i.ident.to_string()),
         syn::Pat::Reference(r) => binding_of(&r.pat),
         syn::Pat::Paren(p) => binding_of(&p.pat),
+        syn::Pat::Guard(g) => binding_of(&g.pat),
         _ => None,
     }
 }
@@ -152,6 +153,7 @@ fn collect_str_lits_in_pat(p: &syn::Pat, out: &mut Vec<(String, usize)>) {
         }
         syn::Pat::Reference(r) => collect_str_lits_in_pat(&r.pat, out),
         syn::Pat::Paren(p) => collect_str_lits_in_pat(&p.pat, out),
+        syn::Pat::Guard(g) => collect_str_lits_in_pat(&g.pat, out),
         _ => {}
     }
 }
@@ -213,7 +215,7 @@ impl<'ast, 'a> Visit<'ast> for StringlyVisitor<'a> {
         let mut first: Option<String> = None;
         for arm in &e.arms {
             let mut found = Vec::new();
-            collect_str_lits_in_pat(&arm.pat, &mut found);
+            collect_str_lits_in_pat(crate::ast::arm_pat(arm), &mut found);
             if !found.is_empty() {
                 arms += 1;
             }
@@ -236,8 +238,9 @@ impl<'ast, 'a> Visit<'ast> for StringlyVisitor<'a> {
         // `matches!`.
         if arms >= 2 {
             if let Some(last) = e.arms.last() {
-                if last.guard.is_none() && is_catch_all(&last.pat) {
-                    let line = last.pat.span().start().line;
+                let pat = crate::ast::arm_pat(last);
+                if crate::ast::arm_guard(last).is_none() && is_catch_all(pat) {
+                    let line = pat.span().start().line;
                     let lit = first.unwrap_or_else(|| "_".to_string());
                     // Only the closed list. A plain wildcard was measured
                     // first and dropped: 22 of them on this crate, every one a

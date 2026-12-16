@@ -481,6 +481,7 @@ pub(crate) fn pat_first_ident(p: &syn::Pat) -> Option<String> {
         syn::Pat::Type(pt) => pat_first_ident(&pt.pat),
         syn::Pat::Reference(r) => pat_first_ident(&r.pat),
         syn::Pat::Paren(p) => pat_first_ident(&p.pat),
+        syn::Pat::Guard(g) => pat_first_ident(&g.pat),
         _ => None,
     }
 }

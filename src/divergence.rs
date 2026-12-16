@@ -527,9 +527,11 @@ fn rest_is_nothing(m: &syn::ExprMatch) -> bool {
             _ => false,
         }
     }
-    m.arms
-        .iter()
-        .any(|a| a.guard.is_none() && matches!(a.pat, syn::Pat::Wild(_)) && nothing(&a.body))
+    m.arms.iter().any(|a| {
+        crate::ast::arm_guard(a).is_none()
+            && matches!(crate::ast::arm_pat(a), syn::Pat::Wild(_))
+            && nothing(&a.body)
+    })
 }
 
 /// Is this `match` a relation between two values (see [`MatchInfo`])?
@@ -550,6 +552,7 @@ fn is_relation(m: &syn::ExprMatch) -> bool {
         match p {
             syn::Pat::Or(o) => o.cases.iter().all(pairs_two),
             syn::Pat::Paren(p) => pairs_two(&p.pat),
+            syn::Pat::Guard(g) => pairs_two(&g.pat),
             syn::Pat::Tuple(t) if t.elems.len() == 2 => {
                 let one = |p: &syn::Pat| {
                     let mut v = Vec::new();
@@ -567,10 +570,12 @@ fn is_relation(m: &syn::ExprMatch) -> bool {
     let mut explicit = 0;
     let mut answered = false;
     for arm in &m.arms {
-        if catch_all(&arm.pat) {
+        let pat = crate::ast::arm_pat(arm);
+        if catch_all(pat) {
             let read = idents_in(&arm.body);
-            answered |= arm.guard.is_none() && sides.iter().all(|s| read.contains(s));
-        } else if pairs_two(&arm.pat) {
+            answered |=
+                crate::ast::arm_guard(arm).is_none() && sides.iter().all(|s| read.contains(s));
+        } else if pairs_two(pat) {
             explicit += 1;
         } else {
             return false;
@@ -621,6 +626,7 @@ fn pat_names(p: &syn::Pat, out: &mut Vec<String>) -> bool {
     match p {
         syn::Pat::Or(o) => o.cases.iter().all(|c| pat_names(c, out)),
         syn::Pat::Paren(p) => pat_names(&p.pat, out),
+        syn::Pat::Guard(g) => pat_names(&g.pat, out),
         syn::Pat::Reference(r) => pat_names(&r.pat, out),
         syn::Pat::TupleStruct(t) => last(&t.path).map(|v| out.push(v)).is_some(),
         syn::Pat::Struct(s) => last(&s.path).map(|v| out.push(v)).is_some(),
@@ -663,7 +669,7 @@ impl<'ast> Visit<'ast> for Matches {
             .iter()
             .map(|arm| {
                 let mut binds = std::collections::BTreeSet::new();
-                crate::callers::pat_idents(&arm.pat, &mut binds);
+                crate::callers::pat_idents(crate::ast::arm_pat(arm), &mut binds);
                 let mut matched: Vec<String> = binds.into_iter().collect();
                 matched.push(scrutinee.clone());
                 let mut c = Calls {
@@ -673,12 +679,13 @@ impl<'ast> Visit<'ast> for Matches {
                 c.visit_expr(&arm.body);
                 let mut all = AllCalls(Default::default());
                 all.visit_expr(&arm.body);
-                if let Some((_, g)) = &arm.guard {
+                if let Some(g) = crate::ast::arm_guard(arm) {
                     c.visit_expr(g);
                     all.visit_expr(g);
                 }
                 let mut vs = Vec::new();
-                let variants = (pat_names(&arm.pat, &mut vs) && !vs.is_empty()).then_some(vs);
+                let variants =
+                    (pat_names(crate::ast::arm_pat(arm), &mut vs) && !vs.is_empty()).then_some(vs);
                 Arm {
                     calls: c.out,
                     reaches: all.0,

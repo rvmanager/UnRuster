@@ -504,7 +504,14 @@ fn classify_effect_in(
             let zero_arg = c.args.is_empty();
             let lock = zero_arg && LOCK_METHODS.contains(&method.as_str());
             let accessor = zero_arg && ACCESSOR_IO_VERBS.contains(&method.as_str());
-            if accessor {
+            // `.get(key)`, `.get_object(id)`: a lookup in something the process
+            // holds (a map, a parsed PDF `Dictionary`) as often as a request.
+            // Like a zero-argument accessor it is I/O only when awaited or on a
+            // receiver that leaves the process (`client.get(url)`); a path call
+            // (`ureq::get(url)`) still names the request (FIELD_REPORTS
+            // 2026-12-16 #107).
+            let lookup = !zero_arg && verb_matches(&method, &["get"]);
+            if accessor || lookup {
                 self.io_weak = true;
             } else if !is_builder_flag(c) && !reactive_read && !lock {
                 self.note(&method);
@@ -1176,6 +1183,7 @@ fn pat_idents(p: &syn::Pat, out: &mut Vec<String>) {
         syn::Pat::Tuple(t) => t.elems.iter().for_each(|e| pat_idents(e, out)),
         syn::Pat::Type(t) => pat_idents(&t.pat, out),
         syn::Pat::Paren(p) => pat_idents(&p.pat, out),
+        syn::Pat::Guard(g) => pat_idents(&g.pat, out),
         _ => {}
     }
 }
@@ -1609,6 +1617,7 @@ fn pat_is_err_swallow(p: &syn::Pat) -> bool {
         syn::Pat::Or(o) => o.cases.iter().any(pat_is_err_swallow),
         syn::Pat::Reference(r) => pat_is_err_swallow(&r.pat),
         syn::Pat::Paren(p) => pat_is_err_swallow(&p.pat),
+        syn::Pat::Guard(g) => pat_is_err_swallow(&g.pat),
         _ => false,
     }
 }
@@ -1795,7 +1804,7 @@ impl<'ast, 'a> Visit<'ast> for SwallowVisitor<'a> {
 
     fn visit_expr_match(&mut self, e: &'ast syn::ExprMatch) {
         for arm in &e.arms {
-            if pat_is_err_swallow(&arm.pat) {
+            if pat_is_err_swallow(crate::ast::arm_pat(arm)) {
                 // `Err(_) => unreachable!("HMAC takes a key of any length")`
                 // drops no failure: it turns it into a panic, which `panics`
                 // reports (FIELD_REPORTS 2026-12-08 #61).
@@ -2257,7 +2266,8 @@ fn cleanup_helpers(files: &[crate::parse::ParsedFile]) -> HashSet<String> {
                     let syn::Expr::Block(b) = peel_grouping(&arm.body) else {
                         continue;
                     };
-                    if !pat_is_variant(&arm.pat, "Err") || block_diverges(&b.block) {
+                    if !pat_is_variant(crate::ast::arm_pat(arm), "Err") || block_diverges(&b.block)
+                    {
                         continue;
                     }
                     for st in &b.block.stmts {
@@ -2540,7 +2550,7 @@ fn drop_bodies(file: &syn::File) -> Vec<(usize, usize)> {
             let is_drop = i
                 .trait_
                 .as_ref()
-                .is_some_and(|(_, p, _)| p.segments.last().is_some_and(|s| s.ident == "Drop"));
+                .is_some_and(|(p, _)| p.segments.last().is_some_and(|s| s.ident == "Drop"));
             if is_drop {
                 for it in &i.items {
                     if let syn::ImplItem::Fn(f) = it {
@@ -2607,6 +2617,7 @@ fn inspected_results(file: &syn::File) -> Vec<FnLooks> {
             syn::Pat::Or(o) => o.cases.iter().any(names_err),
             syn::Pat::Reference(r) => names_err(&r.pat),
             syn::Pat::Paren(p) => names_err(&p.pat),
+            syn::Pat::Guard(g) => names_err(&g.pat),
             _ => false,
         }
     }
@@ -2663,7 +2674,7 @@ fn inspected_results(file: &syn::File) -> Vec<FnLooks> {
             visit::visit_expr_let(self, l);
         }
         fn visit_expr_match(&mut self, m: &'ast syn::ExprMatch) {
-            if by_ref(&m.expr) && m.arms.iter().any(|a| names_err(&a.pat)) {
+            if by_ref(&m.expr) && m.arms.iter().any(|a| names_err(crate::ast::arm_pat(a))) {
                 if let Some(n) = local_of(&m.expr) {
                     self.note(n, line_of_span(m.match_token.span));
                 }
@@ -3282,6 +3293,37 @@ mod tests {
         // A real write still takes bytes, and still counts.
         assert_eq!(effect_of("f.write(buf)"), Effect::Unknown);
         assert_eq!(effect_of("f.write_all(buf)"), Effect::Mutation);
+    }
+
+    /// A keyed `get` on something the process holds is a lookup: a lopdf
+    /// `Dictionary`, a parsed `Document` (FIELD_REPORTS 2026-12-16 #107).
+    /// Awaited, or on a receiver that leaves the process, it is still a
+    /// request; so is a path call that names one.
+    #[test]
+    fn a_keyed_get_is_a_lookup_unless_it_leaves_the_process() {
+        assert_ne!(
+            effect_of("type0.get(b\"Subtype\").and_then(Object::as_name)"),
+            Effect::Io
+        );
+        assert_ne!(
+            effect_of("doc.get_object(holder).and_then(Object::as_dict)"),
+            Effect::Io
+        );
+        // A request stays a request: `send` makes it a mutation, which gates
+        // higher still; what matters is that it is never demoted to a lookup.
+        for request in [
+            "self.http.get(url).send().await",
+            "client.get(url).send()",
+            "ureq::get(url).call()",
+            "self.http.get(url).await",
+            "client.get(url)",
+        ] {
+            assert!(
+                matches!(effect_of(request), Effect::Io | Effect::Mutation),
+                "{request}: {:?}",
+                effect_of(request)
+            );
+        }
     }
 
     /// A chain that both reads and writes has written. `query(...).execute()`

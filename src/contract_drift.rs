@@ -442,7 +442,8 @@ impl<'ast> Visit<'ast> for ContractVisitor<'_> {
 
     fn visit_arm(&mut self, a: &'ast syn::Arm) {
         self.cond_depth += 1;
-        self.scopes.open_patterns(std::iter::once(&a.pat));
+        self.scopes
+            .open_patterns(std::iter::once(crate::ast::arm_pat(a)));
         visit::visit_arm(self, a);
         self.scopes.close();
         self.cond_depth -= 1;

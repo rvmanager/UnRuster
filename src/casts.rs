@@ -43,7 +43,7 @@ impl<'a> CastVisitor<'a> {
     /// receiver-typed cast classes read. Shared by every fn-shaped visit
     /// method — see [`fn_visits`].
     fn enter_fn(&mut self, sig: &syn::Signature, block: Option<&syn::Block>) {
-        self.unsafe_depth += usize::from(sig.unsafety.is_some());
+        self.unsafe_depth += usize::from(matches!(sig.safety, syn::Safety::Unsafe(_)));
         let Some(block) = block else { return };
         self.scope
             .enter_fn(sig.ident.to_string(), fn_span(sig, block));
@@ -63,7 +63,7 @@ impl<'a> CastVisitor<'a> {
             self.fn_types_stack.pop();
             self.scope.leave_fn();
         }
-        self.unsafe_depth -= usize::from(sig.unsafety.is_some());
+        self.unsafe_depth -= usize::from(matches!(sig.safety, syn::Safety::Unsafe(_)));
     }
 }
 

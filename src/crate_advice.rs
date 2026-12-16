@@ -33,7 +33,7 @@ use crate::parse::{display_path, Scope};
 
 /// `major.minor.patch` and whether it is a pre-release; `None` for anything
 /// that is not a version.
-fn semver(v: &str) -> Option<(u64, u64, u64, bool)> {
+pub(crate) fn semver(v: &str) -> Option<(u64, u64, u64, bool)> {
     let v = v.trim().split('+').next()?;
     let (core, pre) = match v.split_once('-') {
         Some((c, _)) => (c, true),
@@ -46,14 +46,14 @@ fn semver(v: &str) -> Option<(u64, u64, u64, bool)> {
 }
 
 /// Ordering key: a release sorts above its own pre-releases.
-fn order(v: &str) -> Option<(u64, u64, u64, bool)> {
+pub(crate) fn order(v: &str) -> Option<(u64, u64, u64, bool)> {
     semver(v).map(|(a, b, c, pre)| (a, b, c, !pre))
 }
 
 /// Can `cargo update --precise` reach `to` from `from` without the
 /// `Cargo.toml` requirement changing? Cargo's caret rule: the leftmost
 /// non-zero component stays.
-fn compatible(from: &str, to: &str) -> bool {
+pub(crate) fn compatible(from: &str, to: &str) -> bool {
     match (semver(from), semver(to)) {
         (Some((a1, b1, c1, _)), Some((a2, b2, c2, _))) => match (a1, b1) {
             (0, 0) => a2 == 0 && b2 == 0 && c1 == c2,
@@ -66,7 +66,7 @@ fn compatible(from: &str, to: &str) -> bool {
 
 /// The caret requirement a `Cargo.toml` writes for `v`: `1.48`, `0.23`,
 /// `0.0.4`.
-fn requirement(v: &str) -> String {
+pub(crate) fn requirement(v: &str) -> String {
     match semver(v) {
         Some((0, 0, c, _)) => format!("0.0.{}", c),
         Some((a, b, _, _)) => format!("{}.{}", a, b),
@@ -111,11 +111,11 @@ fn index_path(name: &str) -> String {
     }
 }
 
-/// The newest release of `name` cargo's index cache knows, not yanked and not
-/// a pre-release, with the day the cache was written. `None` when cargo has
+/// Every line cargo's index cache holds for `name` (one per published
+/// version), with the day each cache file was written. Empty when cargo has
 /// never resolved the crate on this machine.
-fn newest_published(name: &str) -> Option<(String, String)> {
-    let mut best: Option<(String, String)> = None;
+fn index_lines(name: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
     for dir in registry_dirs("index") {
         let path = dir.join(".cache").join(index_path(name));
         // unruster: ok(error-swallows/let-else-ok) 2026-12-15 — most index
@@ -134,21 +134,151 @@ fn newest_published(name: &str) -> Option<(String, String)> {
         let text = String::from_utf8_lossy(&bytes);
         // The cache is `<version>\0<json line>\0…` after a short header.
         for entry in text.split('\0').filter(|e| e.starts_with('{')) {
-            if entry.contains("\"yanked\":true") {
-                continue;
-            }
-            let Some(v) = crate::hook::json_string(entry, "vers") else {
-                continue;
-            };
-            if semver(&v).is_none_or(|s| s.3) {
-                continue;
-            }
-            if best.as_ref().is_none_or(|(b, _)| order(&v) > order(b)) {
-                best = Some((v, day.clone()));
-            }
+            out.push((entry.to_string(), day.clone()));
+        }
+    }
+    out
+}
+
+/// The newest release of `name` cargo's index cache knows, not yanked and not
+/// a pre-release, with the day the cache was written. `None` when cargo has
+/// never resolved the crate on this machine.
+fn newest_published(name: &str) -> Option<(String, String)> {
+    let mut best: Option<(String, String)> = None;
+    for (entry, day) in index_lines(name) {
+        if entry.contains("\"yanked\":true") {
+            continue;
+        }
+        let Some(v) = crate::hook::json_string(&entry, "vers") else {
+            continue;
+        };
+        if semver(&v).is_none_or(|s| s.3) {
+            continue;
+        }
+        if best.as_ref().is_none_or(|(b, _)| order(&v) > order(b)) {
+            best = Some((v, day));
         }
     }
     best
+}
+
+/// The index cache's line for `name` at exactly `version`.
+fn index_entry(name: &str, version: &str) -> Option<String> {
+    index_lines(name)
+        .into_iter()
+        .map(|(e, _)| e)
+        .find(|e| crate::hook::json_string(e, "vers").as_deref() == Some(version))
+}
+
+/// The objects of the top-level `"deps":[…]` array of one index line, as
+/// slices: a small string-aware scan, like [`crate::hook::json_string`].
+fn dep_objects(entry: &str) -> Vec<&str> {
+    let Some(start) = entry.find("\"deps\":[") else {
+        return Vec::new();
+    };
+    let bytes = entry.as_bytes();
+    let mut out = Vec::new();
+    let (mut depth, mut in_str, mut open) = (0usize, false, None);
+    let mut i = start + "\"deps\":[".len();
+    while i < bytes.len() {
+        let c = bytes[i];
+        if in_str {
+            match c {
+                b'\\' => i += 1,
+                b'"' => in_str = false,
+                _ => {}
+            }
+        } else {
+            match c {
+                b'"' => in_str = true,
+                b'{' | b'[' => {
+                    if depth == 0 && c == b'{' {
+                        open = Some(i);
+                    }
+                    depth += 1;
+                }
+                b'}' | b']' => {
+                    if depth == 0 {
+                        break;
+                    }
+                    depth -= 1;
+                    if depth == 0 {
+                        if let Some(o) = open.take() {
+                            out.push(&entry[o..=i]);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
+/// `name@version`'s dependency requirements from cargo's index cache: the
+/// crate each one names (through a rename) and its requirement. `None` when the
+/// cache does not hold that version.
+pub(crate) fn requirements(name: &str, version: &str) -> Option<Vec<(String, String)>> {
+    let entry = index_entry(name, version)?;
+    Some(
+        dep_objects(&entry)
+            .into_iter()
+            .filter_map(|d| {
+                let krate = crate::hook::json_string(d, "package")
+                    .or_else(|| crate::hook::json_string(d, "name"))?;
+                Some((krate, crate::hook::json_string(d, "req")?))
+            })
+            .collect(),
+    )
+}
+
+/// The versions of `name` cargo's index cache knows whose requirement on
+/// `dep` is exactly `=dep_version`, newest first.
+pub(crate) fn versions_pinning(name: &str, dep: &str, dep_version: &str) -> Vec<String> {
+    let want = format!("={}", dep_version);
+    let mut out: Vec<String> = index_lines(name)
+        .into_iter()
+        .filter(|(e, _)| !e.contains("\"yanked\":true"))
+        .filter(|(e, _)| {
+            dep_objects(e).into_iter().any(|d| {
+                let krate = crate::hook::json_string(d, "package")
+                    .or_else(|| crate::hook::json_string(d, "name"));
+                krate.as_deref() == Some(dep)
+                    && crate::hook::json_string(d, "req").is_some_and(|r| r.trim() == want)
+            })
+        })
+        .filter_map(|(e, _)| crate::hook::json_string(&e, "vers"))
+        .collect();
+    out.sort_by_key(|v| std::cmp::Reverse(order(v)));
+    out.dedup();
+    out
+}
+
+/// `name@version`'s own `[features]` table, read from cargo's unpacked
+/// registry sources. `None` when cargo has not unpacked that version here.
+pub(crate) fn feature_table(name: &str, version: &str) -> Option<BTreeMap<String, Vec<String>>> {
+    let src = registry_dirs("src")
+        .into_iter()
+        .map(|d| d.join(format!("{}-{}", name, version)).join("Cargo.toml"))
+        .find_map(|p| std::fs::read_to_string(p).ok())?;
+    let doc = toml_edit::Document::parse(src).ok()?;
+    let mut out = BTreeMap::new();
+    if let Some(table) = doc.get("features").and_then(|f| f.as_table_like()) {
+        for (k, v) in table.iter() {
+            let entries = v
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|x| x.as_str())
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            out.insert(k.to_string(), entries);
+        }
+    }
+    Some(out)
 }
 
 /// What a crate says about itself in its `Cargo.toml`.
@@ -400,7 +530,11 @@ struct Facts<'a> {
 /// Everything there is to say about adding `name`, at `need` or the fleet's
 /// version. `Err` is the reason there is no list to answer from.
 fn advise(tree: &Tree, name: &str, need: Option<&str>) -> Result<Vec<Line>, String> {
-    let (list_file, wants, _) = load_list(tree).map_err(|f| f.wants.clone())?;
+    let crate::crate_versions::List {
+        file: list_file,
+        wants,
+        ..
+    } = load_list(tree).map_err(|f| f.wants.clone())?;
     let list_path = tree
         .config_dir
         .join(list_rel(tree.config_dir).unwrap_or_default());
@@ -857,7 +991,7 @@ pub fn hook_lines(root: &Path, file_path: &str, text: &str) -> Vec<String> {
     // unruster: ok(error-swallows/let-else-ok) 2026-12-15 — the pre-write hook
     // never blocks an edit on its own failure: no list, no answer, and `audit`
     // reports the missing list as a `config` row.
-    let Ok((_, wants, _)) = load_list(&tree) else {
+    let Ok(crate::crate_versions::List { wants, .. }) = load_list(&tree) else {
         return Vec::new();
     };
     // Already in the file: not being added by this edit.
@@ -897,6 +1031,18 @@ mod tests {
         assert!(!compatible("0.0.3", "0.0.4"));
         assert_eq!(requirement("0.23.35"), "0.23");
         assert_eq!(requirement("1.48.0"), "1.48");
+    }
+
+    #[test]
+    fn an_index_line_gives_each_dependency_object_whole() {
+        let line = "{\"name\":\"serde\",\"vers\":\"1.0.230\",\"deps\":[{\"name\":\"serde_core\",\"req\":\"=1.0.230\",\"features\":[\"result\"]},{\"name\":\"x\",\"req\":\"^1\",\"package\":\"real-x\"}],\"features\":{}}";
+        let deps = dep_objects(line);
+        assert_eq!(deps.len(), 2, "{deps:?}");
+        assert!(deps[0].ends_with("[\"result\"]}"), "{}", deps[0]);
+        assert_eq!(
+            crate::hook::json_string(deps[1], "package").as_deref(),
+            Some("real-x")
+        );
     }
 
     #[test]
