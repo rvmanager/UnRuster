@@ -71,8 +71,9 @@ const GATES: f64 = 1.00;
 const ADVISES: f64 = 0.30;
 
 /// Where the check looks: the scanned root for lock files and manifests, the
-/// directory whose `unruster.kdl` names the list (the same root, except for a
-/// snapshot of an older commit scanned in a temp dir), and the run's
+/// directory whose `unruster.kdl` names the list ([`config_dir_for`] the root:
+/// the root's own, else the nearest up to the git top level; the real root's
+/// for a snapshot of an older commit scanned in a temp dir), and the run's
 /// `--exclude` and `--scope`.
 #[derive(Clone, Copy)]
 pub struct Tree<'a> {
@@ -83,10 +84,10 @@ pub struct Tree<'a> {
 }
 
 impl<'a> Tree<'a> {
-    pub fn new(root: &'a Path, excludes: &'a [String], scope: Scope) -> Self {
+    pub fn new(root: &'a Path, config_dir: &'a Path, excludes: &'a [String], scope: Scope) -> Self {
         Tree {
             root,
-            config_dir: root,
+            config_dir,
             excludes,
             scope,
         }
@@ -96,6 +97,55 @@ impl<'a> Tree<'a> {
     pub fn config_path(&self) -> PathBuf {
         self.config_dir.join(CONFIG_FILE)
     }
+}
+
+/// The directory whose `unruster.kdl` governs a run from `root`: the nearest
+/// one from `root` up to the top of the git repository `root` is in, as cargo
+/// finds its workspace, so a crate folder's run (`FleetCptn/fltmgr`) reads
+/// the repository's (FIELD_REPORTS 2026-12-18 #114). Spelled from `root`
+/// (`..` from `.`). `root` itself when no directory up to the top has one,
+/// or `root` is in no repository: the walk never leaves a repository, nor
+/// climbs from a tree that has none.
+pub fn config_dir_for(root: &Path) -> PathBuf {
+    // unruster: ok(error-swallows/let-else-ok) 2026-12-18 — a root that does not resolve is read as it is spelled: its own unruster.kdl or none
+    let Ok(real) = root.canonicalize() else {
+        return root.to_path_buf();
+    };
+    // The repository's top: the nearest directory with a `.git`.
+    let Some(top) = real.ancestors().position(|d| d.join(".git").exists()) else {
+        return root.to_path_buf();
+    };
+    let mut spelled = root.to_path_buf();
+    for dir in real.ancestors().take(top + 1) {
+        if dir.join(CONFIG_FILE).is_file() {
+            return fold_parents(&spelled);
+        }
+        spelled.push("..");
+    }
+    root.to_path_buf()
+}
+
+/// `a/b/..` → `a`, `./..` → `..`: the `..`s a walk up spelled, folded.
+fn fold_parents(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for c in path.components() {
+        match c {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir
+                if matches!(
+                    out.components().next_back(),
+                    Some(std::path::Component::Normal(_))
+                ) =>
+            {
+                out.pop();
+            }
+            c => out.push(c),
+        }
+    }
+    if out.as_os_str().is_empty() {
+        out.push(".");
+    }
+    out
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
@@ -463,7 +513,8 @@ pub(crate) fn load_list(tree: &Tree) -> Result<List, Box<Finding>> {
             return Err(config_row(
                 1,
                 format!(
-                    "no {} names the fleet's crate list (FleetCptn fleet/standard/crates.kdl)",
+                    "no {} names the fleet's crate list (FleetCptn fleet/standard/crates.kdl), \
+                     here or in a directory above up to the git repository's top",
                     CONFIG_FILE
                 ),
                 "create unruster.kdl at the repository root: crates \"../FleetCptn/fleet/\
@@ -1542,9 +1593,16 @@ fn toolchain_rows(tree: &Tree, locks: &[PathBuf], fleet: &str) -> Vec<Finding> {
     let mut seen = BTreeSet::new();
     for lock in locks {
         let dir = lock.parent().unwrap_or(Path::new("."));
-        let rel = dir
-            .strip_prefix(tree.root)
-            .ok()
+        // From the config's directory, so one waiver in the repository's
+        // `unruster.kdl` holds whether the run starts there or in the crate
+        // folder (`toolchain@fltmgr` both ways).
+        let from_config = (|| {
+            let real = dir.canonicalize().ok()?;
+            let base = tree.config_dir.canonicalize().ok()?;
+            Some(real.strip_prefix(base).ok()?.to_path_buf())
+        })();
+        let rel = from_config
+            .or_else(|| dir.strip_prefix(tree.root).ok().map(Path::to_path_buf))
             .map(|r| r.to_string_lossy().to_string())
             .filter(|r| !r.is_empty())
             .unwrap_or_else(|| ".".to_string());

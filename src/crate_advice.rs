@@ -840,7 +840,8 @@ pub fn run(
     name: &str,
     need: Option<&str>,
 ) -> anyhow::Result<()> {
-    let tree = Tree::new(root, exclude, Scope::Production);
+    let config_dir = crate::crate_versions::config_dir_for(root);
+    let tree = Tree::new(root, &config_dir, exclude, Scope::Production);
     if let Some(v) = need {
         if semver(v).is_none() {
             anyhow::bail!("--need takes a version, like 1.49.0 (got `{}`)", v);
@@ -988,7 +989,8 @@ fn looks_like_requirement(s: &str) -> bool {
 /// list does not name, each with the advice `unruster crate` gives. Empty when
 /// there is nothing to say — no list, nothing added, everything listed.
 pub fn hook_lines(root: &Path, file_path: &str, text: &str) -> Vec<String> {
-    let tree = Tree::new(root, &[], Scope::Production);
+    let config_dir = crate::crate_versions::config_dir_for(root);
+    let tree = Tree::new(root, &config_dir, &[], Scope::Production);
     // unruster: ok(error-swallows/let-else-ok) 2026-12-15 — the pre-write hook
     // never blocks an edit on its own failure: no list, no answer, and `audit`
     // reports the missing list as a `config` row.

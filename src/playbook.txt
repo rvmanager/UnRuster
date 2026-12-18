@@ -72,7 +72,10 @@ Top-level flags:
   `Cargo.toml`: `[package.metadata.unruster] role = "test-support"`; a
   normal edge from production still outranks it; the waivers written while
   it was production then list under `waivers --orphaned`. The scope note names the
-  crates it removed and which rule removed them.
+  crates it removed and which rule removed them. Inside production files,
+  test code is an inline `#[cfg(test)] mod tests { … }`, a `#[test]` or
+  `#[cfg(test)]` item, and a file only a `#[cfg(test)] mod x;` line reaches:
+  production leaves them out, `--scope tests` reads exactly them.
 - --cfg KEY[=VALUE]: repeatable. Items whose cfg evaluates to definitively
   False under this env are stripped. Unknown keys leave items in.
 - --summary: skip per-row output, keep summary line.

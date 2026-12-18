@@ -112,7 +112,10 @@ struct Cli {
     top: Option<usize>,
 
     /// Test-code scope: production (default), tests, or all.
-    /// Aliases: `prod` = production, `test` = tests.
+    /// Aliases: `prod` = production, `test` = tests. `tests` holds test files
+    /// and crates whole, and the test code of production files: an inline
+    /// `#[cfg(test)] mod tests { … }`, a `#[test]` or `#[cfg(test)]` item, a
+    /// file only a `#[cfg(test)] mod x;` line reaches.
     ///
     /// The usage queries — `callers`, `callees`, `co-call`, `field-uses`,
     /// `type-refs`, `takes-mut`, `module-uses`, `variants` — default to `all`
@@ -3024,7 +3027,8 @@ fn battery_at_ref(
     let mut sup = suppress::scan(&files);
     // Today's `unruster.kdl` waivers: the snapshot's `crate-versions` rows are
     // matched against the config at the real root, where the list is found.
-    sup.scan_config(&root.join(crate_versions::CONFIG_FILE));
+    let config_dir = crate_versions::config_dir_for(root);
+    sup.scan_config(&config_dir.join(crate_versions::CONFIG_FILE));
     // No cache for the snapshot: it lives in a temp directory that is deleted
     // when `snap` drops, so caching its facts would fill the store with entries
     // keyed to paths nobody will ask about again.
@@ -3048,7 +3052,7 @@ fn battery_at_ref(
         suggest_waivers_named: false,
         tree: crate_versions::Tree {
             root: &snap.scan_root,
-            config_dir: root,
+            config_dir: &config_dir,
             excludes: exclude,
             scope,
         },
@@ -3618,9 +3622,11 @@ fn main() -> Result<()> {
         )
     };
     // The waivers in `unruster.kdl`, which cover `crate-versions` rows: those
-    // sit in `Cargo.lock` files, where no comment survives cargo.
+    // sit in `Cargo.lock` files, where no comment survives cargo. The file is
+    // the repository's when the run starts in a crate folder below it.
+    let config_dir = crate_versions::config_dir_for(&root);
     if !no_suppress {
-        suppressions.scan_config(&root.join(crate_versions::CONFIG_FILE));
+        suppressions.scan_config(&config_dir.join(crate_versions::CONFIG_FILE));
     }
     let traits = traits_of(&cmd);
     let changed = match changed_since.as_deref() {
@@ -3681,7 +3687,7 @@ fn main() -> Result<()> {
         // spelling. Inline under every section only when asked.
         suggest_waivers: suggest_waivers || matches!(cmd, Cmd::Audit(_)),
         suggest_waivers_named: suggest_waivers,
-        tree: crate_versions::Tree::new(&root, &exclude, scope),
+        tree: crate_versions::Tree::new(&root, &config_dir, &exclude, scope),
     };
     // Silence here is worse than absence: an agent that runs
     // `--suggest-waivers` on an unsupported check gets no line, no error, and

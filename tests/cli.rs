@@ -13447,6 +13447,79 @@ fn gitignore_is_read_without_a_git_directory() {
     assert!(!out.contains("ignored_by_gitignore"), "{out}");
 }
 
+/// #113: `--scope tests` reads a production file's test code — an inline
+/// `#[cfg(test)] mod tests { … }`, a `#[cfg(test)]` item, a file only a
+/// `#[cfg(test)] mod x;` line reaches — and nothing else of it; production
+/// leaves exactly those out.
+#[test]
+fn scope_tests_reads_the_inline_test_modules_of_production_files() {
+    let dir = scratch("scope-tests-inline");
+    std::fs::write(
+        dir.join("src/lib.rs"),
+        "pub mod other;\n\
+         #[cfg(test)]\nmod helpers;\n\
+         pub fn prod_only() -> u8 { 1 }\n\
+         #[cfg(test)]\nfn test_helper_item() {}\n\
+         pub mod nested {\n    pub fn nested_prod() {}\n    #[cfg(test)]\n    mod tests {\n        #[test]\n        fn nested_inline_test() {}\n    }\n}\n\
+         #[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    fn inline_test_here() { assert_eq!(prod_only(), 1); }\n}\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("src/other.rs"), "pub fn other_prod() {}\n").unwrap();
+    std::fs::write(dir.join("src/helpers.rs"), "pub fn gated_helper() {}\n").unwrap();
+    std::fs::create_dir_all(dir.join("tests")).unwrap();
+    std::fs::write(dir.join("tests/it.rs"), "#[test]\nfn file_test_here() {}\n").unwrap();
+    let inventory = |scope: &str| {
+        String::from_utf8_lossy(&ur_stdout(&[
+            "--root",
+            dir.to_str().unwrap(),
+            "inventory",
+            "--scope",
+            scope,
+        ]))
+        .to_string()
+    };
+    let tests = inventory("tests");
+    for name in [
+        "inline_test_here",
+        "nested_inline_test",
+        "test_helper_item",
+        "gated_helper",
+        "file_test_here",
+    ] {
+        assert!(tests.contains(name), "{name}: {tests}");
+    }
+    for name in ["prod_only", "nested_prod", "other_prod"] {
+        assert!(!tests.contains(name), "{name}: {tests}");
+    }
+    let production = inventory("production");
+    for name in ["prod_only", "nested_prod", "other_prod"] {
+        assert!(production.contains(name), "{name}: {production}");
+    }
+    for name in [
+        "inline_test_here",
+        "nested_inline_test",
+        "test_helper_item",
+        "gated_helper",
+        "file_test_here",
+    ] {
+        assert!(!production.contains(name), "{name}: {production}");
+    }
+    let shown = all_output(
+        &ur()
+            .args([
+                "--root",
+                dir.to_str().unwrap(),
+                "show",
+                "inline_test_here",
+                "--scope",
+                "tests",
+            ])
+            .output()
+            .unwrap(),
+    );
+    assert!(shown.contains("fn inline_test_here()"), "{shown}");
+}
+
 #[test]
 fn an_empty_declaration_is_not_reported_as_the_wrong_kind() {
     // `enum-coverage Never` used to answer "not as an enum — it is: enum",
@@ -19810,6 +19883,74 @@ fn crate_versions_names_the_outside_workspace_that_holds_an_old_tag() {
         rows[0].contains("cargo update -p fleetcrypt@0.4.1\t"),
         "{rows:?}"
     );
+}
+
+/// #114: run from a crate folder inside a repository, the repository root's
+/// `unruster.kdl` governs (the nearest up to the git top level), and a
+/// `toolchain@<dir>` waiver there holds from either place. Outside a
+/// repository the walk does not climb.
+#[test]
+fn crate_versions_reads_the_repositorys_config_from_a_crate_folder() {
+    let base = std::env::temp_dir().join("unruster-cv-config-up");
+    let _ = std::fs::remove_dir_all(&base);
+    let put = |rel: &str, text: &str| {
+        let p = base.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    };
+    put("fleet/crates.kdl", "toolchain \"1.97.1\"\n");
+    std::fs::create_dir_all(base.join("repo/.git")).unwrap();
+    put(
+        "repo/unruster.kdl",
+        "crates \"../fleet/crates.kdl\"\n\
+         // unruster: ok(crate-versions/toolchain@tool) 2026-12-18 — firmware pins its own\n",
+    );
+    put(
+        "repo/tool/Cargo.toml",
+        "[package]\nname = \"tool\"\nversion = \"0.1.0\"\n",
+    );
+    put(
+        "repo/tool/Cargo.lock",
+        "version = 4\n\n[[package]]\nname = \"tool\"\nversion = \"0.1.0\"\n",
+    );
+    put("repo/tool/src/main.rs", "fn main() {}\n");
+    let run = |root: &std::path::Path| {
+        let out = ur()
+            .args(["--root", root.to_str().unwrap(), "crate-versions"])
+            .output()
+            .unwrap();
+        (out.status.code(), all_output(&out))
+    };
+    // From the repository's top and from the crate folder: the same config,
+    // the same waiver, nothing gates.
+    for root in [base.join("repo"), base.join("repo/tool")] {
+        let (code, text) = run(&root);
+        assert!(!text.contains("no unruster.kdl"), "{root:?}: {text}");
+        assert!(!text.contains("\ttoolchain\t"), "{root:?}: {text}");
+        assert_eq!(code, Some(0), "{root:?}: {text}");
+    }
+    // Without the waiver, the row's key is the same from both places.
+    put("repo/unruster.kdl", "crates \"../fleet/crates.kdl\"\n");
+    for root in [base.join("repo"), base.join("repo/tool")] {
+        let out = ur()
+            .args([
+                "--root",
+                root.to_str().unwrap(),
+                "crate-versions",
+                "--suggest-waivers",
+            ])
+            .output()
+            .unwrap();
+        let text = all_output(&out);
+        assert!(
+            text.contains("ok(crate-versions/toolchain@tool)"),
+            "{root:?}: {text}"
+        );
+    }
+    // No repository: the crate folder's own config only, as before.
+    std::fs::remove_dir_all(base.join("repo/.git")).unwrap();
+    let (_, text) = run(&base.join("repo/tool"));
+    assert!(text.contains("no unruster.kdl names"), "{text}");
 }
 
 /// syn 3 keeps a match arm's guard inside its pattern (`Pat::Guard`). An

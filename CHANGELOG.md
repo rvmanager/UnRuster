@@ -3,6 +3,17 @@
 One line per user-visible change, newest release first. A fix for a field
 report names its entry in `FIELD_REPORTS.md`.
 
+## 0.1.135 — 2026-12-18
+
+- `--scope tests` reads the test code of production files: an inline
+  `#[cfg(test)] mod tests { … }`, a `#[test]` or `#[cfg(test)]` item, and,
+  whole, a file only a `#[cfg(test)] mod x;` line reaches (field report
+  2026-12-18 #113).
+- crate-versions: a run from a crate folder inside a git repository reads the
+  nearest `unruster.kdl` up to the repository's top, as cargo finds its
+  workspace; `toolchain@<dir>` waiver keys count from that file's directory,
+  so one waiver holds from either place (field report 2026-12-18 #114).
+
 ## 0.1.134 — 2026-12-18
 
 - near-clones: two bodies whose differing leaf is two static SQL statements

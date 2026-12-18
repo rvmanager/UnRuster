@@ -370,6 +370,11 @@ pub fn parse_dir(
     let mut read_errs = 0usize;
     let mut parse_errs = 0usize;
     let mut scope_skips: Vec<Skip> = Vec::new();
+    // Under `--scope tests`, a production file is read for its test code
+    // alone (FIELD_REPORTS 2026-12-18 #113); its whole tree is kept here in
+    // case only a `#[cfg(test)] mod x;` line reaches it, which makes all of it
+    // test code.
+    let mut whole: std::collections::HashMap<PathBuf, syn::File> = std::collections::HashMap::new();
     // One manifest pass per scan, before the file walk: the classification is a
     // property of the whole tree, so it cannot be decided a file at a time.
     // `Scope::All` keeps nothing out, so there is nothing to classify for.
@@ -402,8 +407,13 @@ pub fn parse_dir(
         let reason = test_reason(path, root, &ws);
         if out_of_scope(reason.is_some(), scope) {
             scope_skips.push((path.to_path_buf(), reason));
-            continue;
+            // A production file's inline `#[cfg(test)] mod tests { … }` is
+            // test code: `--scope tests` reads the file for it.
+            if scope != Scope::Tests {
+                continue;
+            }
         }
+        let test_parts_only = scope == Scope::Tests && reason.is_none();
 
         let source = match std::fs::read_to_string(path) {
             Ok(s) => s,
@@ -419,6 +429,10 @@ pub fn parse_dir(
                 mod_refs.insert(key.clone(), crate::orphans::mod_refs(&ast, &key));
                 if scope != Scope::All {
                     strip_dead_cfg_items(&mut ast.items, &cfg_env);
+                }
+                if test_parts_only {
+                    whole.insert(path.to_path_buf(), ast.clone());
+                    keep_test_items(&mut ast.items);
                 }
                 let module = module_path_for(root, path);
                 files.push(ParsedFile {
@@ -443,9 +457,25 @@ pub fn parse_dir(
     }
     // A file only a `#[cfg(test)] mod x;` line reaches is test code, as an
     // inline `#[cfg(test)] mod tests { … }` is: the production scan leaves it
-    // out (FIELD_REPORTS 2026-12-10 #92). Under `--scope tests` the parent's
-    // line is not read (production files are not parsed), so such a file
-    // stays out of that scope.
+    // out (FIELD_REPORTS 2026-12-10 #92); `--scope tests` keeps it whole,
+    // above.
+    // Under `--scope tests`, the production files were read for their test
+    // code alone: one only a `#[cfg(test)] mod x;` line reaches is test code
+    // whole, and one with no test code leaves the scan.
+    if scope == Scope::Tests && !whole.is_empty() {
+        let gated = crate::orphans::test_gated(&paths, &mod_refs);
+        files.retain_mut(|f| {
+            let Some(full) = whole.remove(&f.path) else {
+                return true;
+            };
+            if gated.contains(&crate::orphans::normalise_path(&f.path)) {
+                f.ast = full;
+                scope_skips.retain(|(p, _)| p != &f.path);
+                return true;
+            }
+            !f.ast.items.is_empty()
+        });
+    }
     if scope == Scope::Production {
         let gated = crate::orphans::test_gated(&paths, &mod_refs);
         if !gated.is_empty() {
@@ -718,6 +748,27 @@ fn package_name(manifest: &str) -> Option<String> {
 
 /// Strip items whose cfg attributes evaluate to definitively False, OR which carry
 /// a `#[test]` / `#[bench]` attribute (those imply test scope).
+/// A production file's test code: items with a test attribute
+/// (`#[cfg(test)]`, `#[test]`) whole, and the inline modules that hold some,
+/// cut down to it.
+fn keep_test_items(items: &mut Vec<syn::Item>) {
+    items.retain_mut(|item| {
+        if crate::ast::item_attrs(item).is_some_and(crate::ast::has_test_attr) {
+            return true;
+        }
+        match item {
+            syn::Item::Mod(syn::ItemMod {
+                content: Some((_, inner)),
+                ..
+            }) => {
+                keep_test_items(inner);
+                !inner.is_empty()
+            }
+            _ => false,
+        }
+    });
+}
+
 fn strip_dead_cfg_items(items: &mut Vec<syn::Item>, env: &CfgEnv) {
     items.retain(|item| {
         let Some(attrs) = item_attrs(item) else {
