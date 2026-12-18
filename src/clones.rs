@@ -349,6 +349,7 @@ mod tests {
             skeleton: "·".into(),
             leaves: vec!["c".into()],
             in_trait_impl: false,
+            value: false,
         }
     }
 

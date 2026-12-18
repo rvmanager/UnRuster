@@ -12112,7 +12112,7 @@ pub mod a {
 }
 pub mod b {
     pub fn purge(d: &D, n: usize) -> Result<usize, E> {
-        let rows = d.query("DELETE FROM orders WHERE age > ?", n)?;
+        let rows = d.query("DELETE FROM users WHERE age >= ?", n)?;
         let logged = d.audit("purge", rows)?;
         Ok(rows + logged)
     }
@@ -12133,9 +12133,10 @@ pub mod b {
     let cols: Vec<&str> = row.split('\t').collect();
     assert_eq!(cols[2], "1", "diffs column: {row}");
     // The delta names the drift itself, so the row is checkable without
-    // opening either file.
+    // opening either file. (A predicate on one table: two tables would be two
+    // operations, FIELD_REPORTS 2026-12-17 #111.)
     assert!(
-        row.contains("users") && row.contains("orders"),
+        row.contains("age > ?") && row.contains("age >= ?"),
         "delta: {row}"
     );
 }
@@ -17752,11 +17753,13 @@ fn bodies_alike_only_inside_generated_files_are_not_replication() {
     let body = |table: &str, name: &str| {
         format!(
             "pub fn {name}(d: &D, n: usize) -> Result<usize, E> {{\n    \
-             let rows = d.query(\"DELETE FROM {table} WHERE age > ?\", n)?;\n    \
+             let rows = d.query(\"DELETE FROM item WHERE kind = '{table}' AND age > ?\", n)?;\n    \
              let logged = d.audit(\"purge\", rows)?;\n    \
              Ok(rows + logged)\n}}\n"
         )
     };
+    // One table, a different predicate each: two tables would be no pair at
+    // all (FIELD_REPORTS 2026-12-17 #111).
     let (dir, cache) = scratch_cached("generated-replication");
     std::fs::write(dir.join("src/lib.rs"), "mod gen;\nmod hand;\n").unwrap();
     std::fs::write(
@@ -19830,4 +19833,124 @@ fn a_variant_matched_under_a_guard_is_still_a_match_site() {
     let out = ur_stdout_allow_findings(&["--root", dir.to_str().unwrap(), "variants", "Mode"]);
     let text = String::from_utf8_lossy(&out).to_string();
     assert!(text.contains("src/lib.rs:5"), "{text}");
+}
+
+/// FIELD_REPORTS 2026-12-17 #111: repository functions that are each one
+/// `sqlx::query("<static SQL>").bind(…).execute(db).await?` on different
+/// tables share only the driver's call shape: no near-clone row, and no
+/// family that grows with every soft-deleted table. Two statements on one
+/// table are still a candidate.
+#[test]
+fn near_clones_compares_static_sql_on_its_tables() {
+    let (dir, cache) = scratch_cached("near-clones-sql-tables");
+    let delete = |table: &str| {
+        format!(
+            "pub async fn delete(db: &Db, scope: &Scope, id: Uuid) -> Result<bool> {{\n\
+             let done = sqlx::query(\"UPDATE {table} SET deleted_at = now() \
+             WHERE workspace_id = $1 AND id = $2 AND deleted_at IS NULL\")\n\
+             .bind(scope.workspace_id()).bind(id).execute(db).await?;\n\
+             Ok(done.rows_affected() == 1)\n}}\n"
+        )
+    };
+    std::fs::write(
+        dir.join("src/lib.rs"),
+        "pub mod lists;\npub mod notes;\npub mod saved_searches;\npub mod archive;\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/lists.rs"),
+        format!(
+            "{}\npub async fn update(db: &Db, scope: &Scope, id: Uuid, name: Option<&str>, threshold: Option<i32>) -> Result<bool> {{\n\
+             let done = sqlx::query(\"UPDATE list SET name = coalesce($3, name), threshold = coalesce($4, threshold) \
+             WHERE workspace_id = $1 AND id = $2 AND deleted_at IS NULL\")\n\
+             .bind(scope.workspace_id()).bind(id).bind(name).bind(threshold).execute(db).await?;\n\
+             Ok(done.rows_affected() == 1)\n}}\n",
+            delete("list")
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/notes.rs"),
+        format!(
+            "{}\npub async fn update(db: &Db, scope: &Scope, id: Uuid, body: Option<&str>, text: Option<i32>) -> Result<bool> {{\n\
+             let done = sqlx::query(\"UPDATE note SET body = $3, body_text = $4, updated_at = now() \
+             WHERE workspace_id = $1 AND id = $2 AND deleted_at IS NULL\")\n\
+             .bind(scope.workspace_id()).bind(id).bind(body).bind(text).execute(db).await?;\n\
+             Ok(done.rows_affected() == 1)\n}}\n",
+            delete("note")
+        ),
+    )
+    .unwrap();
+    std::fs::write(dir.join("src/saved_searches.rs"), delete("saved_search")).unwrap();
+    // One table, two statements: the drift this check is for stays visible.
+    std::fs::write(
+        dir.join("src/archive.rs"),
+        delete("list")
+            .replace("delete(", "purge(")
+            .replace("AND deleted_at IS NULL", "AND deleted_at IS NOT NULL"),
+    )
+    .unwrap();
+    let text = run_in(&dir, &cache, &["near-clones", "--min-score", "0"]);
+    let rows = rows_of(text.as_bytes());
+    assert!(
+        !rows.iter().any(|r| r.contains("notes.rs")
+            || r.contains("saved_searches.rs")
+            || r.starts_with("update")),
+        "{text}"
+    );
+    assert!(
+        rows.iter()
+            .any(|r| r.contains("archive.rs") && r.contains("lists.rs")),
+        "{text}"
+    );
+}
+
+/// FIELD_REPORTS 2026-12-17 #112: argument-less fns that each build a value
+/// of one config type (a struct literal holding `json!`, which cannot be
+/// `const`) are named values, not one interface declared several times. A
+/// nullary fn that computes still clusters.
+#[test]
+fn concepts_treats_a_nullary_value_builder_as_a_constant() {
+    let (dir, cache) = scratch_cached("concepts-value-fns");
+    let ask = |system: &str| {
+        format!(
+            "pub fn ask() -> super::Ask {{\n    super::Ask {{\n        system: \"{system}\",\n\
+             tools: json!([{{\"type\": \"web_search\", \"max_uses\": 3}}]),\n\
+             schema: schema(),\n    }}\n}}\nfn schema() -> Value {{ json!({{\"type\": \"{system}\"}}) }}\n"
+        )
+    };
+    std::fs::write(
+        dir.join("src/lib.rs"),
+        format!(
+            "pub struct Ask {{ pub system: &'static str, pub tools: Value, pub schema: Value }}\n\
+             pub mod lookup {{\n\
+             pub fn us_entity_ask() -> super::Ask {{\n    super::Ask {{ system: \"us\", tools: json!([]), schema: json!({{}}) }}\n}}\n\
+             pub fn website_ask() -> super::Ask {{\n    let text = json!({{\"type\": \"string\"}});\n\
+                 let schema = json!({{\"properties\": {{\"url\": text}}}});\n\
+                 super::Ask {{ system: \"web\", tools: json!([1]), schema }}\n}}\n}}\n\
+             pub mod people {{ {} }}\npub mod parent {{ {} }}\npub mod enrich {{ {} }}\n\
+             pub mod pick {{\n\
+             pub fn fast_mode() -> super::Mode {{ if std::env::var(\"FAST\").is_ok() {{ super::Mode(1) }} else {{ super::Mode(2) }} }}\n\
+             pub fn slow_mode() -> super::Mode {{ match std::env::var(\"SLOW\") {{ Ok(_) => super::Mode(3), Err(_) => super::Mode(4) }} }}\n}}\n\
+             pub struct Mode(u8);\n",
+            ask("people"),
+            ask("parent"),
+            ask("enrich")
+        ),
+    )
+    .unwrap();
+    let text = run_in(&dir, &cache, &["concepts", "--top", "0"]);
+    let rows = rows_of(text.as_bytes());
+    assert!(
+        !rows
+            .iter()
+            .any(|r| r.starts_with("signature") && r.contains("-> super::Ask")),
+        "{text}"
+    );
+    assert!(
+        rows.iter().any(|r| r.starts_with("signature")
+            && r.contains("fast_mode")
+            && r.contains("slow_mode")),
+        "{text}"
+    );
 }

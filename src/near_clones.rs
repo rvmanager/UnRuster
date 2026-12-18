@@ -218,23 +218,78 @@ fn self_named(a: &BodyFact, b: &BodyFact, diffs: &[(&str, &str)]) -> bool {
 /// 2026-12-06 #22). Ranked down like [`self_named`]; still listed, because a
 /// predicate one statement has and its twin lacks is worth a reader's look.
 fn sql_only(diffs: &[(&str, &str)]) -> bool {
-    fn statement(leaf: &str) -> bool {
-        let body = leaf
-            .trim_start_matches('r')
-            .trim_matches('#')
-            .trim_matches('"')
-            .trim_start();
-        let head: String = body
-            .chars()
-            .take_while(|c| c.is_ascii_alphabetic())
-            .collect::<String>()
-            .to_ascii_uppercase();
-        matches!(
-            head.as_str(),
-            "SELECT" | "INSERT" | "UPDATE" | "DELETE" | "WITH" | "UPSERT" | "MERGE"
-        )
+    !diffs.is_empty()
+        && diffs
+            .iter()
+            .all(|(a, b)| sql_statement(a) && sql_statement(b))
+}
+
+/// Is this leaf a string literal holding a whole SQL statement?
+fn sql_statement(leaf: &str) -> bool {
+    let body = leaf
+        .trim_start_matches('r')
+        .trim_matches('#')
+        .trim_matches('"')
+        .trim_start();
+    let head: String = body
+        .chars()
+        .take_while(|c| c.is_ascii_alphabetic())
+        .collect::<String>()
+        .to_ascii_uppercase();
+    matches!(
+        head.as_str(),
+        "SELECT" | "INSERT" | "UPDATE" | "DELETE" | "WITH" | "UPSERT" | "MERGE"
+    )
+}
+
+/// The tables a SQL statement names: the word after each `FROM`, `INTO`,
+/// `UPDATE`, `JOIN` and `TABLE`, lowercased, unquoted, keywords skipped (`DO
+/// UPDATE SET`, `FROM (SELECT …)`, `JOIN LATERAL`).
+fn sql_tables(stmt: &str) -> std::collections::BTreeSet<String> {
+    const KEYWORDS: &[&str] = &[
+        "SET", "SELECT", "LATERAL", "ONLY", "WITH", "VALUES", "IF", "EXISTS", "NOT",
+    ];
+    let words: Vec<String> = stmt
+        .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '.'))
+        .filter(|w| !w.is_empty())
+        .map(str::to_string)
+        .collect();
+    let mut out = std::collections::BTreeSet::new();
+    for pair in words.windows(2) {
+        let head = pair[0].to_ascii_uppercase();
+        if !matches!(head.as_str(), "FROM" | "INTO" | "UPDATE" | "JOIN" | "TABLE") {
+            continue;
+        }
+        let next = &pair[1];
+        if KEYWORDS.contains(&next.to_ascii_uppercase().as_str()) {
+            continue;
+        }
+        out.insert(next.to_ascii_lowercase());
     }
-    !diffs.is_empty() && diffs.iter().all(|(a, b)| statement(a) && statement(b))
+    out
+}
+
+/// Is some differing leaf two SQL statements about different tables?
+///
+/// Two repository functions that are each one `sqlx::query("<SQL>").bind(…)
+/// .execute(db).await?` differ in the statement, and the statement is the
+/// whole function: `UPDATE list SET deleted_at = now() …` against `UPDATE
+/// note SET deleted_at = now() …` is two operations on two tables, and the
+/// statement cannot be a parameter (FIELD_REPORTS 2026-12-17 #111). Such a
+/// pair is not a clone, whatever else differs beside the statement (a
+/// `fetch_one` against a `fetch_all` only says so twice), and is no edge of a
+/// family either, so every new soft-deleted table does not grow one. Two
+/// statements on the *same* table
+/// stay a candidate, ranked down by [`sql_only`]: there, a predicate one has
+/// and the other lacks may be the drift.
+fn different_tables(diffs: &[(&str, &str)]) -> bool {
+    diffs.iter().any(|(a, b)| {
+        if !(sql_statement(a) && sql_statement(b)) {
+            return false;
+        }
+        let (ta, tb) = (sql_tables(a), sql_tables(b));
+        !ta.is_empty() && !tb.is_empty() && ta != tb
+    })
 }
 
 /// Is this a short body whose every difference is a name it uses once — the
@@ -441,6 +496,11 @@ pub fn run_counted(ctx: &AnalysisCtx, corpus: &Corpus, opts: &Opts) -> anyhow::R
                     continue;
                 }
                 if generated.contains(&members[i].file) && generated.contains(&members[j].file) {
+                    continue;
+                }
+                // Static SQL on different tables: two operations that share
+                // only the driver's call shape. See [`different_tables`].
+                if different_tables(&diffs) {
                     continue;
                 }
                 edges.push((diffs.len(), i, j));
@@ -657,6 +717,33 @@ mod tests {
         assert!(!sql_only(&[("\"users\"", "\"orders\"")]));
     }
 
+    /// FIELD_REPORTS 2026-12-17 #111: the table is what a repository
+    /// function's statement is about; a different one is a different operation.
+    #[test]
+    fn statements_on_different_tables_are_not_a_pair() {
+        let list = r#""UPDATE list SET deleted_at = now() WHERE id = $2""#;
+        let note = r#""UPDATE note SET deleted_at = now() WHERE id = $2""#;
+        let list2 = r#""UPDATE list SET deleted_at = now() WHERE id = $2 AND x""#;
+        assert!(different_tables(&[(list, note)]));
+        assert!(!different_tables(&[(list, list2)]));
+        assert!(different_tables(&[
+            (list, note),
+            ("fetch_one", "fetch_all")
+        ]));
+        assert!(!different_tables(&[
+            (list, list2),
+            ("fetch_one", "fetch_all")
+        ]));
+        assert_eq!(
+            sql_tables("INSERT INTO a (x) VALUES (1) ON CONFLICT (x) DO UPDATE SET x = 2"),
+            ["a".to_string()].into()
+        );
+        assert_eq!(
+            sql_tables("SELECT * FROM s.a JOIN LATERAL (SELECT 1 FROM b) q ON true"),
+            ["b".to_string(), "s.a".to_string()].into()
+        );
+    }
+
     #[test]
     fn restructured_code_is_not_a_near_clone() {
         let c = bodies(&[
@@ -707,6 +794,7 @@ mod tests {
             skeleton: "·".into(),
             leaves: vec!["a".into()],
             in_trait_impl: false,
+            value: false,
         }
     }
 

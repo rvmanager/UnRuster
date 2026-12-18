@@ -226,6 +226,11 @@ pub struct BodyFact {
     /// trait produce N bodies of one shape *because the trait said so*, which
     /// is a weaker signal than two free functions that grew alike.
     pub in_trait_impl: bool,
+    /// The body only builds a value: `let` bindings, then a struct literal, a
+    /// macro value (`json!`, `vec!`), an array, a tuple or a literal, with no
+    /// branch, loop, `?`, `return`, closure or `.await` anywhere. See
+    /// [`value_body`].
+    pub value: bool,
 }
 
 impl BodyFact {
@@ -359,6 +364,7 @@ impl FactVisitor<'_> {
             skeleton,
             leaves,
             in_trait_impl: self.trait_impl_depth > 0,
+            value: value_body(block),
         });
     }
 
@@ -545,6 +551,82 @@ impl<'ast> Visit<'ast> for FactVisitor<'_> {
 }
 
 // ──────────────────────────────────────────────────────────────────────────
+// Value bodies
+
+/// Does this body only build a value — the initializer a `const` would have,
+/// if Rust let it call `json!` or `String::from`?
+///
+/// `fn us_entity_ask() -> Ask { Ask { system: SYSTEM, tools: json!([..]),
+/// schema: schema() } }` is a named value: nothing is decided at run time,
+/// only assembled (FIELD_REPORTS 2026-12-17 #112). Accepted: `let` bindings
+/// and nested items, then a tail that is a struct literal, an expression
+/// macro, an array, a tuple or a literal (through parentheses and `&`).
+/// Refused as soon as anything in the body branches, loops, returns, `?`s,
+/// awaits or builds a closure, or the tail is a call — a fn that computes is
+/// not a constant, whatever it returns.
+pub fn value_body(block: &syn::Block) -> bool {
+    struct Flow(bool);
+    impl<'ast> Visit<'ast> for Flow {
+        fn visit_expr(&mut self, e: &'ast syn::Expr) {
+            use syn::Expr as E;
+            if matches!(
+                e,
+                E::If(_)
+                    | E::Match(_)
+                    | E::Loop(_)
+                    | E::While(_)
+                    | E::ForLoop(_)
+                    | E::Try(_)
+                    | E::TryBlock(_)
+                    | E::Return(_)
+                    | E::Break(_)
+                    | E::Continue(_)
+                    | E::Await(_)
+                    | E::Async(_)
+                    | E::Closure(_)
+                    | E::Unsafe(_)
+                    | E::Yield(_)
+            ) {
+                self.0 = true;
+                return;
+            }
+            visit::visit_expr(self, e);
+        }
+    }
+    fn value_expr(e: &syn::Expr) -> bool {
+        use syn::Expr as E;
+        match e {
+            E::Struct(_) | E::Array(_) | E::Tuple(_) | E::Lit(_) => true,
+            // A diverging macro is no value.
+            E::Macro(m) => !m.mac.path.segments.last().is_some_and(|s| {
+                matches!(
+                    s.ident.to_string().as_str(),
+                    "panic" | "todo" | "unimplemented" | "unreachable"
+                )
+            }),
+            E::Paren(p) => value_expr(&p.expr),
+            E::Reference(r) => value_expr(&r.expr),
+            _ => false,
+        }
+    }
+    let Some((last, init)) = block.stmts.split_last() else {
+        return false;
+    };
+    let lets_only = init.iter().all(|s| match s {
+        syn::Stmt::Local(l) => l.init.as_ref().is_none_or(|i| i.diverge.is_none()),
+        syn::Stmt::Item(_) => true,
+        _ => false,
+    });
+    let tail = matches!(last, syn::Stmt::Expr(e, None) if value_expr(e));
+    if !(lets_only && tail) {
+        return false;
+    }
+    let mut flow = Flow(false);
+    flow.visit_block(block);
+    !flow.0
+}
+
+// ──────────────────────────────────────────────────────────────────────────
 // Body canonicalization
 
 /// Placeholder standing in for an elided ident or literal in a skeleton.
@@ -709,7 +791,8 @@ fn render(
 /// v5: bodies carry `in_trait_impl`.
 /// v6: a field or method name after `.` is no longer alpha-renamed when it
 ///     shares a spelling with a binding, so v5 bodies canonicalize wrongly.
-pub const SCHEME: u32 = 6;
+/// v7: bodies carry `value`.
+pub const SCHEME: u32 = 7;
 
 fn esc(s: &str) -> String {
     let mut o = String::with_capacity(s.len());
@@ -775,7 +858,7 @@ pub fn encode(f: &FileFacts) -> String {
     }
     for b in &f.bodies {
         s.push_str(&format!(
-            "B\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+            "B\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
             esc(&b.name),
             esc(&b.qpath),
             esc(&b.file),
@@ -783,6 +866,7 @@ pub fn encode(f: &FileFacts) -> String {
             b.end,
             b.tokens,
             u8::from(b.in_trait_impl),
+            u8::from(b.value),
             esc(&b.skeleton),
             esc(&b.leaves.join(&SUB.to_string()))
         ));
@@ -819,8 +903,8 @@ pub fn decode(text: &str) -> Option<FileFacts> {
                     shape: Shape::decode(c[13].chars().next()?, &unesc(c[14])),
                 });
             }
-            Some(&"B") if c.len() == 10 => {
-                let leaves = unesc(c[9]);
+            Some(&"B") if c.len() == 11 => {
+                let leaves = unesc(c[10]);
                 out.bodies.push(BodyFact {
                     name: unesc(c[1]),
                     qpath: unesc(c[2]),
@@ -829,7 +913,8 @@ pub fn decode(text: &str) -> Option<FileFacts> {
                     end: c[5].parse().ok()?,
                     tokens: c[6].parse().ok()?,
                     in_trait_impl: c[7] == "1",
-                    skeleton: unesc(c[8]),
+                    value: c[8] == "1",
+                    skeleton: unesc(c[9]),
                     leaves: if leaves.is_empty() {
                         Vec::new()
                     } else {
@@ -934,6 +1019,28 @@ mod tests {
         assert_eq!(a.bodies[0].canon(), b.bodies[0].canon());
     }
 
+    /// FIELD_REPORTS 2026-12-17 #112: a body that only assembles a value is a
+    /// constant in all but name; one that decides anything is not.
+    #[test]
+    fn a_value_body_only_builds_a_value() {
+        let value = |src: &str| {
+            let f: syn::ItemFn = syn::parse_str(src).expect("parse");
+            value_body(&f.block)
+        };
+        assert!(value(
+            "fn a() -> Ask { Ask { system: S, tools: json!([1]), schema: schema() } }"
+        ));
+        assert!(value(
+            "fn a() -> Ask { let t = json!({}); Ask { schema: t } }"
+        ));
+        assert!(value("fn a() -> Value { json!({\"a\": 1}) }"));
+        assert!(!value("fn a() -> Ask { make() }"));
+        assert!(!value("fn a() -> Ask { Ask { n: if x { 1 } else { 2 } } }"));
+        assert!(!value("fn a() -> Ask { let n = load()?; Ask { n } }"));
+        assert!(!value("fn a() -> Ask { todo!() }"));
+        assert!(!value("fn a() -> Ask { log(); Ask { n: 1 } }"));
+    }
+
     fn canon_of(src: &str) -> String {
         let f: syn::ItemFn = syn::parse_str(src).expect("parse");
         let (sk, leaves, _) = canonical_parts(&f.sig, &f.block);
@@ -947,6 +1054,7 @@ mod tests {
             skeleton: sk,
             leaves,
             in_trait_impl: false,
+            value: false,
         }
         .canon()
     }

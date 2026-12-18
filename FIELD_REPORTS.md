@@ -2729,3 +2729,89 @@ Also seen for #106 (families locked in step), md2pdf 2026-12-16: `cargo update -
 - **Why it is wrong:** `--root`'s help says "respects .gitignore" without a condition, and `--exclude` "Applied on top of .gitignore". The `ignore` crate reads `.gitignore` only inside a git repository unless `WalkBuilder::require_git(false)` is set, so a tree exported from git (a release build, a `git archive`, a tarball) is scanned whole, `target/` included: slow, and its findings can include code that is not the repository's. Expected: read `.gitignore` files whether or not a `.git` is present (`require_git(false)`), or say in the run's notes that they were not read and why. typescripter may share it (not checked).
 - **Waived meanwhile:** nothing; fltmgr keeps its export without `.git` (V213) and does not work around it
 - **Resolution (0.1.133):** every walk reads `.gitignore` with or without a `.git` (`WalkBuilder::require_git(false)`): the scan every command shares, the parse cross-check's own walk, and `unruster crate`'s lock-file walk. The scratch crate's `target/junk` is no longer scanned. Inside a git repository nothing changes. Test: `gitignore_is_read_without_a_git_directory`. typescripter was not checked: it lives in its own repository.
+
+### 2026-12-17 #111 — near-clones: two repository functions of different tables, whose only shared part is sqlx's bind-and-execute shape, are reported as clones — Atlaniq   [fixed in 0.1.134]
+
+- **Version:** unruster 0.1.133
+- **Command:** `unruster audit --gating-only`, from `~/projects/Atlaniq`
+- **Row:** `near-clones	update	0.75	1	2	47	"UPDATE list SET name = coalesce($3, name), threshold = coalesce($4, threshold) …"→"UPDATE note SET body = $3, body_text = $4, updated_at = now() …"	Rigging/aq-db/src/lists.rs:169	Rigging::aq-db::lists::update	Rigging/aq-db/src/notes.rs:126	Rigging::aq-db::notes::update	free`
+  and `near-clones	delete	0.75	1	2	39	"UPDATE list SET deleted_at = now() …"→"UPDATE note SET deleted_at = now() …"	Rigging/aq-db/src/lists.rs:191	Rigging::aq-db::lists::delete	Rigging/aq-db/src/notes.rs:146	Rigging::aq-db::notes::delete	free`
+- **Code:** `Server/Rigging/aq-db/src/lists.rs` `update`/`delete` and
+  `Server/Rigging/aq-db/src/notes.rs` `update`/`delete`: each is
+  `sqlx::query("<one statement>").bind(scope.workspace_id()).bind(id)….execute(db).await?; Ok(done.rows_affected() == 1)`.
+  `update` sets different columns of different tables (a list's name and
+  threshold; a note's body, its text and `updated_at`); `delete` soft-deletes
+  a row of `list` or of `note`.
+- **Why it is wrong:** the only difference that matters is the SQL literal,
+  and it is the whole function. The repository's rule (sqlx forbids SQL built
+  at run time) keeps the table and columns from being a parameter, so there
+  is no shared helper to extract: the "fix" would be a macro that writes the
+  statement, which reads worse than two four-line functions. Repository
+  functions whose bodies are the sqlx call chain around different static
+  SQL could be compared on the SQL (different table → not a clone), or the
+  bind/execute boilerplate discounted.
+- **Waived meanwhile:** the two lines `--suggest-waivers` printed, above
+  `Server/Rigging/aq-db/src/lists.rs` `update` and `delete`, reason
+  `unruster FIELD_REPORTS 2026-12-17 #111`.
+- **Again, 2026-12-17:** `near-clones	delete	0.75	1	3	39	"UPDATE note SET deleted_at = now() …"→"UPDATE saved_search SET deleted_at = now() …"	Server/Rigging/aq-db/src/notes.rs:146	notes::delete	Server/Rigging/aq-db/src/saved_searches.rs:216	saved_searches::delete`:
+  every new table with a soft delete adds a member to the cluster (three
+  now), and each needs its own waiver. Waived above `notes.rs` `delete`
+  with the line `--suggest-waivers` printed, same reason.
+- **Resolution (0.1.134):** a differing leaf that is two static SQL
+  statements is compared on the tables each names (the word after `FROM`,
+  `INTO`, `UPDATE`, `JOIN`, `TABLE`, keywords skipped): different tables make
+  the two bodies different operations, so they are no pair and no edge of a
+  family, whatever else differs beside the statement. Two statements on one
+  table stay listed, ranked down as since #22. On Atlaniq the near-clones
+  list goes from 31 pairs to 22, none gating, and the three waivers naming
+  this report show in `waivers --orphaned`. Tests:
+  `near_clones_compares_static_sql_on_its_tables`,
+  `statements_on_different_tables_are_not_a_pair`.
+
+### 2026-12-17 #112 — concepts (`signature`): zero-argument functions that each return a different value of one configuration type (presets that `json!` cannot make `const`) are reported as one interface declared three times — Atlaniq   [fixed in 0.1.134]
+
+- **Version:** unruster 0.1.133
+- **Command:** `unruster audit --gating-only`, from `~/projects/Atlaniq`
+- **Row:** `concepts	signature	0.70	3	ask	() -> Ask	Server/Rigging/aq-claude/src/lookup.rs:125	Server::Rigging::aq-claude::lookup::us_entity_ask	duplicate	Server::Rigging::aq-claude::lookup::website_ask Server/Rigging/aq-claude/src/lookup.rs:289  Server::Rigging::aq-claude::people::ask Server/Rigging/aq-claude/src/people.rs:103`
+- **Code:** `pub struct Ask { pub system: &'static str, pub tools: Value, pub schema: Value }`
+  and one builder `pub fn request(model, company, effort, max_tokens, ask: &Ask) -> Value`.
+  Each web lookup's question is a function returning its `Ask`:
+  `lookup::us_entity_ask()`, `lookup::website_ask()`, `people::ask()`, each a
+  different prompt, tool set and JSON schema, written with `serde_json::json!`
+  (so they cannot be `const`).
+- **How it came about:** the previous shape, three
+  `body(model, &Company, effort, max_tokens) -> Value` functions that each
+  built the whole request, was rightly reported (a real duplicate, the request
+  envelope written three times). Factoring the envelope into `request` and
+  keeping only each question's data moved the row onto the data functions.
+- **Why it is wrong:** there is no interface here to drift: each function is a
+  named value, as three `const`s of one type would be, and `concepts` does not
+  report three `const X: Ask`. Collapsing them (an enum and a `match`) would
+  only move the three values under one name, and would tie `lookup.rs` and
+  `people.rs` together for no gain. A zero-argument function whose body is a
+  struct literal (or a `json!`) could be treated as a constant: no cluster.
+- **Waived meanwhile:** the line `--suggest-waivers` printed, above
+  `Server/Rigging/aq-claude/src/lookup.rs` `us_entity_ask`, reason
+  `unruster FIELD_REPORTS 2026-12-17 #112`.
+- **Later the same day (0.1.133):** two more presets of the same kind,
+  `parent::ask()` and `enrich::ask()` (Atlaniq's parent and enrichment
+  lookups), made the row move rather than grow: `us_entity_ask` left the
+  cluster, the waiver above it suppressed nothing (`waivers --orphaned`) and
+  was removed, and the row now reads `website_ask` / `people::ask` at 0.66,
+  advisory. Five functions of one shape and one name family, and which pair
+  is reported (and whether it gates) depends on how many there are: the
+  clustering is unstable under additions as well as wrong here.
+- **Resolution (0.1.134):** an argument-less fn without a receiver whose
+  body only builds a value — `let` bindings, then a struct literal, an
+  expression macro (`json!`, `vec!`), an array, a tuple or a literal, with no
+  branch, loop, `?`, `return`, closure or `.await` anywhere — is a named
+  value and is left out of `signature`, as a field getter is; a nullary fn
+  that computes still clusters. The move under additions was the hand-off to
+  `clones`: `us_entity_ask`, `parent::ask` and `enrich::ask` have
+  token-identical bodies (each names its own module's `SYSTEM` and
+  `schema()`), and `signature` leaves exact clones to `clones`, so the third
+  copy took `us_entity_ask` out of the cluster. With presets out of
+  `signature` altogether nothing is left to move. Atlaniq's own waiver for
+  this report was already removed, so none turns orphaned. Tests:
+  `concepts_treats_a_nullary_value_builder_as_a_constant`,
+  `a_value_body_only_builds_a_value`.

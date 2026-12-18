@@ -1149,6 +1149,12 @@ fn signature_clusters<'a>(c: &'a Corpus) -> Vec<Cluster<'a>> {
         .filter(|b| is_field_getter(b))
         .map(|b| (b.file.as_str(), b.line))
         .collect();
+    let values: BTreeSet<(&str, usize)> = c
+        .bodies
+        .iter()
+        .filter(|b| b.value)
+        .map(|b| (b.file.as_str(), b.line))
+        .collect();
     let mut by_sig: BTreeMap<String, (String, Vec<&ItemFact>)> = BTreeMap::new();
     let mut eligible: Vec<Vec<String>> = Vec::new();
     for i in c.declarations() {
@@ -1183,6 +1189,14 @@ fn signature_clusters<'a>(c: &'a Corpus) -> Vec<Cluster<'a>> {
         // there is no body to share and no caller generic over them
         // (FIELD_REPORTS 2026-12-06 #14).
         if params.is_empty() && getters.contains(&(i.file.as_str(), i.line)) {
+            continue;
+        }
+        // Nor a named value: a receiver-less, argument-less fn whose body
+        // only builds a struct literal or a `json!` is a `const` Rust would
+        // not accept, and five presets of one config type are five values,
+        // not one interface declared five times (FIELD_REPORTS 2026-12-17
+        // #112). See [`crate::facts::value_body`].
+        if params.is_empty() && !has_self && values.contains(&(i.file.as_str(), i.line)) {
             continue;
         }
         // Nor a Leptos app's entry points, one per binary, shaped by the

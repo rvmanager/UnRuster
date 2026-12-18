@@ -3,6 +3,21 @@
 One line per user-visible change, newest release first. A fix for a field
 report names its entry in `FIELD_REPORTS.md`.
 
+## 0.1.134 — 2026-12-18
+
+- near-clones: two bodies whose differing leaf is two static SQL statements
+  on different tables (`UPDATE list …` against `UPDATE note …` in one
+  `sqlx::query(…).bind(…).execute(db).await?` shape) are no pair and no edge
+  of a family, whatever else differs beside the statement; statements on
+  one table stay listed, ranked down as before (field report 2026-12-17
+  #111).
+- concepts (`signature`): an argument-less, receiver-less fn whose body only
+  builds a value (`let`s, then a struct literal, `json!`/`vec!`, an array, a
+  tuple or a literal, with no branch, loop, `?`, `return` or `.await`) is a
+  named value, like a `const`, and joins no cluster (field report 2026-12-17
+  #112). The facts cache scheme moves to 7, so cached corpora are rebuilt
+  once.
+
 ## 0.1.133 — 2026-12-16
 
 - Every command reads `.gitignore` whether or not the tree has a `.git`: a
