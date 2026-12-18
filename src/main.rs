@@ -292,7 +292,9 @@ enum Cmd {
     /// `unruster.kdl` names, and the newest one published (cargo's local
     /// index cache, no network). `--need <v>` above the list's version prints
     /// the upgrade path: the list line to change and every repository on the
-    /// list that locks an older version, with the command that moves it. For a
+    /// list that locks an older version, with the command that moves it; for a
+    /// git crate `<v>` is its tag or rev, and the path also names the crates
+    /// fetched from elsewhere that pin the old tag and move first. For a
     /// crate the list does not name: the listed crates that do the same job
     /// (shared crates.io categories, keywords and description words), where
     /// the fleet already builds it, and the line that registers it.
@@ -1019,7 +1021,8 @@ struct CrateArgs {
     /// The crate about to be added (its crates.io name).
     name: String,
     /// The version the work needs, when the list's is too old: prints the
-    /// upgrade path for every repository on the list.
+    /// upgrade path for every repository on the list. A git crate's tag
+    /// (`v0.10.0`) or rev.
     #[arg(long, value_name = "VERSION")]
     need: Option<String>,
 }

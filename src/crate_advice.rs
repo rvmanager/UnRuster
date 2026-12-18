@@ -555,6 +555,180 @@ fn advise(tree: &Tree, name: &str, need: Option<&str>) -> Result<Vec<Line>, Stri
     Ok(out)
 }
 
+/// A commit hash or a prefix of one: 7 to 40 hex digits.
+fn is_rev(v: &str) -> bool {
+    (7..=40).contains(&v.len()) && v.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+/// A tag's version, `v0.10.0` → `0.10.0`, for ordering; `None` when the tag
+/// is no version.
+fn tag_order(tag: &str) -> Option<(u64, u64, u64, bool)> {
+    order(tag.trim_start_matches('v'))
+}
+
+/// `--need` for a git entry: the list line to change, each lock on another
+/// tag or rev with the command that moves it, and the crates fetched from
+/// elsewhere that hold the old one, which move first (FIELD_REPORTS
+/// 2026-12-18 #117).
+fn git_upgrade(out: &mut Vec<Line>, f: &Facts, want: &Want, need: &str) {
+    let name = f.name;
+    let (key, current) = match (&want.tag, &want.rev) {
+        (Some(t), _) => ("tag", t.clone()),
+        (None, Some(r)) => ("rev", r.clone()),
+        (None, None) => return,
+    };
+    // The list's own spelling: `--need 0.10.0` for a list of `v0.9.1` tags.
+    let need = if key == "tag" && current.starts_with('v') && !need.starts_with('v') {
+        format!("v{}", need)
+    } else {
+        need.to_string()
+    };
+    if key == "rev" && !is_rev(&need) {
+        out.push(Line::new(
+            "need",
+            name,
+            &need,
+            format!(
+                "the list takes `{}` by rev: --need takes a commit hash (or a prefix of one)",
+                name
+            ),
+            f.list_file.clone(),
+        ));
+        return;
+    }
+    let behind = |held: &str| -> bool {
+        if key == "rev" {
+            return !(need.starts_with(held) || held.starts_with(&need));
+        }
+        match (tag_order(held), tag_order(&need)) {
+            (Some(h), Some(n)) => h < n,
+            _ => held != need,
+        }
+    };
+    // The list may have moved already: then the locks still behind are the
+    // rest of the path.
+    if behind(&current) {
+        out.push(Line::new(
+            "list",
+            name,
+            &format!("git {} {}", key, need),
+            format!(
+                "change the list first, then move each repository below: crate \"{}\" {}=\"{}\" \
+                 {{ also {}=\"{}\" reason=\"moving to {}\" }} while they move",
+                name, key, need, key, current, need
+            ),
+            f.list_file.clone(),
+        ));
+    } else {
+        out.push(Line::new(
+            "satisfied",
+            name,
+            &format!("git {} {}", key, current),
+            format!(
+                "the list's {} {} already meets {}; the locks below still hold an older one",
+                key, current, need
+            ),
+            "-".to_string(),
+        ));
+    }
+    let mut pinned: BTreeSet<(String, String, String)> = BTreeSet::new();
+    for repo in &f.repos {
+        let mut seen = BTreeSet::new();
+        for p in repo.pkgs.iter().filter(|p| p.name == name) {
+            let Some(g) = &p.git else {
+                continue;
+            };
+            let held = match key {
+                "tag" => g.tag.clone(),
+                _ => g.rev.clone().or_else(|| Some(g.sha.clone())),
+            };
+            let Some(held) = held else {
+                continue;
+            };
+            if !behind(&held) || !seen.insert((p.file.clone(), held.clone())) {
+                continue;
+            }
+            let dir = Path::new(&p.file)
+                .parent()
+                .map(|d| d.display().to_string())
+                .unwrap_or_default();
+            let twice = repo
+                .pkgs
+                .iter()
+                .filter(|q| q.name == name && q.file == p.file)
+                .count()
+                > 1;
+            let spec = if twice {
+                format!("{}@{}", name, p.version)
+            } else {
+                name.to_string()
+            };
+            // Who in this lock depends on the old one from elsewhere: those
+            // set it in their own manifests and move first.
+            let holders: Vec<&Pkg> = repo
+                .pkgs
+                .iter()
+                .filter(|d| {
+                    d.file == p.file
+                        && d.deps.iter().any(|e| {
+                            let mut w = e.split_whitespace();
+                            w.next() == Some(name) && w.next().is_none_or(|v| v == p.version)
+                        })
+                })
+                .collect();
+            for h in &holders {
+                pinned.insert((h.name.clone(), h.shown(), repo.name.clone()));
+            }
+            let first = if holders.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    " (after {} move: they hold {} {} themselves)",
+                    holders
+                        .iter()
+                        .map(|h| h.name.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                    key,
+                    held
+                )
+            };
+            out.push(Line::new(
+                "upgrade",
+                name,
+                &format!("{} -> {}", held, need),
+                format!(
+                    "{}: set `{} = \"{}\"` on `{}` in its Cargo.toml, then cd {} && cargo update \
+                     -p {}{}",
+                    repo.name, key, need, name, dir, spec, first
+                ),
+                format!("{}:{}", p.file, p.line),
+            ));
+        }
+    }
+    // One row per crate that pins the old one, naming where it is used.
+    let mut by_crate: std::collections::BTreeMap<(String, String), Vec<String>> =
+        std::collections::BTreeMap::new();
+    for (krate, shown, repo) in pinned {
+        by_crate.entry((krate, shown)).or_default().push(repo);
+    }
+    for ((krate, shown), repos) in by_crate {
+        out.push(Line::new(
+            "pinned",
+            &krate,
+            &shown,
+            format!(
+                "depends on `{}` at the old {} and moves first, in its own repository; then \
+                 its users take its new release: {}",
+                name,
+                key,
+                repos.join(", ")
+            ),
+            "-".to_string(),
+        ));
+    }
+}
+
 fn listed(out: &mut Vec<Line>, f: &Facts, want: &Want, need: Option<&str>) {
     let name = f.name;
     let fleet_v = want.version.clone().unwrap_or_default();
@@ -581,6 +755,30 @@ fn listed(out: &mut Vec<Line>, f: &Facts, want: &Want, need: Option<&str>) {
         f.list_file.clone(),
     ));
     if want.tag.is_some() || want.rev.is_some() {
+        if let Some(need) = need {
+            git_upgrade(out, f, want, need);
+            unheld(out, f);
+        }
+        return;
+    }
+    // A registry version, written as a tag (`--need v1.49.0`).
+    let need = need.map(|n| n.trim_start_matches('v'));
+    if let Some(n) = need.filter(|n| semver(n).is_none()) {
+        out.push(Line::new(
+            "need",
+            name,
+            n,
+            format!(
+                "`{}` comes from a registry: --need takes a version, like {}",
+                name,
+                if fleet_v.is_empty() {
+                    "1.49.0"
+                } else {
+                    &fleet_v
+                }
+            ),
+            f.list_file.clone(),
+        ));
         return;
     }
     if let (Some((v, day)), None) = (&f.newest, need) {
@@ -671,10 +869,15 @@ fn listed(out: &mut Vec<Line>, f: &Facts, want: &Want, need: Option<&str>) {
             ));
         }
     }
+    unheld(out, f);
+}
+
+/// The repositories beside the list that the upgrade path cannot see.
+fn unheld(out: &mut Vec<Line>, f: &Facts) {
     if !f.loose.is_empty() {
         out.push(Line::new(
             "unheld",
-            name,
+            f.name,
             "-",
             format!(
                 "{} repositor(ies) beside the list have a Cargo.lock but no unruster.kdl naming \
@@ -843,8 +1046,14 @@ pub fn run(
     let config_dir = crate::crate_versions::config_dir_for(root);
     let tree = Tree::new(root, &config_dir, exclude, Scope::Production);
     if let Some(v) = need {
-        if semver(v).is_none() {
-            anyhow::bail!("--need takes a version, like 1.49.0 (got `{}`)", v);
+        // A git crate's tag (`v0.10.0`) or rev (`0123abc`) too
+        // (FIELD_REPORTS 2026-12-18 #117); `advise` checks it fits the entry.
+        if semver(v.trim_start_matches('v')).is_none() && !is_rev(v) {
+            anyhow::bail!(
+                "--need takes a version, like 1.49.0, or a git crate's tag or rev, like v0.10.0 \
+                 (got `{}`)",
+                v
+            );
         }
     }
     let lines = match advise(&tree, name, need) {

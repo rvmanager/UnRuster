@@ -417,9 +417,42 @@ fn parse_list(src: &str, file: &str) -> List {
                         .find(|(k, _)| k == "reason")
                         .and_then(|(_, v)| v.clone())
                         .filter(|r| !r.trim().is_empty());
-                    match (cargs.as_slice(), reason) {
-                        ([Some(id)], Some(_)) => want.also.push(id.clone()),
-                        ([Some(_)], None) => flag(
+                    // A git crate's `also` is spelled like its line:
+                    // `also tag="v0.9.1"` (or `rev=`), or positionally
+                    // (FIELD_REPORTS 2026-12-18 #116).
+                    let git = want.tag.is_some() || want.rev.is_some();
+                    let named: Vec<&String> = cprops
+                        .iter()
+                        .filter(|(k, _)| k == "tag" || k == "rev")
+                        .filter_map(|(_, v)| v.as_ref())
+                        .collect();
+                    let unknown = cprops
+                        .iter()
+                        .find(|(k, _)| !matches!(k.as_str(), "reason" | "tag" | "rev"));
+                    let form = if git {
+                        format!(
+                            "`also tag=\"<tag>\" reason=\"…\"` (or `rev=`, or the tag alone: \
+                             `also \"<tag>\" reason=\"…\"`), as `{}`'s own line",
+                            name
+                        )
+                    } else {
+                        "`also \"<version>\" reason=\"…\"`".to_string()
+                    };
+                    let id = match (cargs.as_slice(), named.as_slice()) {
+                        ([Some(id)], []) => Some(id.clone()),
+                        ([], [id]) if git => Some((*id).clone()),
+                        _ => None,
+                    };
+                    match (id, reason, unknown) {
+                        (_, _, Some((k, _))) => flag(
+                            cline,
+                            format!(
+                                "`also` under `{}`: unknown property `{}`; it takes {}",
+                                name, k, form
+                            ),
+                        ),
+                        (Some(id), Some(_), None) => want.also.push(id),
+                        (Some(_), None, None) => flag(
                             cline,
                             format!(
                                 "`also` under `{}` gives no reason= (say what forces the second \
@@ -427,9 +460,14 @@ fn parse_list(src: &str, file: &str) -> List {
                                 name
                             ),
                         ),
-                        _ => flag(
+                        (None, _, None) => flag(
                             cline,
-                            format!("`also` under `{}` takes one version, tag or rev", name),
+                            format!(
+                                "`also` under `{}` takes one {}: {}",
+                                name,
+                                if git { "tag or rev" } else { "version" },
+                                form
+                            ),
                         ),
                     }
                 }

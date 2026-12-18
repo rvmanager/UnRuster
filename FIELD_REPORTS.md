@@ -2871,3 +2871,53 @@ Also seen for #106 (families locked in step), md2pdf 2026-12-16: `cargo update -
   listed, not gating.
 - **Waived meanwhile:** `// unruster: ok(near-clones/sign) 2026-12-18 — unruster FIELD_REPORTS 2026-12-18 #115` above `src/jwt.rs:115` (fleetcrypt).
 - **Resolution (0.1.136):** #101's rule now covers both shapes of "each type binds shared code to its own constants": two short bodies (under 40 tokens) in impls of different types, where each either builds its own `Self` or is one call to the same helper. A body is "one call" when it is a single expression (no `;`) that opens with a call to a path naming no binding, no `self`/`Self` and no tuple constructor (`Ok`, `Some`), whatever is chained after it (`.unwrap_or_else(…)`). Such a pair is ranked down by 0.20 and stays listed: the reproduction scores 0.57, below the gate. Free fns of two modules with the same bodies still gate. fleetcrypt's waiver above `src/jwt.rs:115` turns orphaned (`unruster waivers --orphaned`). Test: `near_clones_ranks_down_two_types_binding_one_shared_helper`.
+
+### 2026-12-18 #116 — crate-versions (`list`): `also tag="v0.9.1"` under a git crate is refused with "takes one version, tag or rev", though a tag is what it was given — FleetCptn (fleet/standard/crates.kdl)   [fixed in 0.1.137]
+
+- **Version:** unruster 0.1.136
+- **Command:** `unruster crate-versions --top 0`, run from a scratch crate whose `unruster.kdl` names a copy of
+  `fleet/standard/crates.kdl` with fleetcrypt moved to v0.10.0 and the old tag kept as an `also`
+- **Row:** ``1.00	list	-	-	`also` under `fleetcrypt` takes one version, tag or rev	fix the list entry (explain: crate-versions)	../list/crates.kdl:17``
+- **Code:**
+
+  ```kdl
+  crate "fleetcrypt" tag="v0.10.0" {
+      also tag="v0.9.1" reason="moving to v0.10.0"
+  }
+  ```
+
+  `also "v0.9.1" reason="…"` (positional) is accepted, and a lock on `tag=v0.9.1` then passes.
+- **Why it is wrong:** the crate is listed as `tag="v0.10.0"`, so `also tag="v0.9.1"` is the natural spelling,
+  and the message ("takes one version, tag or rev") reads as if a `tag` were accepted. It is a misleading message,
+  and possibly a parse gap. `unruster explain crate-versions` shows `also` only for a registry crate
+  (`also "0.59.0"`), so nothing says how a git crate's `also` is written. Expected: either `also tag=` / `also rev=`
+  are accepted for a git crate (symmetrical with its `crate` line), or the row names the form it takes
+  (`also "v0.9.1" reason="…"`), and `explain` shows a git crate's `also`.
+- **Waived meanwhile:** none; FleetCptn's list uses the positional form.
+- **Resolution (0.1.137):** under a git crate (`tag=` or `rev=` on its line), `also` takes `tag="…"` or `rev="…"` as well as the positional form; a lock on that tag then passes. Refusals name the form: an unknown property says `unknown property `x`; it takes `also tag="<tag>" reason="…"` (or `rev=`, or the tag alone…)`, and `also tag=` under a registry crate says it takes one version, `also "<version>" reason="…"`. The playbook's list example shows `crate "fleetcrypt" tag="v0.10.0" { also tag="v0.9.1" reason=… }`. Test: `crate_versions_takes_a_git_crates_also_as_tag`.
+
+### 2026-12-18 #117 — crate (`--need`): a git crate gets no upgrade path — FleetCptn   [fixed in 0.1.137]
+
+- **Version:** unruster 0.1.136
+- **Command:** `unruster crate fleetcrypt --need v0.10.0` and `unruster crate fleetcrypt --need 0.10.0 --top 0`,
+  from `~/projects/FleetCptn`
+- **Row:** the first is refused: `Error: --need takes a version, like 1.49.0 (got v0.10.0)`. The second prints only
+  ``listed	fleetcrypt	git tag v0.9.1	the fleet's version: add `fleetcrypt = { git = "…", tag = "v0.9.1" }`	fleet/standard/crates.kdl``.
+- **Code:** `fleet/standard/crates.kdl:16` (before the move): `crate "fleetcrypt" tag="v0.9.1"`. fleetcrypt v0.10.0
+  was tagged on 2026-12-18. Twelve locks under `~/projects` hold `tag=v0.9.1` (YappityYap, Canary, HuugeSched,
+  fleetcert, rdnf5, KeyMoot, Atlaniq, StoreBis, Merquette, FleetCptn/fltmgr, TorqStead, CodeBis), found by grepping
+  the `Cargo.lock` files.
+- **Why it is wrong:** the help says `--need <v>` above the list's version "prints the upgrade path: the list line
+  to change and every repository on the list that locks an older version, with the command that moves it". For the
+  fleet's own git crates, the ones that move most often, it prints neither, and it refuses the tag form the list
+  itself uses. Missing capability: `--need` takes a tag (or rev) for a git crate and prints the list line and each
+  lock on an older tag, with the fix `crate-versions` already prints (``set `tag = "v0.10.0"` … then cargo update -p
+  fleetcrypt``). It would help to name the SDK crates that pin the old tag themselves (keymoot-*, storebis-*), since
+  their consumers can't move before they do.
+- **Waived meanwhile:** nothing (a missing capability); the locks were found by hand.
+- **Resolution (0.1.137):** `--need` takes a git crate's tag (`v0.10.0`; `0.10.0` is read as `v0.10.0` when the list writes `v` tags) or rev, and prints the upgrade path:
+  - a `list` row (`crate "fleetcrypt" tag="v0.10.0" { also tag="v0.9.1" reason="moving to v0.10.0" }` while the locks move), or `satisfied` when the list has moved already;
+  - one `upgrade` row per lock on an older tag, with ``set `tag = "v0.10.0"` on `fleetcrypt` in its Cargo.toml, then cd … && cargo update -p fleetcrypt`` (`-p fleetcrypt@<version>` when the lock holds two), naming the crates in that lock that hold the old tag themselves ("after keymoot-verify, km-token move");
+  - one `pinned` row per such crate fetched from git or a registry (`keymoot-keys`, `keymoot-verify`, `km-token` at `sdk-v0.3.0`, `storebis-seal` at `sdk-v0.2.0`), with the repositories that use it;
+  - the `unheld` row, as for a registry crate.
+  From FleetCptn, with the list on v0.10.0, it lists 11 locks (KeyMoot's is already on v0.10.0) and those four SDK crates. A registry crate's `--need` also takes `v1.49.0`. Test: `crate_need_prints_a_git_crates_upgrade_path`.

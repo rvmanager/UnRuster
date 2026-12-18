@@ -1142,8 +1142,9 @@ loss from casts and conversions, processes that will not stop.
   locks the same — a shared build cache (sccache) reuses it — and an
   upgrade happens once, on purpose. Without a gate every repository
   drifts on its own, and consolidation decays the day after it lands.
-  The repository's unruster.kdl, at its root, names the list relative
-  to itself:
+  The repository's unruster.kdl, at its root (a run from a crate folder
+  reads the nearest one up to the git top), names the list relative to
+  itself:
     crates "../FleetCptn/fleet/standard/crates.kdl"
   The list (KDL), one `crate` node per crate, and the fleet's toolchain:
     toolchain "1.97.1"                      // every lock builds with it
@@ -1152,6 +1153,9 @@ loss from casts and conversions, processes that will not stop.
     crate "sdk" rev="0123abc"               //   or by rev (a sha prefix)
     crate "windows-sys" "0.61.2" {
         also "0.59.0" reason="mio 1.1 still needs it"  // a second allowed
+    }
+    crate "fleetcrypt" tag="v0.10.0" {
+        also tag="v0.9.1" reason="moving to v0.10.0"   // git: tag= or rev=
     }
     crate "rustls" "0.23.35" {
         features "ring" "std" "tls12"       // the features of the one build

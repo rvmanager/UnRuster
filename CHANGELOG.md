@@ -3,6 +3,19 @@
 One line per user-visible change, newest release first. A fix for a field
 report names its entry in `FIELD_REPORTS.md`.
 
+## 0.1.137 — 2026-12-18
+
+- crate-versions: a git crate's `also` is written like its line,
+  `also tag="v0.9.1" reason="…"` (or `rev=`), as well as positionally; a
+  broken `also` names the form it takes, and the playbook shows a git
+  crate's `also` (field report 2026-12-18 #116).
+- crate: `--need` takes a git crate's tag (`v0.10.0`, or `0.10.0` for a list
+  of `v` tags) or rev, and prints its upgrade path: the list line (with the
+  old tag as an `also` while the locks move), each lock on an older tag with
+  `set tag = …, then cargo update -p …`, and the crates fetched from elsewhere
+  that pin the old tag and move first (`pinned`); with the list already
+  moved, the locks still behind (field report 2026-12-18 #117).
+
 ## 0.1.136 — 2026-12-18
 
 - near-clones: two short methods of different types whose body is one call

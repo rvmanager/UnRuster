@@ -19412,6 +19412,195 @@ fn crate_need_prints_the_upgrade_path_for_every_repository_on_the_list() {
     assert!(!rows.iter().any(|r| r.starts_with("upgrade\t")), "{rows:?}");
 }
 
+/// #116: a git crate's `also` is spelled like its line, `also tag="v0.9.1"`
+/// (or `rev=`), as well as positionally; a lock on that tag passes; a broken
+/// `also` names the form it takes.
+#[test]
+fn crate_versions_takes_a_git_crates_also_as_tag() {
+    let git = |t: &str| {
+        format!("git+https://git.example/fleetcrypt.git?tag={t}#0123456789abcdef0123456789abcdef01234567")
+    };
+    let lock = format!(
+        "version = 4\n\n[[package]]\nname = \"app\"\nversion = \"0.1.0\"\ndependencies = [\n \"fleetcrypt\",\n]\n\n\
+         [[package]]\nname = \"fleetcrypt\"\nversion = \"0.9.1\"\nsource = \"{}\"\n",
+        git("v0.9.1")
+    );
+    let files = [
+        (
+            "Cargo.toml",
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\n\
+             fleetcrypt = { git = \"https://git.example/fleetcrypt.git\", tag = \"v0.9.1\" }\n",
+        ),
+        ("Cargo.lock", lock.as_str()),
+    ];
+    for also in [
+        "also tag=\"v0.9.1\" reason=\"moving to v0.10.0\"",
+        "also \"v0.9.1\" reason=\"moving to v0.10.0\"",
+    ] {
+        let (app, home) = cv_tree(
+            "git-also",
+            &format!("crate \"fleetcrypt\" tag=\"v0.10.0\" {{\n    {also}\n}}\n"),
+            &files,
+            &[],
+            &[],
+        );
+        let rows = cv_rows(&app, &home);
+        assert!(rows.is_empty(), "{also}: {rows:?}");
+    }
+    // Broken: the row says how a git crate's `also` is written.
+    let (app, home) = cv_tree(
+        "git-also-bad",
+        "crate \"fleetcrypt\" tag=\"v0.10.0\" {\n    also version=\"v0.9.1\" reason=\"x\"\n}\n",
+        &files,
+        &[],
+        &[],
+    );
+    let rows = cv_rows(&app, &home);
+    let row = rows
+        .iter()
+        .find(|r| r.contains("\tlist\t"))
+        .expect("{rows:?}");
+    assert!(row.contains("unknown property `version`"), "{row}");
+    assert!(
+        row.contains("also tag=\\\"<tag>\\\"") || row.contains("also tag=\"<tag>\""),
+        "{row}"
+    );
+    // A registry crate's `also` takes no tag.
+    let (app, home) = cv_tree(
+        "registry-also-tag",
+        "crate \"fleetcrypt\" \"0.10.0\" {\n    also tag=\"v0.9.1\" reason=\"x\"\n}\n",
+        &files,
+        &[],
+        &[],
+    );
+    let rows = cv_rows(&app, &home);
+    assert!(
+        rows.iter()
+            .any(|r| r.contains("takes one version: `also \"<version>\"")),
+        "{rows:?}"
+    );
+}
+
+/// #117: `--need` for a git crate takes its tag (with or without the `v` the
+/// list writes) and prints the list line, each lock on an older tag with the
+/// command that moves it, and the crates fetched from elsewhere that pin the
+/// old tag themselves; with the list already moved, the locks still behind.
+#[test]
+fn crate_need_prints_a_git_crates_upgrade_path() {
+    let base = std::env::temp_dir().join("unruster-crate-git-need");
+    let _ = std::fs::remove_dir_all(&base);
+    let put = |rel: &str, text: &str| {
+        let p = base.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    };
+    std::fs::create_dir_all(base.join("FleetCptn/.git")).unwrap();
+    put(
+        "FleetCptn/fleet/standard/crates.kdl",
+        "crate \"fleetcrypt\" tag=\"v0.9.1\"\n",
+    );
+    let git = |t: &str| {
+        format!("git+https://git.example/fleetcrypt.git?tag={t}#0123456789abcdef0123456789abcdef01234567")
+    };
+    let sdk = "git+https://git.example/keymoot.git?tag=sdk-v0.3.0#89abcdef0123456789abcdef0123456789abcdef";
+    for (repo, tag, through_sdk) in [
+        ("alpha", "v0.9.1", false),
+        ("beta", "v0.9.1", true),
+        ("gamma", "v0.10.0", false),
+    ] {
+        put(
+            &format!("{repo}/unruster.kdl"),
+            "crates \"../FleetCptn/fleet/standard/crates.kdl\"\n",
+        );
+        put(
+            &format!("{repo}/Cargo.toml"),
+            &format!("[package]\nname = \"{repo}\"\nversion = \"0.1.0\"\n"),
+        );
+        put(&format!("{repo}/src/main.rs"), "fn main() {}\n");
+        let sdk_pkg = if through_sdk {
+            format!(
+                "[[package]]\nname = \"keymoot-verify\"\nversion = \"0.3.0\"\nsource = \"{sdk}\"\ndependencies = [\n \"fleetcrypt\",\n]\n\n"
+            )
+        } else {
+            String::new()
+        };
+        put(
+            &format!("{repo}/Cargo.lock"),
+            &format!(
+                "version = 4\n\n[[package]]\nname = \"{repo}\"\nversion = \"0.1.0\"\ndependencies = [\n \"fleetcrypt\",\n]\n\n\
+                 [[package]]\nname = \"fleetcrypt\"\nversion = \"0.9.1\"\nsource = \"{}\"\n\n{sdk_pkg}",
+                git(tag)
+            ),
+        );
+    }
+    let home = base.join("cargo-home");
+    std::fs::create_dir_all(&home).unwrap();
+    let run = |need: &str| {
+        let alpha = base.join("alpha");
+        let out = ur()
+            .env("CARGO_HOME", &home)
+            .args([
+                "--root",
+                alpha.to_str().unwrap(),
+                "crate",
+                "fleetcrypt",
+                "--need",
+                need,
+            ])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", all_output(&out));
+        rows_of(&out.stdout)
+    };
+    for need in ["v0.10.0", "0.10.0"] {
+        let rows = run(need);
+        assert!(
+            rows.iter()
+                .any(|r| r.starts_with("list\tfleetcrypt\tgit tag v0.10.0\t")
+                    && r.contains("crate \"fleetcrypt\" tag=\"v0.10.0\"")
+                    && r.contains("also tag=\"v0.9.1\"")),
+            "{need}: {rows:?}"
+        );
+        let upgrades: Vec<&String> = rows.iter().filter(|r| r.starts_with("upgrade\t")).collect();
+        assert_eq!(upgrades.len(), 2, "{need}: {rows:?}");
+        assert!(
+            upgrades.iter().all(|r| r.contains("v0.9.1 -> v0.10.0")
+                && r.contains("set `tag = \"v0.10.0\"` on `fleetcrypt`")
+                && r.contains("cargo update -p fleetcrypt")),
+            "{need}: {upgrades:?}"
+        );
+        assert!(
+            !upgrades.iter().any(|r| r.contains("gamma")),
+            "{upgrades:?}"
+        );
+        let beta = upgrades.iter().find(|r| r.contains("beta:")).expect("beta");
+        assert!(beta.contains("after keymoot-verify move"), "{beta}");
+        assert!(
+            rows.iter().any(
+                |r| r.starts_with("pinned\tkeymoot-verify\tgit tag sdk-v0.3.0\t")
+                    && r.ends_with("beta\t-")
+            ),
+            "{need}: {rows:?}"
+        );
+    }
+    // The list already on v0.10.0: no list line, the locks still behind.
+    put(
+        "FleetCptn/fleet/standard/crates.kdl",
+        "crate \"fleetcrypt\" tag=\"v0.10.0\" {\n    also tag=\"v0.9.1\" reason=\"moving\"\n}\n",
+    );
+    let rows = run("v0.10.0");
+    assert!(
+        rows.iter().any(|r| r.starts_with("satisfied\t")),
+        "{rows:?}"
+    );
+    assert!(!rows.iter().any(|r| r.starts_with("list\t")), "{rows:?}");
+    assert_eq!(
+        rows.iter().filter(|r| r.starts_with("upgrade\t")).count(),
+        2,
+        "{rows:?}"
+    );
+}
+
 /// Not listed: a listed crate that does the job comes first, and the fleet's
 /// transitive copy; a crate nothing on the list resembles gets the line that
 /// registers it.
