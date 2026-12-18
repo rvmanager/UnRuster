@@ -3,6 +3,14 @@
 One line per user-visible change, newest release first. A fix for a field
 report names its entry in `FIELD_REPORTS.md`.
 
+## 0.1.136 — 2026-12-18
+
+- near-clones: two short methods of different types whose body is one call
+  to a helper both share, each binding it to its own constants
+  (`sign_jwt(Algorithm::ES256, …)` and `sign_jwt(Algorithm::RS256, …)`), rank
+  down like #101's constructors: listed, not gating; free fns of two modules
+  still gate (field report 2026-12-18 #115).
+
 ## 0.1.135 — 2026-12-18
 
 - `--scope tests` reads the test code of production files: an inline

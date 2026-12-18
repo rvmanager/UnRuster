@@ -99,9 +99,9 @@ struct Pair<'a> {
     /// A short body whose differing leaves are names it uses once. See
     /// [`subject_only`].
     subject_only: bool,
-    /// Two short constructors of different types, each binding shared code to
-    /// its own constants. See [`own_constructors`].
-    own_constructors: bool,
+    /// Two short bodies of different types, each binding shared code to its
+    /// own constants. See [`own_bindings`].
+    own_bindings: bool,
     /// Waiver key and row identity.
     label: String,
 }
@@ -145,7 +145,7 @@ impl Pair<'_> {
         // Same weight, same reasoning: a per-RPC wrapper surface has one body
         // per method because the generated client has one method per RPC.
         let self_named =
-            if self.self_named || self.sql_only || self.subject_only || self.own_constructors {
+            if self.self_named || self.sql_only || self.subject_only || self.own_bindings {
                 0.20
             } else {
                 0.0
@@ -322,8 +322,9 @@ fn subject_only(a: &BodyFact, b: &BodyFact, diffs: &[(&str, &str)]) -> bool {
             .all(|(x, y)| name(x) && name(y) && once(&a.leaves, x) && once(&b.leaves, y))
 }
 
-/// Are these two short bodies constructors of *different* types, each
-/// building its own `Self`?
+/// Are these two short bodies of *different* types, each binding shared code
+/// to its own constants: a constructor building its own `Self`, or a body
+/// that is one call to a helper both share?
 ///
 /// `Kerning::parse` calls `otl::feature_subtables(data, gpos, b"kern", PAIR,
 /// EXTENSION)` and returns `Ok(Self { lookups })`; `Ligatures::parse` makes
@@ -331,19 +332,72 @@ fn subject_only(a: &BodyFact, b: &BodyFact, diffs: &[(&str, &str)]) -> bool {
 /// #101). The shared logic is already the helper; what differs is each
 /// type's own table, tag and lookup kind, and a function over both would
 /// take the same constants and still return a different type each time.
-/// Ranked down like [`self_named`], still listed: a constant that drifted
-/// between two such types is worth a reader's look, not the gate.
-fn own_constructors(a: &BodyFact, b: &BodyFact) -> bool {
+///
+/// `Es256Key::sign` is `sign_jwt(Algorithm::ES256, …).unwrap_or_else(|| panic!
+/// ("ES256 …"))` and `Rs256Key::sign` the same with `RS256` and its own panic
+/// text (FIELD_REPORTS 2026-12-18 #115): the shared body was already pulled
+/// into `sign_jwt`, as the check's own repair says, and what is left is each
+/// type's binding of it, which a function over both would take as the same
+/// two constants. Ranked down like [`self_named`], still listed: a constant
+/// that drifted between two such types is worth a reader's look, not the gate.
+fn own_bindings(a: &BodyFact, b: &BodyFact) -> bool {
     /// Under the token count at which `bulk` saturates: not a substantial body.
     const SHORT: usize = 40;
     let owner = |q: &str| q.rsplit_once("::").map(|(o, _)| o.to_string());
     let builds_self = |f: &BodyFact| f.leaves.iter().any(|l| l == "Self");
+    // Methods of two types (`jwt::Es256Key`), not free fns of two modules.
+    let of_a_type = |f: &BodyFact| {
+        owner(&f.qpath).is_some_and(|o| {
+            o.rsplit("::")
+                .next()
+                .is_some_and(|t| t.starts_with(|c: char| c.is_uppercase()))
+        })
+    };
+    let shared_helper = of_a_type(a)
+        && of_a_type(b)
+        && match (delegates_to(a), delegates_to(b)) {
+            (Some(x), Some(y)) => x == y,
+            _ => false,
+        };
     a.tokens < SHORT
         && b.tokens < SHORT
-        && builds_self(a)
-        && builds_self(b)
+        && ((builds_self(a) && builds_self(b)) || shared_helper)
         && owner(&a.qpath).is_some()
         && owner(&a.qpath) != owner(&b.qpath)
+}
+
+/// The function a body is one call to: `{ sign_jwt(…).unwrap_or_else(…) }` →
+/// `sign_jwt`. The body is a single expression (no `;`) that opens with a
+/// call to a path; the path names no binding (`_0`), no `self`/`Self` (each
+/// type's own, so not shared) and no tuple constructor (`Ok(…)`, `Some(…)`).
+fn delegates_to(f: &BodyFact) -> Option<String> {
+    use crate::facts::LEAF;
+    if f.skeleton.contains(';') {
+        return None;
+    }
+    let mut rest = f.skeleton.strip_prefix('{')?;
+    let mut n = 0usize;
+    loop {
+        rest = rest.strip_prefix(LEAF)?;
+        n += 1;
+        match rest.strip_prefix("::") {
+            Some(r) => rest = r,
+            None => break,
+        }
+    }
+    if !rest.starts_with('(') {
+        return None;
+    }
+    let path = f.leaves.get(..n)?;
+    let named = |l: &String| {
+        !(l == "self" || l == "Self" || (l.starts_with('_') && l[1..].parse::<u32>().is_ok()))
+    };
+    let callee = path.last()?;
+    let function = callee
+        .chars()
+        .next()
+        .is_some_and(|c| c.is_lowercase() || c == '_');
+    (path.iter().all(named) && function).then(|| path.join("::"))
 }
 
 /// `users→orders, 3→5`: the differing leaves of a pair, capped at three so a
@@ -527,7 +581,7 @@ pub fn run_counted(ctx: &AnalysisCtx, corpus: &Corpus, opts: &Opts) -> anyhow::R
                 self_named: self_named(a, b, &diffs),
                 sql_only: sql_only(&diffs),
                 subject_only: subject_only(a, b, &diffs),
-                own_constructors: own_constructors(a, b),
+                own_bindings: own_bindings(a, b),
                 diffs,
                 tokens: a.tokens,
                 same_name,
@@ -777,7 +831,7 @@ mod tests {
             self_named: false,
             sql_only: false,
             subject_only: false,
-            own_constructors: false,
+            own_bindings: false,
             family: 2,
             label: "l".into(),
         }

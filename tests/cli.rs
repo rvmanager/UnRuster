@@ -18987,6 +18987,63 @@ fn near_clones_ranks_down_constructors_of_different_types() {
     assert!(!gating.contains("near-clones\t"), "{gating}");
 }
 
+/// #115: two one-call methods of different types that each bind one shared
+/// helper to their own algorithm (`sign_jwt(Algorithm::ES256, …)` and
+/// `sign_jwt(Algorithm::RS256, …)`) are listed, not gated: the shared body is
+/// already the helper. The same bodies as free fns of two modules still gate.
+#[test]
+fn near_clones_ranks_down_two_types_binding_one_shared_helper() {
+    let (dir, cache) = scratch_cached("near-clones-own-binding");
+    let helper = "pub enum Algorithm { ES256, RS256 }\npub struct Value;\n\
+         pub fn sign_jwt(_a: Algorithm, _k: &u8, _kid: &str, _c: &Value, _e: &[(&str, Value)]) -> Option<String> { None }\n";
+    let body = |alg: &str, text: &str| {
+        format!(
+            "sign_jwt(Algorithm::{alg}, &self.key, &self.kid, claims, extra_header)\n\
+                 .unwrap_or_else(|| panic!(\"{text}\"))"
+        )
+    };
+    std::fs::write(
+        dir.join("src/lib.rs"),
+        format!(
+            "{helper}\
+             pub struct Es256Key {{ key: u8, kid: String }}\n\
+             pub struct Rs256Key {{ key: u8, kid: String }}\n\
+             impl Es256Key {{\n  pub fn sign(&self, claims: &Value, extra_header: &[(&str, Value)]) -> String {{\n    {}\n  }}\n}}\n\
+             impl Rs256Key {{\n  pub fn sign(&self, claims: &Value, extra_header: &[(&str, Value)]) -> String {{\n    {}\n  }}\n}}\n",
+            body("ES256", "ES256 signing failed: the random number generator"),
+            body("RS256", "RS256 signing failed in aws-lc-rs"),
+        ),
+    )
+    .unwrap();
+    let listed = run_in(&dir, &cache, &["near-clones"]);
+    assert!(listed.contains("Es256Key::sign"), "{listed}");
+    let gating = run_in(&dir, &cache, &["audit", "--gating-only"]);
+    assert!(!gating.contains("near-clones\t"), "{gating}");
+
+    // Free fns of two modules: not two types' bindings, still gated.
+    let free = |alg: &str, text: &str| {
+        format!(
+            "use super::*;\npub struct Key {{ pub key: u8, pub kid: String }}\n\
+             pub fn sign(key: &Key, claims: &Value, extra_header: &[(&str, Value)]) -> String {{\n\
+               sign_jwt(Algorithm::{alg}, &key.key, &key.kid, claims, extra_header)\n\
+                 .unwrap_or_else(|| panic!(\"{text}\"))\n}}\n"
+        )
+    };
+    std::fs::write(
+        dir.join("src/lib.rs"),
+        format!("{helper}pub mod es;\npub mod rs;\n"),
+    )
+    .unwrap();
+    std::fs::write(dir.join("src/es.rs"), free("ES256", "ES256 failed: rng")).unwrap();
+    std::fs::write(
+        dir.join("src/rs.rs"),
+        free("RS256", "RS256 failed: aws-lc-rs"),
+    )
+    .unwrap();
+    let gating = run_in(&dir, &cache, &["audit", "--gating-only"]);
+    assert!(gating.contains("near-clones\tsign\t"), "{gating}");
+}
+
 // ── crate-versions: locked crates against the fleet's list (FIELD_REPORTS 2026-12-15 #102) ──
 
 /// A lock file with one crate off the list (tokio), a git crate at the wrong

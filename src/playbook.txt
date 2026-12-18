@@ -615,6 +615,11 @@ structs should split, or duplicate concepts should merge.
   Repair: parameterize the difference, or accept the twins. Waive with
   `ok(near-clones/<name>)` when the two really are different jobs that
   share a shape (`min`/`max`, `left`/`right`).
+  Ranked down, still listed: two short methods of different types that
+  each bind shared code to their own constants, as a constructor building
+  its own `Self` or a body that is one call to a helper both share
+  (`sign_jwt(Algorithm::ES256, …)` / `(Algorithm::RS256, …)`). That pair
+  is what the repair above leaves behind, not a new copy.
 
 ◇ CONCEPT-DRIFT (one concept, declared more than once)
   unruster concepts                               # all five views, ranked

@@ -630,7 +630,7 @@ pub fn value_body(block: &syn::Block) -> bool {
 // Body canonicalization
 
 /// Placeholder standing in for an elided ident or literal in a skeleton.
-const LEAF: char = '\u{b7}';
+pub(crate) const LEAF: char = '\u{b7}';
 
 /// Canonical `(skeleton, leaves, token count)` for one fn body.
 ///

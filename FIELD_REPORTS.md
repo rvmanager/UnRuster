@@ -2835,3 +2835,39 @@ Also seen for #106 (families locked in step), md2pdf 2026-12-16: `cargo update -
 - **Why it is wrong:** the row calls `.` "the repository root" and offers to create a second `unruster.kdl` there, though the repository (the git top level, whose `.gitignore` unruster already reads, #110) has one naming the list. Following the fix would put two settings files in one repository, the inner one with a path (`../FleetCptn/…`) that is wrong from there. Expected: when `.` is inside a git repository, `unruster.kdl` is looked up from `.` up to the top level (the nearest wins), as cargo finds its workspace; or, at least, the row says it looked only in `.` and names the file it saw higher up.
 - **Waived meanwhile:** nothing (the gate runs from the repository root, where nothing gates; the release steps' audit was run there too).
 - **Resolution (0.1.135):** the config is the nearest `unruster.kdl` from `.` up to the git repository's top (the nearest directory with a `.git`), as cargo finds its workspace; a tree in no repository reads only its own, as before. Its waivers are read from that file, and `toolchain@<dir>` keys count from its directory, so `toolchain@fltmgr` in FleetCptn's file holds from the top and from `fltmgr/`. From `FleetCptn/fltmgr`, `unruster crate-versions` reads `../unruster.kdl` and reports 0 findings against `../fleet/standard/crates.kdl`. When none is found, the row says it looked up to the repository's top. Test: `crate_versions_reads_the_repositorys_config_from_a_crate_folder`.
+
+### 2026-12-18 #115 — near-clones: two one-call methods of different types that each bind one shared helper to their own algorithm (`sign_jwt(Algorithm::ES256, …)` and `sign_jwt(Algorithm::RS256, …)`) gate at 0.78 as clones — fleetcrypt   [fixed in 0.1.136]
+
+- **Version:** `unruster 0.1.134` (0.1.135's changelog has nothing on near-clones)
+- **Command:** `unruster audit --gating-only`, from `~/projects/fleetcrypt`
+- **Row:** `near-clones	sign	0.78	2	2	30	ES256→RS256, "ES256 signing failed: the random number generator"→"RS256 signing failed in aws-lc-rs"	src/jwt.rs:115	jwt::Es256Key::sign	src/jwt.rs:216	jwt::Rs256Key::sign	free`
+- **Code:** `src/jwt.rs:115` and `:216` (fleetcrypt, the commit after `aa54bd0`):
+
+  ```rust
+  impl Es256Key {
+      pub fn sign(&self, claims: &Value, extra_header: &[(&str, Value)]) -> String {
+          sign_jwt(Algorithm::ES256, &self.key, &self.kid, claims, extra_header)
+              .unwrap_or_else(|| panic!("ES256 signing failed: the random number generator"))
+      }
+  }
+  impl Rs256Key {
+      pub fn sign(&self, claims: &Value, extra_header: &[(&str, Value)]) -> String {
+          sign_jwt(Algorithm::RS256, &self.key, &self.kid, claims, extra_header)
+              .unwrap_or_else(|| panic!("RS256 signing failed in aws-lc-rs"))
+      }
+  }
+  ```
+
+- **Why it is wrong:** the first version of `Rs256Key::sign` really was a near-clone (0.83, 77
+  tokens), and the row was right then. Its repair, as `explain near-clones` gives it
+  ("parameterize the difference"), pulled the shared body into `sign_jwt`. What gates now is
+  each key type's binding of that helper to its own algorithm, plus its own panic text (what can
+  fail differs: ECDSA's nonce, RSA nothing but memory). Nothing is left to extract: a shared
+  function would take the same two constants. This is #101's case (two short wrappers of one
+  helper in impls of different types), except that the bodies return a `String`, not
+  `Ok(Self { … })`, so 0.1.127's rule for constructors does not rank them down. Expected: a pair
+  under the short-body size, in impls of different types, whose whole body is one call to a
+  helper both share (with its result unwrapped or `?`-ed) ranks down like #101's constructors:
+  listed, not gating.
+- **Waived meanwhile:** `// unruster: ok(near-clones/sign) 2026-12-18 — unruster FIELD_REPORTS 2026-12-18 #115` above `src/jwt.rs:115` (fleetcrypt).
+- **Resolution (0.1.136):** #101's rule now covers both shapes of "each type binds shared code to its own constants": two short bodies (under 40 tokens) in impls of different types, where each either builds its own `Self` or is one call to the same helper. A body is "one call" when it is a single expression (no `;`) that opens with a call to a path naming no binding, no `self`/`Self` and no tuple constructor (`Ok`, `Some`), whatever is chained after it (`.unwrap_or_else(…)`). Such a pair is ranked down by 0.20 and stays listed: the reproduction scores 0.57, below the gate. Free fns of two modules with the same bodies still gate. fleetcrypt's waiver above `src/jwt.rs:115` turns orphaned (`unruster waivers --orphaned`). Test: `near_clones_ranks_down_two_types_binding_one_shared_helper`.
