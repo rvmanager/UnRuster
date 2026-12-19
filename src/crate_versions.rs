@@ -619,15 +619,66 @@ pub(crate) fn load_list(tree: &Tree) -> Result<List, Box<Finding>> {
     };
     let list_path = tree.config_dir.join(&rel);
     let list_file = display_path(&list_path);
-    let list_src = std::fs::read_to_string(&list_path).map_err(|e| {
-        config_row(
-            line,
-            format!("the crate list {} does not read: {}", list_file, e),
-            "check the path (relative to unruster.kdl) and that FleetCptn is checked out \
-             beside this repository",
-        )
-    })?;
-    Ok(parse_list(&list_src, &list_file))
+    let err = match std::fs::read_to_string(&list_path) {
+        Ok(list_src) => return Ok(parse_list(&list_src, &list_file)),
+        Err(e) => e,
+    };
+    // A path relative to `unruster.kdl` names a file beside the *repository*,
+    // which a linked worktree (`git worktree add`, Claude Code's
+    // `.claude/worktrees/<name>/`) is not beside: read it from the main
+    // worktree's copy of this directory too (FIELD_REPORTS 2026-12-18 #120).
+    let twin = (err.kind() == std::io::ErrorKind::NotFound && Path::new(&rel).is_relative())
+        .then(|| main_worktree_twin(tree.config_dir))
+        .flatten();
+    if let Some(main_dir) = &twin {
+        let main_path = crate::orphans::normalise_path(&main_dir.join(&rel));
+        if let Ok(list_src) = std::fs::read_to_string(&main_path) {
+            return Ok(parse_list(&list_src, &display_path(&main_path)));
+        }
+    }
+    Err(config_row(
+        line,
+        match &twin {
+            Some(main_dir) => format!(
+                "the crate list {} does not read: {}; this is a linked git worktree, and the \
+                 main worktree's {} does not read either",
+                list_file,
+                err,
+                display_path(&crate::orphans::normalise_path(&main_dir.join(&rel))),
+            ),
+            None => format!("the crate list {} does not read: {}", list_file, err),
+        },
+        "check the path (relative to unruster.kdl) and that FleetCptn is checked out \
+         beside this repository",
+    ))
+}
+
+/// When `dir` is inside a linked git worktree, the same directory in the main
+/// worktree — the parent of `git rev-parse --git-common-dir` — else `None`
+/// (the main worktree itself, no repository, no git).
+fn main_worktree_twin(dir: &Path) -> Option<PathBuf> {
+    let real = dir.canonicalize().ok()?;
+    let git = |args: &[&str]| -> Option<String> {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&real)
+            .args(args)
+            .output()
+            .ok()?;
+        out.status
+            .success()
+            .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+    };
+    let top = Path::new(&git(&["rev-parse", "--show-toplevel"])?)
+        .canonicalize()
+        .ok()?;
+    // Relative to `real` when git prints it so (older git, from the top).
+    let common = real.join(git(&["rev-parse", "--git-common-dir"])?);
+    let main = common.canonicalize().ok()?.parent()?.to_path_buf();
+    if main == top {
+        return None;
+    }
+    Some(main.join(real.strip_prefix(&top).ok()?))
 }
 
 // ---------------------------------------------------------------------------

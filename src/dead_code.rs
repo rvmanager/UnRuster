@@ -971,26 +971,47 @@ pub fn run(
     // whole, and already left out of every check including the rows above —
     // their items calling one another kept them off this list before
     // (FIELD_REPORTS 2026-12-06 #15). No visibility applies to a file.
-    let mut orphans: Vec<String> = if vis.is_none() {
+    //
+    // Each row is filed at the file's first code line, under the module's own
+    // name as key, so the waiver `--suggest-waivers` prints for it — at the
+    // top of the file, the one place that can hold it — retires it
+    // (FIELD_REPORTS 2026-12-18 #119).
+    let mut orphans: Vec<(String, String, usize)> = if vis.is_none() {
         crate::orphans::found()
+            .into_iter()
+            .map(|(shown, path)| {
+                let module = crate::orphans::module_of(&shown);
+                let key = module.rsplit("::").next().unwrap_or(&module).to_string();
+                let line = crate::suppress::head_site(&path);
+                (shown, key, line)
+            })
+            .collect()
     } else {
         Vec::new()
     };
-    ctx.retain_changed(&mut orphans, |f| f.as_str());
+    ctx.retain_changed(&mut orphans, |f| f.0.as_str());
+    let waived = waived
+        + ctx.retain_unsuppressed_tiered(
+            "dead-code",
+            &mut orphans,
+            |f| crate::suppress::Site::keyed(f.0.as_str(), f.2, f.1.as_str()),
+            |_| true,
+        );
 
     // The summary counts the whole result set; `--top` only bounds the list.
     let total = hits.len() + orphans.len();
     let cascaded = hits.iter().filter(|h| h.2.is_some()).count();
     if !summary {
-        for f in &orphans {
+        let today = crate::suppress::Date::today();
+        for (f, key, line) in &orphans {
             let module = crate::orphans::module_of(f);
             if transitive {
                 row!(ctx.out, "kind" => "file", "vis" => "-", "qpath" => module, "at" => crate::emit::site(f, 1), "via" => "direct");
             } else {
                 row!(ctx.out, "kind" => "file", "vis" => "-", "qpath" => module, "at" => crate::emit::site(f, 1));
             }
+            ctx.suggest("dead-code", Some(key), today, (f, *line));
         }
-        let today = crate::suppress::Date::today();
         for (kind, d, after) in &hits {
             // The `via` column exists only under `--transitive`: appending it
             // unconditionally would move every existing reader's `awk`, and it

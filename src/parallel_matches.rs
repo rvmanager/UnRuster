@@ -75,6 +75,9 @@ struct ParaVisitor<'a> {
     /// need. See [`rejecting_helpers`].
     helpers: &'a std::cell::OnceCell<HashSet<String>>,
     all_files: &'a [ParsedFile],
+    /// What this file's `use … as …` lines make of the target's name. See
+    /// [`use_aliases`].
+    aliases: UseAliases,
     sites: Vec<Site>,
     /// The qualifier of the variant paths read since the last site.
     qualifier: std::cell::RefCell<Option<String>>,
@@ -155,8 +158,17 @@ impl<'a> ParaVisitor<'a> {
     /// enum (last-segment rule) and `Variant` is one of its variants, return
     /// the variant ident. Otherwise `None`.
     fn variant_from_path(&self, p: &syn::Path) -> Option<String> {
-        let v = enum_variant_of_path(p, self.target_enum, self.variant_names, false)?;
         let n = p.segments.len();
+        // `Step::Done` in a file where `Step` is another enum's alias is not
+        // the target's `Done`; `S::Done` under `use …::Step as S` is.
+        let v = enum_variant_of_path(p, self.target_enum, self.variant_names, false)
+            .filter(|_| !(self.aliases.shadowed && n == 2))
+            .or_else(|| {
+                self.aliases
+                    .names
+                    .iter()
+                    .find_map(|a| enum_variant_of_path(p, a, self.variant_names, false))
+            })?;
         if n >= 3 {
             let q = p.segments[n - 3].ident.to_string();
             if !matches!(q.as_str(), "self" | "super" | "crate" | "Self") {
@@ -680,7 +692,10 @@ fn import_root(f: &ParsedFile, name: &str) -> Option<ImportRoot> {
                 walk(&p.tree, Some(root.unwrap_or(&seg)), name)
             }
             syn::UseTree::Name(n) if n.ident == name => root.map(str::to_string),
-            syn::UseTree::Rename(r) if r.rename == name => root.map(str::to_string),
+            // `use a::Effect as Step` brings `Effect` from `a`, under another name.
+            syn::UseTree::Rename(r) if r.rename == name || r.ident == name => {
+                root.map(str::to_string)
+            }
             syn::UseTree::Group(g) => g.items.iter().find_map(|t| walk(t, root, name)),
             _ => None,
         }
@@ -700,6 +715,43 @@ fn import_root(f: &ParsedFile, name: &str) -> Option<ImportRoot> {
         "crate" | "self" | "super" => ImportRoot::Own,
         _ => ImportRoot::Extern(root),
     })
+}
+
+/// What a file's `use … as …` lines do to an enum's name.
+#[derive(Debug, Default)]
+struct UseAliases {
+    /// The names the file imports the enum under: `S` for `use a::Step as S`.
+    names: Vec<String>,
+    /// The file imports another item under the enum's name (`use pgv_txn::
+    /// Effect as Step`), so a bare `Step::Done` there is that item's variant.
+    shadowed: bool,
+}
+
+/// Read `f`'s `use` lines for renames to or from `name`: a match on an
+/// alias is a match on the enum it names, and a match on a name some other
+/// item was renamed to is not a match on the enum of that name
+/// (FIELD_REPORTS 2026-12-18 #121).
+fn use_aliases(f: &ParsedFile, name: &str) -> UseAliases {
+    fn walk(t: &syn::UseTree, name: &str, out: &mut UseAliases) {
+        match t {
+            syn::UseTree::Path(p) => walk(&p.tree, name, out),
+            syn::UseTree::Rename(r) if r.ident == name && r.rename != name && r.rename != "_" => {
+                out.names.push(r.rename.to_string());
+            }
+            syn::UseTree::Rename(r) if r.rename == name && r.ident != name => out.shadowed = true,
+            syn::UseTree::Group(g) => g.items.iter().for_each(|t| walk(t, name, out)),
+            _ => {}
+        }
+    }
+    struct V<'n>(&'n str, UseAliases);
+    impl<'ast> Visit<'ast> for V<'_> {
+        fn visit_item_use(&mut self, u: &'ast syn::ItemUse) {
+            walk(&u.tree, self.0, &mut self.1);
+        }
+    }
+    let mut v = V(name, UseAliases::default());
+    v.visit_file(&f.ast);
+    v.1
 }
 
 /// The definition one site dispatches on, when two crates define an enum of
@@ -835,6 +887,7 @@ pub(crate) fn collect_sites(
             whole_body: whole_body_matches(&f.ast),
             helpers: &helpers,
             all_files: files,
+            aliases: use_aliases(f, enum_name),
             sites: Vec::new(),
             qualifier: std::cell::RefCell::new(None),
         };

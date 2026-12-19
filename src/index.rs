@@ -75,6 +75,7 @@ impl NameIndex {
             let mut v = IndexVisitor {
                 file: &display_path(&f.path),
                 scope: ScopeTracker::new(f.module.as_str()),
+                allowing: usize::from(f.allows_dead_code() || has_allow_dead_code(&f.ast.attrs)),
                 out: &mut defns,
             };
             v.visit_file(&f.ast);
@@ -518,6 +519,10 @@ macro_rules! named_item_visits {
 struct IndexVisitor<'a> {
     file: &'a str,
     scope: ScopeTracker,
+    /// Enclosing scopes that allow `dead_code` — the file (by its own
+    /// `#![allow]` or its `mod` line), inline modules, a trait — which rustc
+    /// applies to every item inside (FIELD_REPORTS 2026-12-18 #118).
+    allowing: usize,
     out: &'a mut Vec<Defn>,
 }
 
@@ -567,7 +572,7 @@ impl<'a> IndexVisitor<'a> {
             owner: self.current_owner(),
             trait_name: None,
             in_trait_impl: false,
-            allow_dead: s.allow_dead,
+            allow_dead: s.allow_dead || self.allowing > 0,
             is_test: s.is_test,
             is_exported: s.is_exported,
         }
@@ -584,9 +589,13 @@ impl<'ast, 'a> Visit<'ast> for IndexVisitor<'a> {
         let name = i.ident.to_string();
         let ext = extent_of(i, &i.attrs, line_of(&i.ident));
         self.push(Spot::item("mod", name.clone(), vis_str(&i.vis), ext).doc(&i.attrs));
+        // syn keeps an inline module's `#![allow(…)]` in `attrs` too.
+        let allow = usize::from(has_allow_dead_code(&i.attrs));
+        self.allowing += allow;
         self.scope.enter_mod(name);
         visit::visit_item_mod(self, i);
         self.scope.leave_mod();
+        self.allowing -= allow;
     }
 
     named_item_visits! {
@@ -601,6 +610,7 @@ impl<'ast, 'a> Visit<'ast> for IndexVisitor<'a> {
         let name = i.ident.to_string();
         let ext = extent_of(i, &i.attrs, line_of(&i.ident));
         self.push(Spot::item("trait", name.clone(), vis_str(&i.vis), ext).doc(&i.attrs));
+        let trait_allow = has_allow_dead_code(&i.attrs);
         self.scope.enter_trait(name);
         for item in &i.items {
             if let syn::TraitItem::Fn(f) = item {
@@ -608,7 +618,7 @@ impl<'ast, 'a> Visit<'ast> for IndexVisitor<'a> {
                 let spot = Spot::item("trait-fn", f.sig.ident.to_string(), "pub", ext)
                     .doc(&f.attrs)
                     .sig(&f.sig)
-                    .allow_dead(has_allow_dead_code(&f.attrs))
+                    .allow_dead(trait_allow || has_allow_dead_code(&f.attrs))
                     .test_attr(crate::ast::has_test_attr(&f.attrs));
                 let mut d = self.defn(spot);
                 d.owner = self.scope.trait_stack.last().cloned();

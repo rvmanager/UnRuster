@@ -2921,3 +2921,88 @@ Also seen for #106 (families locked in step), md2pdf 2026-12-16: `cargo update -
   - one `pinned` row per such crate fetched from git or a registry (`keymoot-keys`, `keymoot-verify`, `km-token` at `sdk-v0.3.0`, `storebis-seal` at `sdk-v0.2.0`), with the repositories that use it;
   - the `unheld` row, as for a registry crate.
   From FleetCptn, with the list on v0.10.0, it lists 11 locks (KeyMoot's is already on v0.10.0) and those four SDK crates. A registry crate's `--need` also takes `v1.49.0`. Test: `crate_need_prints_a_git_crates_upgrade_path`.
+
+### 2026-12-18 #118 — dead-code: an `#[allow(dead_code, reason = …)]` on the enclosing `mod` is not honoured, though one on the item is — MotorSpass   [fixed in 0.1.138]
+
+- **Version:** unruster 0.1.137
+- **Command:** `unruster audit --gating-only` (and `unruster dead-code`), from `~/projects/MotorSpass`
+- **Row:** `dead-code	impl-fn	pub	Firmware::motor::control::ControlLoop::step	Firmware/motor/src/control.rs:62`
+- **Code:** `Firmware/motor/src/main.rs:16` declares `#[allow(dead_code, reason = "called from the ADC ISR once it exists")] mod control;`.
+  Smallest reproduction (a bin crate):
+  ```rust
+  #[allow(dead_code, reason = "wired up later")]
+  mod later {
+      pub struct L;
+      impl L { pub fn step(&self) {} }
+      pub fn free() {}
+  }
+  mod item {
+      pub struct I;
+      impl I { #[allow(dead_code, reason = "wired up later")] pub fn step2(&self) {} }
+  }
+  fn main() { let _ = later::L; let _ = item::I; }
+  ```
+  `unruster dead-code` lists `later::L::step` and `later::free`, not `item::I::step2`; its footer says "`#[allow(dead_code)]` skipped".
+- **Why it is wrong:** rustc applies a lint attribute on a module (inline or `mod x;` with the attribute on the declaration) to everything inside it, and that is how this repository records the verdict "not wired yet" for its pre-bring-up firmware. unruster honours the attribute only on the item itself, so the same recorded verdict gates once per fn in the module. Honour `allow(dead_code)`/`expect(dead_code)` inherited from enclosing modules (and the `impl` block), as rustc does.
+- **Waived meanwhile:** `// unruster: ok(dead-code/step) … — unruster FIELD_REPORTS 2026-12-18 #118` above `Firmware/motor/src/control.rs:62`.
+- **Resolution (0.1.138):** the index now counts the scopes enclosing an item that allow `dead_code`: the file's own `#![allow]`, an inline `mod` (its outer or inner attribute), a trait, an `impl` block (as before). A `mod x;` line that allows it — or sits in a module or file that does — makes the whole file allowed, and what that file declares in turn, when every `mod` line reaching it does (rustc's lint scoping; a file reached once with and once without the allow still reports). `expect(dead_code)` and the `unused` group count as `allow(dead_code)`. The reproduction lists nothing from `later` or `item`; MotorSpass's waiver above `Firmware/motor/src/control.rs:62` turns orphaned (`unruster waivers --orphaned`). Test: `dead_code_honours_an_allow_on_the_enclosing_module`.
+
+### 2026-12-18 #119 — dead-code (`file`): modules declared by a local `macro_rules!` (`vendored!(block, brake, …)` expanding to `mod $m;`) are reported as dead files, and `--suggest-waivers` prints no waiver for them — MotorSpass   [fixed in 0.1.138]
+
+- **Version:** unruster 0.1.137
+- **Command:** `unruster audit --gating-only --suggest-waivers`, from `~/projects/MotorSpass`
+- **Row:** six rows, e.g. `dead-code	file	-	block	Crates/ms-scurve/src/block.rs:1` (also `brake`, `position_third_step1`, `profile`, `roots`, `util`), with no `↳` waiver line under any of them. The footer names the blind spot: "2 macro body(ies) not analyzed — macro_rules! ×2; in … Crates/ms-scurve/src/lib.rs".
+- **Code:** `Crates/ms-scurve/src/lib.rs:33-48`:
+  ```rust
+  macro_rules! vendored {
+      ($($m:ident),*) => {
+          $(
+              #[allow(clippy::all, dead_code, unused_imports, reason = "vendored Ruckig code, kept close to upstream")]
+              mod $m;
+          )*
+      };
+  }
+  vendored!(block, brake, position_third_step1, profile, roots, util);
+  use block::Block;
+  ```
+  The crate builds and every one of those files is compiled; `lib.rs` uses `block::Block`, `profile::Profile`, `util::integrate` right below.
+- **Why it is wrong:** the files are modules of the crate. A `macro_rules!` whose arm is a plain `$( … mod $m; )*` repetition, invoked in the same file, can be expanded syntactically; failing that, a `file` row should not gate when the parent file has a macro blind spot and a path in it (`use block::…`) names the module. Separately, a `file` row gets no `--suggest-waivers` line, so a verified false positive of this kind cannot be waived at all and the gate stays red.
+- **Waived meanwhile:** nothing — no waiver is printed for a `file` row.
+- **Resolution (0.1.138):** a `macro_rules!` of the same file whose arm's matcher is one `ident` fragment, alone or repeated with commas (`$($m:ident),*`), and whose body spells `mod $m;`, is expanded where it is called with a comma-separated list of identifiers: one `mod` per name, carrying the `allow(dead_code)` its attributes give (so the vendored files' unused items are allowed too, as in rustc). Other macro shapes stay a blind spot. A `file` row is now filed at the file's first code line under the module's name as key: `--suggest-waivers` prints `ok(dead-code/<module>)` to attach above that line, and the waiver scan reads files no `mod` reaches, so the waiver retires the row and shows in `waivers`. MotorSpass's six rows go; it carried no waiver. Test: `dead_code_reaches_modules_a_local_macro_declares_and_waives_file_rows`.
+
+### 2026-12-18 #120 — crate-versions (`config`): a `crates` path relative to `unruster.kdl` does not resolve in a git worktree, so the gate fails in every worktree of the repository — Augrym   [fixed in 0.1.138]
+
+- **Version:** unruster 0.1.137
+- **Command:** `unruster audit --gating-only` (as `buildtools/check.sh` runs it), from the root of the worktree `~/projects/Augrym/.claude/worktrees/shared-listener-874355`, a `git worktree` of `~/projects/Augrym`
+- **Row:** `crate-versions	1.00	config	-	-	the crate list ../FleetCptn/fleet/standard/crates.kdl does not read: No such file or directory (os error 2)	check the path (relative to unruster.kdl) and that FleetCptn is checked out beside this repository	unruster.kdl:1` (exit 1; `--suggest-waivers` offers `// unruster: ok(crate-versions/config) … — WHY?` in unruster.kdl, which would switch the check off for the main checkout too)
+- **Code:** a repository `~/projects/A` whose `unruster.kdl` is `crates "../Fleet/crates.kdl"`, with `~/projects/Fleet/crates.kdl` present. From `~/projects/A` the audit reads the list. Then `git -C ~/projects/A worktree add .claude/worktrees/w` and run `unruster audit --gating-only` from `~/projects/A/.claude/worktrees/w`: the path resolves to `~/projects/A/.claude/worktrees/Fleet/crates.kdl` and the row above gates. Claude Code puts every worktree under `.claude/worktrees/<name>/`, so every worktree session's gate fails here.
+- **Why it is wrong:** a missing capability. The list is beside the *repository*, not beside the checkout, and `unruster.kdl` can only say the former relatively. Resolving a relative `crates` path that does not exist from a linked worktree against the main worktree too (the parent of `git rev-parse --git-common-dir`, or `git worktree list --porcelain`'s first entry) would make the same `unruster.kdl` work in both. Failing that, `~`/`$HOME` in the path or an env override (e.g. `UNRUSTER_CRATES`) would do. The message could also say when the root is a linked worktree.
+- **Waived meanwhile:** nothing. To run Augrym's gate from the worktree, a temporary symlink `~/projects/Augrym/.claude/worktrees/FleetCptn → ~/projects/FleetCptn` made the path resolve to the real list. It was removed after the run.
+- **Resolution (0.1.138):** when the `crates` path is relative and does not exist, and `unruster.kdl`'s directory is in a linked git worktree (`git rev-parse --show-toplevel` is not the parent of `--git-common-dir`), the path is read from the same directory of the main worktree; rows from the list then name it by that path. When it is missing there too, the `config` row says so: `…; this is a linked git worktree, and the main worktree's <path> does not read either`. The same `unruster.kdl` works from the main checkout and from every `.claude/worktrees/<name>/`. Augrym had no waiver; its symlink workaround is no longer needed. Test: `crate_versions_reads_a_relative_list_from_a_linked_worktree`.
+
+### 2026-12-18 #121 — enum-coverage: a match on an enum imported under an alias (`use pgv_txn::{Effect as Step}`) is checked against another crate's enum of the alias's name (`pgv_sql`'s parser `Step`) — pg_vitess   [fixed in 0.1.138]
+
+- **Version:** `unruster 0.1.137`
+- **Command:** `unruster audit --gating-only`, from `~/projects/pg_vitess`
+- **Row:** `enum-coverage	Step	0.50	1/2	Done	NeedToken	crates/serve/src/sharded/ending.rs:316	crates::serve::sharded::ending::Sharded::drive_ending`
+- **Code:** `crates/serve/src/sharded/ending.rs:17` imports `use pgv_txn::{…, Effect as Step, …};`
+  and the match at line 316 covers all three variants of `pgv_txn::Effect`
+  (`Step::Send { .. }`, `Step::Discard { .. }`, `Step::Done(..)`). The workspace has an
+  unrelated `enum Step { Done, NeedToken }` in `crates/sql/src/parser.rs:690`, of a crate
+  `pgv-serve` does not depend on. Smallest form:
+  ```rust
+  // crate a
+  pub enum Effect { Send, Discard, Done }
+  // crate b, in the same workspace
+  pub enum Step { Done, NeedToken }
+  // crate c, depending on a only
+  use a::Effect as Step;
+  fn f(s: Step) { match s { Step::Send => {}, Step::Discard => {}, Step::Done => {} } }
+  ```
+- **Why it is wrong:** the match is exhaustive over the enum the name means in that file
+  (`rustc` checks it); the row names variants of an enum the file never sees. The alias
+  in the `use` should resolve `Step` to `pgv_txn::Effect` (or, failing that, the row should
+  be marked approximate and not gate).
+- **Waived meanwhile:** the waiver `--suggest-waivers` prints, above
+  `crates/serve/src/sharded/ending.rs:316`, naming this entry.
+- **Resolution (0.1.138):** the enum-site collector (shared by `enum-coverage`, `parallel-matches`, `catch-all-arms` and `divergence`) reads each file's `use … as …` lines: under `use a::Effect as Step`, `Step::V` counts as a site of `Effect`, and a bare `Step::V` is no site of any `enum Step`; a qualified `parser::Step::V` still is. The reproduction's exhaustive match makes no row, and a partial one there is scored against `Effect` (1/3). A rename also roots the alias's import for the crate-disambiguation of #71/#73. pg_vitess's waiver above `crates/serve/src/sharded/ending.rs:316` turns orphaned. Test: `enum_coverage_resolves_a_use_as_alias_to_the_enum_it_names`.

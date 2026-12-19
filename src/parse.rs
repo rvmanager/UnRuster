@@ -47,6 +47,11 @@ pub struct Derived {
     /// [`is_generated_source`]). Read from the source, which `syn` drops the
     /// comments of, so it is set where the file is read and false elsewhere.
     generated: bool,
+    /// Every `mod` line that reaches this file allows `dead_code` (on the
+    /// declaration, an enclosing inline module or the declaring file), which
+    /// rustc applies to everything inside it. Set by [`parse_dir`] from the
+    /// module tree; false elsewhere (FIELD_REPORTS 2026-12-18 #118).
+    allow_dead: bool,
 }
 
 impl Derived {
@@ -89,6 +94,13 @@ impl ParsedFile {
     /// Did a program write this file? See [`is_generated_source`].
     pub fn is_generated(&self) -> bool {
         self.derived.generated
+    }
+
+    /// Is `dead_code` allowed in this whole file from outside it, by the `mod`
+    /// line that declares it? See [`Derived::allow_dead`]. The
+    /// file's own `#![allow(dead_code)]` is read from its AST, not here.
+    pub fn allows_dead_code(&self) -> bool {
+        self.derived.allow_dead
     }
 
     /// Does this file spell `name` as an identifier anywhere — macro bodies
@@ -475,6 +487,16 @@ pub fn parse_dir(
             }
             !f.ast.items.is_empty()
         });
+    }
+    // `#[allow(dead_code)] mod later;` allows it inside the whole file, as an
+    // inner `#![allow(dead_code)]` would (FIELD_REPORTS 2026-12-18 #118).
+    let allowed = crate::orphans::allow_dead(&paths, &mod_refs);
+    if !allowed.is_empty() {
+        for f in &mut files {
+            if allowed.contains(&crate::orphans::normalise_path(&f.path)) {
+                f.derived.allow_dead = true;
+            }
+        }
     }
     if scope == Scope::Production {
         let gated = crate::orphans::test_gated(&paths, &mod_refs);

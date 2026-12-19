@@ -3,6 +3,28 @@
 One line per user-visible change, newest release first. A fix for a field
 report names its entry in `FIELD_REPORTS.md`.
 
+## 0.1.138 — 2026-12-18
+
+- dead-code: `allow(dead_code)` / `expect(dead_code)` (or the `unused`
+  group) on an enclosing module is honoured as rustc honours it — an inline
+  `mod`, a `mod x;` line (covering the file and every module it declares),
+  a file's `#![allow]`, a trait — as on an `impl` block already (field
+  report 2026-12-18 #118).
+- dead-code: a same-file `macro_rules!` whose arm turns a list of
+  identifiers into `mod $m;` lines (`vendored!(block, brake)`) is expanded,
+  so its modules are no longer `file` rows, and they inherit that `mod`
+  line's `allow(dead_code)`. A `file` row now gets a `--suggest-waivers`
+  line, at the top of the file, that retires it; the waiver scan reads
+  those files (field report 2026-12-18 #119).
+- crate-versions: from a linked git worktree, a relative `crates` path that
+  does not exist is read from the main worktree's place too; when it is
+  missing there as well, the `config` row says the root is a linked
+  worktree (field report 2026-12-18 #120).
+- enum-coverage (and every enum-site scanner): `use a::Effect as Step`
+  makes `Step::…` in that file `Effect`'s variants — scored against
+  `Effect`, never against another crate's `enum Step` (field report
+  2026-12-18 #121).
+
 ## 0.1.137 — 2026-12-18
 
 - crate-versions: a git crate's `also` is written like its line,

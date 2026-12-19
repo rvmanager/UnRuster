@@ -696,21 +696,41 @@ fn tokens_contain_test(ts: &TokenStream) -> bool {
     false
 }
 
-/// True if any attribute is `#[allow(dead_code)]` (possibly inside
-/// `#[allow(unused, dead_code)]` or `#[allow(dead_code, ...)]`).
+/// True if any attribute allows the `dead_code` lint: `#[allow(dead_code)]`,
+/// `#[expect(dead_code, reason = …)]`, or either naming the `unused` group
+/// `dead_code` belongs to — possibly among other lints. rustc honours all of
+/// them, so a check that reports what rustc would must too (FIELD_REPORTS
+/// 2026-12-18 #118).
 pub fn has_allow_dead_code(attrs: &[syn::Attribute]) -> bool {
     attrs.iter().any(|a| {
-        if !a.path().is_ident("allow") {
-            return false;
-        }
         let syn::Meta::List(ml) = &a.meta else {
             return false;
         };
-        ml.tokens
-            .clone()
-            .into_iter()
-            .any(|tt| matches!(tt, TokenTree::Ident(id) if id == "dead_code"))
+        is_lint_allow(&ml.path) && names_dead_code(&ml.tokens)
     })
+}
+
+/// The same question for an attribute spelled as tokens, as it is inside a
+/// macro body: the contents of `#[…]`, `allow(dead_code)`.
+pub fn attr_tokens_allow_dead_code(inner: &TokenStream) -> bool {
+    let toks: Vec<TokenTree> = inner.clone().into_iter().collect();
+    match &toks[..] {
+        [TokenTree::Ident(id), TokenTree::Group(g)] if id == "allow" || id == "expect" => {
+            names_dead_code(&g.stream())
+        }
+        _ => false,
+    }
+}
+
+fn is_lint_allow(path: &syn::Path) -> bool {
+    path.is_ident("allow") || path.is_ident("expect")
+}
+
+/// Does a lint list name `dead_code`, or the `unused` group holding it?
+fn names_dead_code(list: &TokenStream) -> bool {
+    list.clone()
+        .into_iter()
+        .any(|tt| matches!(tt, TokenTree::Ident(id) if id == "dead_code" || id == "unused"))
 }
 
 /// Is this body nothing but `todo!()` / `unimplemented!()` — a stub rather

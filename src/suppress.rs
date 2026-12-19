@@ -1285,30 +1285,13 @@ fn scan_source(out: &mut Suppressions, display: &str, src: &str, spans: &FileSpa
         let (scope, covers) = if head.trailing {
             (Scope::Site, (i + 1, i + 1))
         } else {
-            match lines[end + 1..].iter().position(|l| !is_codeless(l)) {
-                Some(off) => {
-                    let next_code = end + 1 + off + 1; // 1-indexed
-                    match item_at(&spans.items, next_code) {
-                        // Cover from the keyword, not the header: the doc
-                        // comments above an item hold no findings, and
-                        // starting there would let one item's waiver reach
-                        // back over the line the previous item ends on.
-                        Some(s) => (Scope::Item, (s.keyword, s.last)),
-                        // Not an item: cover the whole statement when it spans
-                        // lines, so a waiver above a broken-up method chain
-                        // reaches the method that was actually flagged.
-                        None => match spans.stmt_at(next_code) {
-                            Some((a, b)) => (Scope::Site, (a, b)),
-                            None => (Scope::Site, (next_code, next_code)),
-                        },
-                    }
-                }
+            covers_below(&lines, end + 1, spans).unwrap_or(
                 // No code after it at all — a standalone waiver dangling at
                 // end of file. It guards nothing, but stays listed so
                 // `waivers --orphaned` can report it as dead rather than
                 // dropping it silently.
-                None => (Scope::Site, (i + 1, i + 1)),
-            }
+                (Scope::Site, (i + 1, i + 1)),
+            )
         };
 
         out.push(Waiver {
@@ -1331,6 +1314,47 @@ fn scan_source(out: &mut Suppressions, display: &str, src: &str, spans: &FileSpa
         });
         i = end + 1;
     }
+}
+
+/// What a standalone waiver whose comment ends before line index `from`
+/// (0-based) covers: the first code line below it, widened to the item or
+/// statement it opens. `None` when no code follows.
+fn covers_below(lines: &[&str], from: usize, spans: &FileSpans) -> Option<(Scope, (usize, usize))> {
+    let off = lines.get(from..)?.iter().position(|l| !is_codeless(l))?;
+    let next_code = from + off + 1; // 1-indexed
+    Some(match item_at(&spans.items, next_code) {
+        // Cover from the keyword, not the header: the doc comments above an
+        // item hold no findings, and starting there would let one item's
+        // waiver reach back over the line the previous item ends on.
+        Some(s) => (Scope::Item, (s.keyword, s.last)),
+        // Not an item: cover the whole statement when it spans lines, so a
+        // waiver above a broken-up method chain reaches the method that was
+        // actually flagged.
+        None => match spans.stmt_at(next_code) {
+            Some((a, b)) => (Scope::Site, (a, b)),
+            None => (Scope::Site, (next_code, next_code)),
+        },
+    })
+}
+
+/// The line a finding about a whole file is filed at, so a waiver written
+/// at the top of the file, above its first code, covers it: the first line
+/// that waiver covers. Line 1 for a file with no code.
+///
+/// A `dead-code` `file` row names a file no `mod` line reaches, so there is
+/// no declaration to write the waiver above; the file itself is the only
+/// place it can go (FIELD_REPORTS 2026-12-18 #119).
+pub fn head_site(path: &std::path::Path) -> usize {
+    // unruster: ok(error-swallows/let-else-ok) 2026-12-18 — a file the scan just read and
+    // no longer reads has no head; its row stays filed at line 1, where it always was
+    let Ok(src) = std::fs::read_to_string(path) else {
+        return 1;
+    };
+    let spans = syn::parse_file(&src)
+        .map(|ast| SourceSpans::collect(&ast))
+        .unwrap_or_else(|_| FileSpans::empty());
+    let lines: Vec<&str> = src.lines().collect();
+    covers_below(&lines, 0, &spans).map_or(1, |(_, (start, _))| start)
 }
 
 /// Does `reason` cite a field report — `FIELD_REPORTS`, a `YYYY-MM-DD` date

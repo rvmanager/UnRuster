@@ -20341,3 +20341,246 @@ fn concepts_treats_a_nullary_value_builder_as_a_constant() {
         "{text}"
     );
 }
+
+/// A crate under the temp dir, from `(path, text)` pairs; the manifest is
+/// written for it.
+fn crate_from(name: &str, files: &[(&str, &str)]) -> std::path::PathBuf {
+    let dir = scratch(name);
+    std::fs::write(
+        dir.join("Cargo.toml"),
+        format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
+    )
+    .unwrap();
+    for (rel, text) in files {
+        let p = dir.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    }
+    dir
+}
+
+/// FIELD_REPORTS 2026-12-18 #118: `allow(dead_code)` / `expect(dead_code)`
+/// on an enclosing module — inline, or on a `mod x;` line, reaching the
+/// file and what it declares in turn — is honoured as rustc honours it, as
+/// is one on an `impl` block or a trait. A module without one still reports.
+#[test]
+fn dead_code_honours_an_allow_on_the_enclosing_module() {
+    let dir = crate_from(
+        "dead-allow-mod",
+        &[
+            (
+                "src/main.rs",
+                "#[allow(dead_code, reason = \"wired up later\")]\n\
+                 mod later {\n    pub struct L;\n    impl L { pub fn step(&self) {} }\n    pub fn free() {}\n}\n\
+                 mod item {\n    pub struct I;\n    impl I { #[allow(dead_code, reason = \"wired up later\")] pub fn step2(&self) {} }\n}\n\
+                 #[expect(dead_code, reason = \"called from the ISR once it exists\")]\n\
+                 mod control;\n\
+                 mod blocky {\n    pub struct B;\n    #[allow(dead_code)]\n    impl B { pub fn in_impl(&self) {} }\n}\n\
+                 mod open;\n\
+                 fn main() { let _ = later::L; let _ = item::I; let _ = blocky::B; }\n",
+            ),
+            ("src/control.rs", "pub fn in_control() {}\npub mod deeper;\n"),
+            ("src/control/deeper.rs", "pub fn in_deeper() {}\n"),
+            ("src/open.rs", "pub fn in_open() {}\n"),
+        ],
+    );
+    let out = ur_stdout_allow_findings(&["--root", dir.to_str().unwrap(), "dead-code"]);
+    let text = String::from_utf8_lossy(&out).to_string();
+    for allowed in [
+        "step",
+        "free",
+        "step2",
+        "in_control",
+        "in_deeper",
+        "in_impl",
+    ] {
+        assert!(
+            !text.contains(&format!("::{allowed}\t")),
+            "{allowed} is allowed: {text}"
+        );
+    }
+    assert!(text.contains("open::in_open\t"), "{text}");
+}
+
+/// FIELD_REPORTS 2026-12-18 #119: modules a same-file `macro_rules!`
+/// declares one per identifier (`vendored!(block, brake)` expanding to
+/// `$( #[allow(dead_code)] mod $m; )*`) are reached, and inherit the
+/// `allow` on that `mod` line. A file no `mod` reaches still reports, and
+/// its `file` row gets a waiver, written at the top of the file, that
+/// retires it.
+#[test]
+fn dead_code_reaches_modules_a_local_macro_declares_and_waives_file_rows() {
+    let dir = crate_from(
+        "dead-macro-mods",
+        &[
+            (
+                "src/lib.rs",
+                "macro_rules! vendored {\n    ($($m:ident),*) => {\n        $(\n            \
+                 #[allow(clippy::all, dead_code, unused_imports, reason = \"vendored\")]\n            \
+                 mod $m;\n        )*\n    };\n}\nvendored!(block, brake);\n\
+                 use block::Block;\npub fn make() -> Block { Block }\n\
+                 #[test]\nfn t() { let _ = make(); }\n",
+            ),
+            ("src/block.rs", "pub struct Block;\npub fn unused_in_block() {}\n"),
+            ("src/brake.rs", "pub fn unused_in_brake() {}\n"),
+            ("src/stray.rs", "//! Left behind.\n\npub fn stray() {}\n"),
+        ],
+    );
+    let root = dir.to_str().unwrap();
+    let out = ur()
+        .args([
+            "--root",
+            root,
+            "--scope",
+            "all",
+            "dead-code",
+            "--suggest-waivers",
+        ])
+        .output()
+        .unwrap();
+    let text = all_output(&out);
+    assert!(!text.contains("\tblock\t"), "{text}");
+    assert!(!text.contains("\tbrake\t"), "{text}");
+    assert!(!text.contains("unused_in_"), "{text}");
+    assert!(text.contains("file\t-\tstray\t"), "{text}");
+    assert!(text.contains("/src/stray.rs:3 —"), "{text}");
+    assert!(text.contains("ok(dead-code/stray)"), "{text}");
+    // The waiver it printed, pasted where it said, retires the row.
+    std::fs::write(
+        dir.join("src/stray.rs"),
+        "//! Left behind.\n\n// unruster: ok(dead-code/stray) 2026-12-18 — kept for the port\npub fn stray() {}\n",
+    )
+    .unwrap();
+    let out = ur()
+        .args(["--root", root, "--scope", "all", "dead-code"])
+        .output()
+        .unwrap();
+    let text = all_output(&out);
+    assert!(!text.contains("stray"), "{text}");
+    assert!(text.contains("1 waived"), "{text}");
+}
+
+/// FIELD_REPORTS 2026-12-18 #120: a `crates` path relative to
+/// `unruster.kdl` names a file beside the repository; from a linked git
+/// worktree (`.claude/worktrees/<name>/`) it is read from the main
+/// worktree's place, and when it is not there either the row says the root
+/// is a linked worktree.
+#[test]
+fn crate_versions_reads_a_relative_list_from_a_linked_worktree() {
+    let base = std::env::temp_dir().join("unruster-cv-worktree");
+    let _ = std::fs::remove_dir_all(&base);
+    let put = |rel: &str, text: &str| {
+        let p = base.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    };
+    put("Fleet/crates.kdl", "toolchain \"1.97.1\"\n");
+    put("A/unruster.kdl", "crates \"../Fleet/crates.kdl\"\n");
+    put(
+        "A/rust-toolchain.toml",
+        "[toolchain]\nchannel = \"1.97.1\"\n",
+    );
+    put(
+        "A/Cargo.toml",
+        "[package]\nname = \"a\"\nversion = \"0.1.0\"\n",
+    );
+    put(
+        "A/Cargo.lock",
+        "version = 4\n\n[[package]]\nname = \"a\"\nversion = \"0.1.0\"\n",
+    );
+    put("A/src/lib.rs", "pub fn f() {}\n");
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(base.join("A"))
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", all_output(&out));
+    };
+    git(&["init", "-q"]);
+    git(&["add", "-A"]);
+    git(&[
+        "-c",
+        "user.email=t@t",
+        "-c",
+        "user.name=t",
+        "commit",
+        "-qm",
+        "init",
+    ]);
+    git(&["worktree", "add", "-q", ".claude/worktrees/w"]);
+    let run = |root: &std::path::Path| {
+        let out = ur()
+            .args(["--root", root.to_str().unwrap(), "crate-versions"])
+            .output()
+            .unwrap();
+        (out.status.code(), all_output(&out))
+    };
+    for root in [base.join("A"), base.join("A/.claude/worktrees/w")] {
+        let (code, text) = run(&root);
+        assert!(!text.contains("does not read"), "{root:?}: {text}");
+        assert_eq!(code, Some(0), "{root:?}: {text}");
+    }
+    std::fs::rename(base.join("Fleet/crates.kdl"), base.join("Fleet/moved.kdl")).unwrap();
+    let (_, text) = run(&base.join("A/.claude/worktrees/w"));
+    assert!(text.contains("\tconfig\t"), "{text}");
+    assert!(text.contains("this is a linked git worktree"), "{text}");
+    let (_, text) = run(&base.join("A"));
+    assert!(text.contains("does not read"), "{text}");
+    assert!(!text.contains("linked git worktree"), "{text}");
+}
+
+/// FIELD_REPORTS 2026-12-18 #121: `use a::Effect as Step` makes `Step::…`
+/// in that file `Effect`'s variants: an exhaustive match there is no row
+/// against another crate's `enum Step`, and a partial one is scored against
+/// `Effect`.
+#[test]
+fn enum_coverage_resolves_a_use_as_alias_to_the_enum_it_names() {
+    let base = scratch("enum-alias");
+    let put = |rel: &str, text: &str| {
+        let p = base.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    };
+    put(
+        "Cargo.toml",
+        "[workspace]\nmembers = [\"a\", \"b\", \"c\"]\nresolver = \"2\"\n",
+    );
+    for c in ["a", "b"] {
+        put(
+            &format!("{c}/Cargo.toml"),
+            &format!("[package]\nname = \"{c}\"\nversion = \"0.1.0\"\n"),
+        );
+    }
+    put(
+        "c/Cargo.toml",
+        "[package]\nname = \"c\"\nversion = \"0.1.0\"\n[dependencies]\na = { path = \"../a\" }\n",
+    );
+    put("a/src/lib.rs", "pub enum Effect { Send, Discard, Done }\n");
+    put(
+        "b/src/lib.rs",
+        "pub enum Step { Done, NeedToken }\n\
+         pub fn g(s: Step) -> u8 { match s { Step::Done => 1, Step::NeedToken => 2 } }\n",
+    );
+    put(
+        "c/src/lib.rs",
+        "use a::Effect as Step;\n\
+         pub fn f(s: Step) -> u8 { match s { Step::Send => 1, Step::Discard => 2, Step::Done => 3 } }\n\
+         pub fn h(s: Step) -> u8 { match s { Step::Send => 1, _ => 0 } }\n",
+    );
+    let out = ur_stdout_allow_findings(&[
+        "--root",
+        base.to_str().unwrap(),
+        "enum-coverage",
+        "--all",
+        "--min-variants",
+        "0",
+    ]);
+    let text = String::from_utf8_lossy(&out).to_string();
+    assert!(!text.contains("NeedToken"), "{text}");
+    assert!(!text.contains("c/src/lib.rs:2"), "{text}");
+    assert!(
+        text.contains("Effect\t0.33\t1/3\tSend\tDiscard,Done\t") && text.contains("c/src/lib.rs:3"),
+        "{text}"
+    );
+}

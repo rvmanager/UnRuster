@@ -3612,16 +3612,19 @@ fn main() -> Result<()> {
     } else {
         Vec::new()
     };
+    // And the files no `mod` line reaches: a `dead-code` `file` row's waiver
+    // can only sit in the file it is about (FIELD_REPORTS 2026-12-18 #119).
+    let orphan_files: Vec<std::path::PathBuf> =
+        orphans::found().into_iter().map(|(_, p)| p).collect();
     let mut suppressions = if no_suppress {
         suppress::Suppressions::default()
-    } else if test_crate_files.is_empty() {
-        suppress::scan(&files)
     } else {
         suppress::scan_paths(
             files
                 .iter()
                 .map(|f| f.path.as_path())
-                .chain(test_crate_files.iter().map(|p| p.as_path())),
+                .chain(test_crate_files.iter().map(|p| p.as_path()))
+                .chain(orphan_files.iter().map(|p| p.as_path())),
         )
     };
     // The waivers in `unruster.kdl`, which cover `crate-versions` rows: those
