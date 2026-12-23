@@ -20584,3 +20584,262 @@ fn enum_coverage_resolves_a_use_as_alias_to_the_enum_it_names() {
         "{text}"
     );
 }
+
+/// FIELD_REPORTS 2026-12-23 #123: an alias of a generated enum in another
+/// crate (`use kr_proto::…::subject::Key as S`) is no name of a local `enum
+/// Key`. The import's path rules the local enum out, and so does a variant it
+/// does not have, for every command that reads the enum-site collector. An
+/// alias whose path does lead to an enum of the tree is still scored.
+#[test]
+fn an_alias_of_an_enum_outside_the_tree_is_not_the_local_enum_of_its_name() {
+    let base = scratch("enum-alias-foreign");
+    let put = |rel: &str, text: &str| {
+        let p = base.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    };
+    put(
+        "Cargo.toml",
+        "[workspace]\nmembers = [\"proto\", \"app\"]\nresolver = \"2\"\n",
+    );
+    for (dir, name) in [("proto", "kr-proto"), ("app", "app")] {
+        put(
+            &format!("{dir}/Cargo.toml"),
+            &format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n"),
+        );
+    }
+    put(
+        "proto/src/lib.rs",
+        "pub mod privacy {\n    pub mod v1 {\n        tonic::include_proto!(\"privacy.v1\");\n    }\n}\n",
+    );
+    put(
+        "app/src/lib.rs",
+        "pub mod privacy;\npub mod order;\npub mod landing;\npub mod filter;\npub mod real;\npub mod facade;\npub mod grades;\n",
+    );
+    // The report's first shape: as many variants as the local enum.
+    put(
+        "app/src/privacy.rs",
+        r#"pub enum Key { Email(String), Phone(String), Party(u64) }
+pub fn from_proto(k: Option<kr_proto::privacy::v1::subject::Key>) -> Option<Key> {
+    use kr_proto::privacy::v1::subject::Key as S;
+    match k {
+        Some(S::Email(e)) => Some(Key::Email(e)),
+        Some(S::Phone(p)) => Some(Key::Phone(p)),
+        Some(S::PartyId(id)) => Some(Key::Party(id)),
+        None => None,
+    }
+}
+pub fn mailed(k: &kr_proto::privacy::v1::subject::Key) -> u8 {
+    use kr_proto::privacy::v1::subject::Key as S;
+    match k {
+        S::Email(_) => 1,
+        S::Phone(_) => 2,
+        _ => 0,
+    }
+}
+pub fn own(k: &Key) -> u8 {
+    match k {
+        Key::Email(_) => 1,
+        Key::Phone(_) => 2,
+        _ => 0,
+    }
+}
+"#,
+    );
+    // Its second: more variants, against an unrelated enum elsewhere. No
+    // import says so in `glob`: there the variants do.
+    put("app/src/order.rs", "pub enum Kind { Order, Quote }\n");
+    put(
+        "app/src/landing.rs",
+        r#"use kr_proto::mkt::v1::page_block::Kind as PageKind;
+pub fn body(k: PageKind) -> u8 {
+    match k {
+        PageKind::Block(_) => 1,
+        PageKind::Hero(_) => 2,
+        PageKind::Quote(_) => 3,
+        PageKind::Form(_) => 4,
+    }
+}
+pub fn quoted(k: &PageKind) -> bool {
+    matches!(k, PageKind::Quote(_))
+}
+pub mod glob {
+    use kr_proto::mkt::v1::page_block::*;
+    pub fn chain(k: Kind) -> u8 {
+        if k == Kind::Hero { 1 } else if k == Kind::Quote { 2 } else if k == Kind::Order { 3 } else { 0 }
+    }
+}
+"#,
+    );
+    // The path's root is an import itself.
+    put(
+        "app/src/filter.rs",
+        r#"use kr_proto::privacy::v1::subject;
+pub fn row(k: &subject::Key) -> u8 {
+    use subject::Key as V;
+    match k { V::Email(_) => 1, _ => 0 }
+}
+"#,
+    );
+    // Aliases that do lead to the local enums, straight and by a re-export.
+    put("app/src/facade.rs", "pub use crate::order::Kind;\n");
+    put(
+        "app/src/real.rs",
+        r#"use crate::privacy::Key as K;
+use crate::facade::Kind as F;
+pub fn straight(k: &K) -> u8 {
+    match k { K::Email(_) => 1, K::Phone(_) => 2, _ => 0 }
+}
+pub fn passed_on(k: &F) -> bool {
+    matches!(k, F::Quote)
+}
+"#,
+    );
+    // A facade crate passes another crate's enum on, renamed in a fn body.
+    put(
+        "level/Cargo.toml",
+        "[package]\nname = \"level\"\nversion = \"0.1.0\"\n",
+    );
+    put("level/src/lib.rs", "pub enum Grade { One, Two, Three }\n");
+    put(
+        "problems/Cargo.toml",
+        "[package]\nname = \"problems\"\nversion = \"0.1.0\"\n",
+    );
+    put("problems/src/lib.rs", "pub use level::{Grade};\n");
+    put(
+        "app/src/grades.rs",
+        "use problems::Grade;\npub fn next(g: Grade) -> u8 {\n    use Grade as G;\n    \
+         match g { G::One => 2, G::Two => 3, _ => 0 }\n}\n",
+    );
+    let run = |args: &[&str]| {
+        let mut a = vec!["--root", base.to_str().unwrap()];
+        a.extend_from_slice(args);
+        String::from_utf8_lossy(&ur_stdout_allow_findings(&a)).to_string()
+    };
+    let coverage = run(&["enum-coverage", "--all", "--min-variants", "0"]);
+    let rows: Vec<&str> = coverage.lines().filter(|l| l.contains(".rs:")).collect();
+    let has = |cover: &str, at: &str| rows.iter().any(|r| r.contains(cover) && r.contains(at));
+    assert!(
+        has("Key\t0.67\t2/3\t", "app/src/privacy.rs:20"),
+        "{coverage}"
+    );
+    assert!(has("Key\t0.67\t2/3\t", "app/src/real.rs:4"), "{coverage}");
+    assert!(has("Kind\t0.50\t1/2\t", "app/src/real.rs:7"), "{coverage}");
+    assert!(
+        has("Grade\t0.67\t2/3\t", "app/src/grades.rs:4"),
+        "{coverage}"
+    );
+    assert_eq!(rows.len(), 4, "{coverage}");
+    for cmd in ["parallel-matches", "catch-all-arms", "divergence"] {
+        for name in ["Key", "Kind"] {
+            let out = run(&[cmd, name]);
+            for foreign in ["privacy.rs:4", "privacy.rs:13", "landing.rs", "filter.rs"] {
+                assert!(!out.contains(foreign), "{cmd} {name}: {out}");
+            }
+        }
+    }
+    assert!(run(&["catch-all-arms", "Key"]).contains("real.rs:4"));
+    assert!(run(&["parallel-matches", "Key"]).contains("privacy.rs:20"));
+}
+
+// ── pool-in-transaction: a second connection while one is held ────────────
+
+const POOL_FIXTURE: &str = "tests/fixtures/pooltx";
+
+/// FIELD_REPORTS 2026-12-22 #122. The fixture marks each line that must be a
+/// row with the row's kind; every other line, after a commit, a `drop(tx)` in
+/// a branch, a move, the end of a block, on another pool or in another task,
+/// must be silent.
+#[test]
+fn a_second_connection_is_reported_only_while_one_is_held() {
+    let source = std::fs::read_to_string(format!("{POOL_FIXTURE}/src/lib.rs")).unwrap();
+    let mut marked: Vec<String> = Vec::new();
+    for (i, line) in source.lines().enumerate() {
+        for kind in ["given", "helper"] {
+            if line.ends_with(&format!("; // {}", kind.to_uppercase())) {
+                marked.push(format!("{kind} {}", i + 1));
+            }
+        }
+    }
+    let out = ur_stdout(&["--root", POOL_FIXTURE, "pool-in-transaction"]);
+    let text = String::from_utf8_lossy(&out).to_string();
+    let mut rows: Vec<String> = rows_of(&out)
+        .iter()
+        .map(|r| {
+            let cells: Vec<&str> = r.split('\t').collect();
+            format!("{} {}", cells[0], cells[2].rsplit(':').next().unwrap())
+        })
+        .collect();
+    marked.sort();
+    rows.sort();
+    assert_eq!(rows, marked, "{text}");
+    assert!(
+        text.contains("`newest_change(…)` is given `self.pool`")
+            && text.contains("while `tx` (line 21) holds one"),
+        "the row names the call, the pool and the holder:\n{text}"
+    );
+}
+
+/// The calls given the pool gate `audit`; the ones that reach it through a
+/// helper are leads.
+#[test]
+fn audit_gates_the_calls_given_the_pool() {
+    let dir = scratch("pool-helper-only");
+    let run = |root: &str| {
+        let out = ur()
+            .args(["--root", root, "--all-stdout", "audit", "--only"])
+            .arg("pool-in-transaction")
+            .output()
+            .unwrap();
+        let s = String::from_utf8_lossy(&out.stdout).to_string();
+        (out.status.code(), s)
+    };
+    let (code, s) = run(POOL_FIXTURE);
+    assert_eq!(code, Some(1), "{s}");
+    assert!(s.contains("audit: 10 gating"), "{s}");
+    std::fs::write(
+        dir.join("src/lib.rs"),
+        r#"
+pub struct App { pool: PgPool }
+impl App {
+    pub async fn run(&self) -> Result<(), Error> {
+        let tx = self.pool.begin().await?;
+        self.count().await?;
+        tx.commit().await
+    }
+    async fn count(&self) -> Result<i64, Error> {
+        sqlx::query_scalar("SELECT 1").fetch_one(&self.pool).await
+    }
+}
+"#,
+    )
+    .unwrap();
+    let (code, s) = run(dir.to_str().unwrap());
+    assert_eq!(code, Some(0), "{s}");
+    assert!(s.contains("helper\t0.50"), "{s}");
+}
+
+#[test]
+fn a_second_connection_can_be_waived_and_explained() {
+    let dir = scratch("pool-waived");
+    let source = |waiver: &str| {
+        format!(
+            "pub async fn f(pool: &PgPool) -> R {{\n    let tx = pool.begin().await?;\n    \
+             {waiver}\n    count(pool).await?;\n    tx.commit().await\n}}\n"
+        )
+    };
+    let root = dir.to_str().unwrap();
+    std::fs::write(dir.join("src/lib.rs"), source("")).unwrap();
+    let out = ur_all(&["--root", root, "pool-in-transaction", "--suggest-waivers"]);
+    let line = "// unruster: ok(pool-in-transaction/given) ";
+    assert!(out.contains(line), "{out}");
+    let waiver = format!("{line}2026-12-23 — one task, a pool of ten");
+    std::fs::write(dir.join("src/lib.rs"), source(&waiver)).unwrap();
+    let out = ur_stdout(&["--root", root, "pool-in-transaction"]);
+    assert!(rows_of(&out).is_empty(), "{waiver}");
+    let explained = ur_all(&["explain", "pool-in-transaction"]);
+    assert!(
+        explained.contains("unruster pool-in-transaction"),
+        "{explained}"
+    );
+}

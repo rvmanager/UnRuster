@@ -11,6 +11,12 @@ the smallest same-named enum containing every variant the site named — so a
 match the compiler accepts as exhaustive is never reported as partial, and a
 `missing:` list only ever names variants the matched type actually has.
 
+A name imported under an alias (`use orders::Key as K;`) is followed along its
+import path, through re-exports. When the path leads to no definition in the
+tree, the match is on somebody else's enum and is not scored against a local
+one of the same name. A dependency renamed in Cargo.toml (`package = "…"`) is
+not followed: such an import counts as outside the tree.
+
 What still merges: `catch-all-arms Side` reports wildcard arms on *both*
 enums under one name (it makes no claim about coverage, so nothing is
 fabricated — but the rows are two types' sites in one listing), and
@@ -1293,6 +1299,54 @@ loss from casts and conversions, processes that will not stop.
   is on; both count as handled.
   Waive per rule: `ok(shutdown/sigint-only)`.
 
+◇ POOL-IN-TRANSACTION (a second pool connection awaited inside a transaction)
+  unruster pool-in-transaction                  # both kinds
+  unruster pool-in-transaction --min-score 0.8  # the tier `audit` gates on
+  Written for a stall found in production:
+      let mut tx = self.pool.begin().await?;
+      let through = newest_change(&self.pool).await?;   // a second one
+      …
+      tx.commit().await?;
+  The task holds one connection and waits for another from the same
+  pool. With as many such tasks at once as the pool has connections,
+  every one waits for the others and none can finish: they all sit
+  until the acquire timeout, and everything else that needs the pool
+  sits with them. One task alone never shows it, so no test does; a pool
+  of one connection stalls at once. The second call also reads outside
+  the transaction, so it does not see what `tx` has written.
+    given   the awaited call is handed the pool `tx` came from
+            (`&self.pool`, `&pool`, a clone), or is made on it
+            (`pool.acquire()`, `query.execute(&pool)`). 0.90, gates.
+    helper  the awaited call is handed something that holds the pool
+            (`self.audit(…)`, `record(&app, …)`) and the fn it resolves
+            to, or one that fn awaits, takes a connection from it. 0.50,
+            a lead: the pool may be used on one path of the helper only
+            (a cache that refills now and then).
+  `tx` is anything taken out of a pool and not given back: `begin()`,
+  `acquire()`, `get()`, or a fn of the tree that returns a `Transaction`
+  or a pooled connection. It ends at `commit()`, `rollback()`,
+  `drop(tx)`, any other move, or the end of its block, on the branch
+  where that happens. A connection from `acquire()` lives to the end of
+  its block, long after its last use: that is the usual surprise.
+  Repair, in this order: pass `&mut *tx` to the call (it takes a
+  `&mut PgConnection` or `impl PgExecutor` instead of `&PgPool`); do the
+  call before `begin()` or after `commit()`; for `acquire()`, `drop(conn)`
+  or close its block after the last use. When the second write must
+  outlive a rollback (a counter of refused calls), end the transaction
+  first and write then.
+  BEST-EFFORT where types are needed: a pool is known by its declared
+  type (`PgPool`, `Pool<…>`, a `type` alias of one) through parameters
+  and struct fields, and by the name `pool` / `…_pool` only when no type
+  is in sight. NOT seen: a future kept in a variable and awaited later, a
+  stream polled later (`query.fetch(&pool)`), a value built around the
+  pool and used in one chain (`Repo::new(&pool).load().await`), a
+  transaction run by a closure (`db.transaction(|tx| …)`), a spawned
+  task that is waited for through its handle, and helpers behind
+  `dyn Trait` or a generic. Measured on 47 real repositories: 15 `given`
+  rows in 5 of them, each read by hand and each a real second connection
+  (six in command-line runs, where only a very small pool stalls).
+  Waive per kind: `ok(pool-in-transaction/given)`.
+
 ──── 5. AUDIT META ─────────────────────────────────────────────────
 Auditing the test suite itself — coverage imbalance, near-duplicates,
 missing flag combos.
@@ -1423,6 +1477,7 @@ today's date already filled in.
     dead-code                  the item's own name
     conversion-pairs           the type pair, `A<->B` (alphabetical)
     uuid-not-v7                the generator (new_v4, new_v1, now_v1)
+    pool-in-transaction        given or helper
     crate-versions             <crate>@<locked> (off-list), <crate>@<a>+<b>
                                (twice), <crate> (unlisted), <crate>/<feature>
                                (feature), or config / list / lock; written

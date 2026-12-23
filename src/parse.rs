@@ -25,6 +25,63 @@ pub struct EnumDef {
     pub inline_mods: Vec<String>,
 }
 
+/// One name a file's `use` lines bring in, wherever in the file the `use`
+/// stands (a fn body included).
+pub struct UseLine {
+    /// The path before the item: `["a", "b"]` for `use a::b::Key as S`.
+    pub path: Vec<String>,
+    /// The item as its own module calls it; empty for a glob.
+    pub item: String,
+    /// What this file calls it: `S` above. Empty for a glob.
+    pub binds: String,
+    /// The `use` has a visibility, so other modules can import through it.
+    pub public: bool,
+}
+
+impl UseLine {
+    pub fn is_glob(&self) -> bool {
+        self.item.is_empty()
+    }
+}
+
+fn use_lines(tree: &syn::UseTree, path: &mut Vec<String>, public: bool, out: &mut Vec<UseLine>) {
+    let mut push = |path: &[String], item: String, binds: String| {
+        out.push(UseLine {
+            path: path.to_vec(),
+            item,
+            binds,
+            public,
+        })
+    };
+    // `use a::b::{self}` and `{self as c}` bring in `b` from `a`.
+    let own = |path: &[String]| path.split_last().map(|(l, p)| (p.to_vec(), l.clone()));
+    match tree {
+        syn::UseTree::Path(p) => {
+            path.push(p.ident.to_string());
+            use_lines(&p.tree, path, public, out);
+            path.pop();
+        }
+        syn::UseTree::Name(n) if n.ident == "self" => {
+            if let Some((p, item)) = own(path) {
+                push(&p, item.clone(), item);
+            }
+        }
+        syn::UseTree::Name(n) => push(path, n.ident.to_string(), n.ident.to_string()),
+        syn::UseTree::Rename(r) if r.ident == "self" => {
+            if let Some((p, item)) = own(path) {
+                push(&p, item, r.rename.to_string());
+            }
+        }
+        syn::UseTree::Rename(r) => push(path, r.ident.to_string(), r.rename.to_string()),
+        syn::UseTree::Glob(_) => push(path, String::new(), String::new()),
+        syn::UseTree::Group(g) => {
+            for t in &g.items {
+                use_lines(t, path, public, out);
+            }
+        }
+    }
+}
+
 /// Per-file facts computed lazily and cached on the [`ParsedFile`].
 ///
 /// **Why.** The enum sweeps (`divergence`, `enum-coverage`, `catch-all-arms`)
@@ -43,6 +100,7 @@ pub struct EnumDef {
 pub struct Derived {
     idents: std::sync::OnceLock<std::collections::HashSet<String>>,
     enums: std::sync::OnceLock<Vec<EnumDef>>,
+    uses: std::sync::OnceLock<Vec<UseLine>>,
     /// The file says in its leading comments that a program wrote it (see
     /// [`is_generated_source`]). Read from the source, which `syn` drops the
     /// comments of, so it is set where the file is read and false elsewhere.
@@ -128,6 +186,22 @@ impl ParsedFile {
                 out
             })
             .contains(name)
+    }
+
+    /// Every name this file's `use` lines bring in, fn bodies included.
+    pub fn uses(&self) -> &[UseLine] {
+        self.derived.uses.get_or_init(|| {
+            struct V(Vec<UseLine>);
+            impl<'ast> syn::visit::Visit<'ast> for V {
+                fn visit_item_use(&mut self, u: &'ast syn::ItemUse) {
+                    let public = !matches!(u.vis, syn::Visibility::Inherited);
+                    use_lines(&u.tree, &mut Vec::new(), public, &mut self.0);
+                }
+            }
+            let mut v = V(Vec::new());
+            syn::visit::Visit::visit_file(&mut v, &self.ast);
+            v.0
+        })
     }
 
     /// Every enum declared in this file, nested inline modules included.

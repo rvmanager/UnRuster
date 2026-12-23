@@ -3006,3 +3006,43 @@ Also seen for #106 (families locked in step), md2pdf 2026-12-16: `cargo update -
 - **Waived meanwhile:** the waiver `--suggest-waivers` prints, above
   `crates/serve/src/sharded/ending.rs:316`, naming this entry.
 - **Resolution (0.1.138):** the enum-site collector (shared by `enum-coverage`, `parallel-matches`, `catch-all-arms` and `divergence`) reads each file's `use … as …` lines: under `use a::Effect as Step`, `Step::V` counts as a site of `Effect`, and a bare `Step::V` is no site of any `enum Step`; a qualified `parser::Step::V` still is. The reproduction's exhaustive match makes no row, and a partial one there is scored against `Effect` (1/3). A rename also roots the alias's import for the crate-disambiguation of #71/#73. pg_vitess's waiver above `crates/serve/src/sharded/ending.rs:316` turns orphaned. Test: `enum_coverage_resolves_a_use_as_alias_to_the_enum_it_names`.
+
+### 2026-12-22 #122 — missing check: a second pool connection is asked for while a transaction is open — Atlaniq   [fixed in 0.1.139]
+
+- **Version:** `unruster 0.1.138`
+- **Command:** `unruster audit --gating-only`, from the repository root
+- **Row:** none (a miss: no check looks for it)
+- **Code:** Atlaniq `Server/Harbor/src/digest.rs` `Digests::run` and `Server/Harbor/src/services/lists.rs` `resolve`, both at `2254196`:
+
+  ```rust
+  let mut tx = self.pool.begin().await?;
+  let through = newest_change(&self.pool).await?; // a second connection
+  let read = Read::gather(&self.pool, &scope).await?; // and more, inside
+  made(&mut *tx, &scope, through).await?;
+  tx.commit().await?;
+  ```
+
+- **Why it is wrong:** between `begin()` and `commit()`/`rollback()`/`drop(tx)` the task holds one connection and awaits another from the same pool. With as many such tasks as the pool has connections, each waits for the others until the acquire timeout: Atlaniq's worker (pool 4, three jobs and a listener) stalled for 30 s at a time and its jobs died. A check could flag an awaited call that is given the pool `tx` came from (`&self.pool`, `&pool`, a clone of it) while `tx` is alive. Not findings: the pool used after the commit, and after `drop(tx)` in a branch (Atlaniq `Server/Harbor/src/services/console.rs` `withdraw`). A helper method that uses `self.pool` itself is the harder half, and may be best effort.
+- **Waived meanwhile:** nothing; both places are fixed in Atlaniq.
+- **Resolution (0.1.139):** a new check, `pool-in-transaction`, in the `audit` battery. It walks each fn in evaluation order and keeps the connections held at each point: from `begin()`, `acquire()`, `get()` or a fn of the tree returning a `Transaction`, until `commit()`, `rollback()`, `drop(tx)`, any other move or the end of the block, on the branch where that happens. A `given` row (0.90, gates) is an awaited call handed the pool the held connection came from, or made on it, through borrows, clones and `let` aliases. A `helper` row (0.50, does not gate) is an awaited call that reaches the pool inside, any number of calls deep, found by name and declared type. At `2254196` it reports `digest.rs:238` and `:241`, `lists.rs:598` and `:620`, and nothing else; `withdraw` is silent. Over 47 repositories it gives 15 `given` rows in 5 of them, all read by hand and all real, which is why they gate. Waive with `ok(pool-in-transaction/given)` or `/helper`. Not seen: a future stored and awaited later, a stream (`query.fetch(&pool)`), `Repo::new(&pool).load().await`, a transaction run by a closure, a spawned task waited for through its handle, helpers behind `dyn Trait` or a generic (`explain pool-in-transaction` lists them). Tests: `a_second_connection_is_reported_only_while_one_is_held`, `audit_gates_the_calls_given_the_pool`, `a_second_connection_can_be_waived_and_explained`.
+
+### 2026-12-23 #123 — enum-coverage: a match on an enum imported under an alias (`use …::subject::Key as S`) is counted as a site of any enum of the original name, whatever its path (perhaps the fix of #121 the other way round) — KeelRoad   [fixed in 0.1.139]
+
+- **Version:** unruster 0.1.138 (not run with 0.1.137; that the fix of #121 brought it is a guess from its resolution)
+- **Command:** `unruster audit --gating-only`, from `~/projects/KeelRoad` (main, a70fe1f8)
+- **Row:** `enum-coverage	Key	0.67	2/3	Email,Phone	Party	Server/Bosun/src/domain/privacy/mod.rs:114	Server::Bosun::domain::privacy::Key::from_proto` and `enum-coverage	Kind	0.50	1/2	Quote	Order	Server/Quay/src/landing.rs:307	Server::Quay::landing::PageBody`
+- **Code:**
+  ```rust
+  // privacy/mod.rs has its own `enum Key { Email, Phone, Party }`
+  use kr_proto::keelroad::privacy::v1::subject::Key as S; // Email, Phone, PartyId
+  match subject.and_then(|s| s.key.as_ref()) {
+      Some(S::Email(e)) => Key::email(e),
+      Some(S::Phone(p)) => phone(p).map(Key::Phone),
+      Some(S::PartyId(id)) => id_of(id).map(Key::Party),
+      None => Err(…),
+  }
+  ```
+  and in `Server/Quay/src/landing.rs`, `PageKind` (an alias of a generated `Kind` with `Block`, `Hero`, `Quote`, `Form`) against an unrelated two-variant `Kind { Order, Quote }`.
+- **Why it is wrong:** both matches are exhaustive over the generated enum the alias names, by its full path in another crate; the row measures them against a local enum that only shares the last segment, though the match names variants it does not have (`PartyId`, `Hero`). The alias's path, or a variant the candidate lacks, should rule the candidate out.
+- **Waived meanwhile:** `enum-coverage/Key::Party` above `privacy/mod.rs:114` and `enum-coverage/Kind::Order` above `landing.rs:307`, on KeelRoad's branch `keymoot-federation`
+- **Resolution (0.1.139):** the guess was right: 0.1.137 has neither row at a70fe1f8, and 0.1.138 adds both, with three more of the kind (`mkt_audience.rs:773`, `report/export.rs:346` and `:362`), because #121's fix turned the alias into the enum's original name and dropped its path. The enum-site collector (shared by `enum-coverage`, `parallel-matches`, `catch-all-arms` and `divergence`) now follows the alias's whole import path, through re-exports and facade crates, to a definition in the tree; when there is none, the match is no site of a local enum of that name. A definition that lacks a variant the match names is ruled out too, alias or not. #121's own case is unchanged. Limit: a dependency renamed in Cargo.toml (`package = "…"`) is not followed, so an import through it counts as outside the tree. KeelRoad's waivers above `privacy/mod.rs:114` and `landing.rs:307` turn orphaned. Test: `an_alias_of_an_enum_outside_the_tree_is_not_the_local_enum_of_its_name`.

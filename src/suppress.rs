@@ -691,6 +691,7 @@ pub const WAIVABLE_CHECKS: &[&str] = &[
     "near-clones",
     "panics",
     "pass-through",
+    "pool-in-transaction",
     "shutdown",
     "similar",
     "stringly",

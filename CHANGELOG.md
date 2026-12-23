@@ -3,6 +3,21 @@
 One line per user-visible change, newest release first. A fix for a field
 report names its entry in `FIELD_REPORTS.md`.
 
+## 0.1.139 — 2026-12-23
+
+- New check `pool-in-transaction`: a second pool connection awaited while a
+  transaction, or a connection from `acquire()`, of the same pool is still
+  held. A call given the pool, or made on it, is a `given` row and gates in
+  `audit`; a call that reaches the pool through a helper is a `helper` row,
+  a lead that does not gate. `explain pool-in-transaction` has the repair
+  and the limits (field report 2026-12-22 #122).
+- enum-coverage (and every enum-site scanner): a name imported under an
+  alias is followed along its whole import path, through re-exports. When
+  the path leads to no enum of the tree, the match is no longer scored
+  against a local enum of the same name; nor is any match that names a
+  variant the candidate lacks. A regression of 0.1.138 (field report
+  2026-12-23 #123).
+
 ## 0.1.138 — 2026-12-18
 
 - dead-code: `allow(dead_code)` / `expect(dead_code)` (or the `unused`

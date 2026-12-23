@@ -1517,6 +1517,7 @@ mod tests {
             predicate: false,
             rejecting: false,
             qualifier: None,
+            spelled: "E".into(),
         };
         let rich = mk(&["A", "B", "C", "D"]);
         let near = mk(&["A", "B", "C"]);

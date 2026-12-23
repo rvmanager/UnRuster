@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashSet};
 
 use syn::visit::{self, Visit};
 
-use crate::ast::{enum_variant_of_path, line_of, peel_expr, scope_visits, ScopeTracker};
+use crate::ast::{line_of, peel_expr, scope_visits, ScopeTracker};
 use crate::context::AnalysisCtx;
 use crate::emit::{row, site as site_cell};
 use crate::macro_scan::{macro_body, Body};
@@ -52,6 +52,19 @@ pub(crate) struct Site {
     /// site matches on, whatever bare `Edit` the file imports (FIELD_REPORTS
     /// 2026-12-09 #83).
     pub(crate) qualifier: Option<String>,
+    /// The name the site's paths give the enum: `Step`, or `S` under `use
+    /// a::Step as S`. It says which of the file's imports to read.
+    pub(crate) spelled: String,
+}
+
+/// The variants a site names through one spelling of the enum
+/// (`S` in `S::Email`, `subject::Key` in `subject::Key::Email`).
+#[derive(Debug)]
+struct Named {
+    prefix: String,
+    spelled: String,
+    qualifier: Option<String>,
+    variants: Vec<String>,
 }
 
 struct ParaVisitor<'a> {
@@ -79,8 +92,10 @@ struct ParaVisitor<'a> {
     /// [`use_aliases`].
     aliases: UseAliases,
     sites: Vec<Site>,
-    /// The qualifier of the variant paths read since the last site.
-    qualifier: std::cell::RefCell<Option<String>>,
+    /// One variant list per definition of the target.
+    sets: &'a [Vec<String>],
+    /// The variant paths read since the last site, by spelling.
+    named: std::cell::RefCell<Vec<Named>>,
 }
 
 impl<'a> ParaVisitor<'a> {
@@ -154,28 +169,71 @@ impl<'a> ParaVisitor<'a> {
         }
     }
 
-    /// If `p` is `<EnumName>::<Variant>` where `EnumName` matches the target
-    /// enum (last-segment rule) and `Variant` is one of its variants, return
-    /// the variant ident. Otherwise `None`.
+    /// If `p` is `<EnumName>::<Variant>` where `EnumName` is the target enum
+    /// (last-segment rule) or an alias of it, return the variant ident and note
+    /// it for [`Self::settle`]. A name the target does not have is returned too,
+    /// when it is written as a variant is: it is the evidence that the enum
+    /// matched on is another of the same name. `Key::DEFAULT` and `Key::new`,
+    /// an associated const and fn, say nothing.
     fn variant_from_path(&self, p: &syn::Path) -> Option<String> {
         let n = p.segments.len();
+        if n < 2 {
+            return None;
+        }
+        let spelled = p.segments[n - 2].ident.to_string();
         // `Step::Done` in a file where `Step` is another enum's alias is not
         // the target's `Done`; `S::Done` under `use …::Step as S` is.
-        let v = enum_variant_of_path(p, self.target_enum, self.variant_names, false)
-            .filter(|_| !(self.aliases.shadowed && n == 2))
-            .or_else(|| {
-                self.aliases
-                    .names
-                    .iter()
-                    .find_map(|a| enum_variant_of_path(p, a, self.variant_names, false))
-            })?;
-        if n >= 3 {
-            let q = p.segments[n - 3].ident.to_string();
-            if !matches!(q.as_str(), "self" | "super" | "crate" | "Self") {
-                self.qualifier.borrow_mut().get_or_insert(q);
-            }
+        let target = spelled == self.target_enum && !(self.aliases.shadowed && n == 2);
+        if !target && !self.aliases.names.contains(&spelled) {
+            return None;
+        }
+        let v = p.segments[n - 1].ident.to_string();
+        let camel = v.starts_with(char::is_uppercase) && v.contains(char::is_lowercase);
+        if !camel && !self.variant_names.contains(&v) {
+            return None;
+        }
+        let before: Vec<String> = p
+            .segments
+            .iter()
+            .take(n - 1)
+            .map(|s| s.ident.to_string())
+            .collect();
+        let prefix = before.join("::");
+        let mut named = self.named.borrow_mut();
+        match named.iter_mut().find(|g| g.prefix == prefix) {
+            Some(g) => g.variants.push(v.clone()),
+            None => named.push(Named {
+                qualifier: (n >= 3)
+                    .then(|| before[n - 3].clone())
+                    .filter(|q| !matches!(q.as_str(), "self" | "super" | "crate" | "Self")),
+                prefix,
+                spelled,
+                variants: vec![v.clone()],
+            }),
         }
         Some(v)
+    }
+
+    /// End a site: keep of `variants` those of the target enum, and say how
+    /// the site spells it. One spelling names one enum, so when no definition
+    /// of the target has every variant written after `S::`, `S` is another
+    /// enum of that name, one this tree does not hold (generated code), and
+    /// none of its variants count (FIELD_REPORTS 2026-12-23 #123).
+    fn settle(&self, variants: &mut Vec<String>) -> Option<(String, Option<String>)> {
+        let mut named = self.named.take();
+        named.retain(|g| {
+            self.sets
+                .iter()
+                .any(|set| g.variants.iter().all(|v| set.contains(v)))
+        });
+        variants.retain(|v| named.iter().any(|g| g.variants.contains(v)));
+        variants.sort();
+        variants.dedup();
+        if variants.is_empty() {
+            return None;
+        }
+        let qualifier = named.iter().find_map(|g| g.qualifier.clone());
+        named.into_iter().next().map(|g| (g.spelled, qualifier))
     }
 
     /// Pull the target-enum variant ident out of an `==` operand expression.
@@ -222,7 +280,7 @@ impl<'a> ParaVisitor<'a> {
     /// shorter ones are a single guard, not a dispatch. Records every absorbed
     /// else-if span so the chain is reported once, from its head.
     fn collect_if_chain(&mut self, head: &syn::ExprIf) -> Option<Site> {
-        self.qualifier.borrow_mut().take();
+        self.named.take();
         let (scrut_expr, first) = self.eq_arm(&head.cond)?;
         let scrutinee = peel_expr(scrut_expr);
         let mut variants: Vec<String> = vec![first];
@@ -263,6 +321,10 @@ impl<'a> ParaVisitor<'a> {
         for k in consumed {
             self.consumed_if_spans.insert(k);
         }
+        let (spelled, qualifier) = self.settle(&mut variants)?;
+        if variants.len() < 2 {
+            return None;
+        }
 
         // A catch-all that routes through a method call on the scrutinee is
         // structurally safe (a new variant must implement the trait method) —
@@ -271,7 +333,6 @@ impl<'a> ParaVisitor<'a> {
             .map(|b| arm_routes_through_scrutinee(b, scrutinee))
             .unwrap_or(false);
 
-        variants.sort();
         Some(Site {
             file: self.file.to_string(),
             line: line_of(&head.if_token),
@@ -283,7 +344,8 @@ impl<'a> ParaVisitor<'a> {
             trait_routed,
             predicate: false,
             rejecting: false,
-            qualifier: self.qualifier.borrow_mut().take(),
+            qualifier,
+            spelled,
         })
     }
 
@@ -471,7 +533,7 @@ fn rejection_names(pat: &syn::Pat, scrutinee: &syn::Expr) -> HashSet<String> {
 }
 
 /// Every identifier in `ts`, groups included.
-fn token_idents(ts: proc_macro2::TokenStream, out: &mut HashSet<String>) {
+pub(crate) fn token_idents(ts: proc_macro2::TokenStream, out: &mut HashSet<String>) {
     for tt in ts {
         match tt {
             proc_macro2::TokenTree::Ident(i) => {
@@ -523,7 +585,7 @@ impl<'ast, 'a> Visit<'ast> for ParaVisitor<'a> {
         let mut wildcard = false;
         let mut trait_routed = false;
         let mut rejecting = false;
-        self.qualifier.borrow_mut().take();
+        self.named.take();
         for arm in &e.arms {
             let pat = crate::ast::arm_pat(arm);
             for v in self.variant_in_pattern(pat) {
@@ -548,8 +610,7 @@ impl<'ast, 'a> Visit<'ast> for ParaVisitor<'a> {
                 }
             }
         }
-        if !variants.is_empty() {
-            variants.sort();
+        if let Some((spelled, qualifier)) = self.settle(&mut variants) {
             self.sites.push(Site {
                 file: self.file.to_string(),
                 line: line_of(&e.match_token),
@@ -561,7 +622,8 @@ impl<'ast, 'a> Visit<'ast> for ParaVisitor<'a> {
                 trait_routed,
                 predicate: false,
                 rejecting,
-                qualifier: self.qualifier.borrow_mut().take(),
+                qualifier,
+                spelled,
             });
         }
         visit::visit_expr_match(self, e);
@@ -586,11 +648,9 @@ impl<'ast, 'a> Visit<'ast> for ParaVisitor<'a> {
             // pattern is a silent-misclassify just like `match { .. => _ }`.
             if let Body::Matches { pat, .. } = macro_body(m) {
                 let guarded = crate::macro_scan::matches_has_guard(m);
-                self.qualifier.borrow_mut().take();
+                self.named.take();
                 let mut variants = self.variant_in_pattern(&pat);
-                if !variants.is_empty() {
-                    variants.sort();
-                    variants.dedup();
+                if let Some((spelled, qualifier)) = self.settle(&mut variants) {
                     let predicate = variants.len() == 1
                         && (guarded
                             || self
@@ -608,7 +668,8 @@ impl<'ast, 'a> Visit<'ast> for ParaVisitor<'a> {
                         trait_routed: false,
                         predicate,
                         rejecting: false,
-                        qualifier: self.qualifier.borrow_mut().take(),
+                        qualifier,
+                        spelled,
                     });
                 }
             }
@@ -682,76 +743,211 @@ enum ImportRoot {
     Extern(String),
 }
 
-/// The root of the `use` that brings `name` into `f`, if one does. A
-/// rename (`use a::Value as V`) is keyed on what the file calls it.
-fn import_root(f: &ParsedFile, name: &str) -> Option<ImportRoot> {
-    fn walk(t: &syn::UseTree, root: Option<&str>, name: &str) -> Option<String> {
-        match t {
-            syn::UseTree::Path(p) => {
-                let seg = p.ident.to_string();
-                walk(&p.tree, Some(root.unwrap_or(&seg)), name)
-            }
-            syn::UseTree::Name(n) if n.ident == name => root.map(str::to_string),
-            // `use a::Effect as Step` brings `Effect` from `a`, under another name.
-            syn::UseTree::Rename(r) if r.rename == name || r.ident == name => {
-                root.map(str::to_string)
-            }
-            syn::UseTree::Group(g) => g.items.iter().find_map(|t| walk(t, root, name)),
-            _ => None,
-        }
+/// One declaration of an enum, with what tells it from another of its name.
+struct Def<'a> {
+    /// The directory of the crate it is in ([`crate::concepts::crate_of`]).
+    dir: String,
+    /// That crate's package name, as a path spells it.
+    package: Option<String>,
+    generated: bool,
+    variants: &'a Vec<String>,
+    /// The module it is declared in, last segment: its inline `mod`, or else
+    /// the file's own module.
+    module: Option<String>,
+}
+
+fn defs_of<'a>(files: &'a [ParsedFile], enum_name: &str) -> Vec<Def<'a>> {
+    files
+        .iter()
+        .flat_map(|f| {
+            f.enums()
+                .iter()
+                .filter(|e| e.name == enum_name)
+                .map(|e| Def {
+                    module: e.inline_mods.last().cloned().or_else(|| last_module(f)),
+                    dir: crate::concepts::crate_of(&display_path(&f.path)),
+                    package: package_of(f),
+                    generated: f.is_generated(),
+                    variants: &e.variants,
+                })
+        })
+        .collect()
+}
+
+fn last_module(f: &ParsedFile) -> Option<String> {
+    f.module.rsplit("::").next().map(|m| m.replace('-', "_"))
+}
+
+fn package_of(f: &ParsedFile) -> Option<String> {
+    crate::parse::crate_name_of(&f.path).map(|n| n.replace('-', "_"))
+}
+
+/// Is the crate at `dir`, of package `package`, the one a path calls `want`?
+/// `use fleetpicket_state::Level` names the package `fleetpicket-state`,
+/// which may live in `crates/state`: the package name decides, the directory
+/// only when no manifest names one.
+fn crate_is(dir: &str, package: Option<&str>, want: &str) -> bool {
+    match package {
+        Some(p) => p == want,
+        None => std::path::Path::new(dir)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.replace('-', "_") == want),
     }
-    struct V<'n>(&'n str, Option<String>);
-    impl<'ast> Visit<'ast> for V<'_> {
-        fn visit_item_use(&mut self, u: &'ast syn::ItemUse) {
-            if self.1.is_none() {
-                self.1 = walk(&u.tree, None, self.0);
-            }
-        }
+}
+
+/// Where one `use` says an enum comes from.
+struct Origin {
+    root: ImportRoot,
+    /// The module the path ends in: `subject` in `kr_proto::v1::subject::Key`.
+    /// `None` when it is the crate's root or a bare `self`/`super`.
+    module: Option<String>,
+}
+
+/// What `f`'s `use` lines say about `spelled`, its name for the enum `target`.
+/// Empty when none brings it in, and when the file declares an enum of that
+/// name itself: a `use` in some fn body does not speak for the rest of it.
+fn origins(f: &ParsedFile, target: &str, spelled: &str) -> Vec<Origin> {
+    if f.enums().iter().any(|e| e.name == spelled) {
+        return Vec::new();
     }
-    let mut v = V(name, None);
-    v.visit_file(&f.ast);
-    let root = v.1?;
-    Some(match root.as_str() {
-        "crate" | "self" | "super" => ImportRoot::Own,
-        _ => ImportRoot::Extern(root),
+    f.uses()
+        .iter()
+        .filter(|u| u.binds == spelled && u.item == target)
+        .flat_map(|u| match u.path.as_slice() {
+            // `use Level as L;` renames what the file calls `Level` already.
+            [] if spelled != target => origins(f, target, target),
+            [] => Vec::new(),
+            path => vec![origin_of(f, path)],
+        })
+        .collect()
+}
+
+fn origin_of(f: &ParsedFile, path: &[String]) -> Origin {
+    let mut path = path.to_vec();
+    let own = |s: &str| matches!(s, "crate" | "self" | "super");
+    // `use kr_proto::mkt::v1::segment_condition;` and then `use
+    // segment_condition::Value as V;`: the first segment is an import itself.
+    for _ in 0..4 {
+        let Some(via) = path.first().filter(|s| !own(s)).and_then(|first| {
+            f.uses()
+                .iter()
+                .find(|u| u.binds == *first && u.path.first().is_some_and(|p| p != first))
+        }) else {
+            break;
+        };
+        let mut full = via.path.clone();
+        full.push(via.item.clone());
+        full.extend(path.drain(1..));
+        path = full;
+    }
+    let root = match path.first() {
+        Some(s) if !own(s) && !declares_mod(f, s) => ImportRoot::Extern(s.clone()),
+        _ => ImportRoot::Own,
+    };
+    let module = match (&root, path.as_slice()) {
+        (ImportRoot::Extern(_), [_]) => None,
+        (_, [.., last]) => Some(last.clone()).filter(|s| !own(s)),
+        _ => None,
+    };
+    Origin { root, module }
+}
+
+fn declares_mod(f: &ParsedFile, name: &str) -> bool {
+    f.ast
+        .items
+        .iter()
+        .any(|i| matches!(i, syn::Item::Mod(m) if m.ident == name))
+}
+
+/// Can the `use` behind `o`, written in `f`, bring in the enum `d`? It can
+/// when `d` is declared in the module of the crate the path names, or when
+/// that module (for another crate, any of its modules) imports the name or a
+/// glob, which may pass `d` on. It cannot otherwise: a path into a generated
+/// module, whose file is not in the tree, names an enum this tree does not
+/// hold, whatever local enum shares its name (FIELD_REPORTS 2026-12-23 #123).
+fn may_bring(files: &[ParsedFile], f: &ParsedFile, target: &str, o: &Origin, d: &Def) -> bool {
+    let own = crate::concepts::crate_of(&display_path(&f.path));
+    let same_crate = |dir: &str, package: Option<&str>| match &o.root {
+        ImportRoot::Own => dir == own,
+        ImportRoot::Extern(c) => crate_is(dir, package, c),
+    };
+    let here = same_crate(&d.dir, d.package.as_deref());
+    if here && (o.module.is_none() || o.module == d.module) {
+        return true;
+    }
+    files.iter().any(|g| {
+        let dir = crate::concepts::crate_of(&display_path(&g.path));
+        same_crate(&dir, package_of(g).as_deref())
+            && (!here
+                || last_module(g) == o.module
+                || o.module.as_deref().is_some_and(|m| declares_inline(g, m)))
+            && g.uses().iter().any(|u| {
+                (u.is_glob() || u.item == target)
+                    && (here
+                        || ((u.public || matches!(o.root, ImportRoot::Own))
+                            && passes_on(&origin_of(g, &u.path).root)))
+            })
     })
 }
 
-/// What a file's `use … as …` lines do to an enum's name.
+/// A `use` of another crate, which may re-export that crate's items. The
+/// standard library's are none of this tree's.
+fn passes_on(root: &ImportRoot) -> bool {
+    matches!(root, ImportRoot::Extern(c) if !matches!(c.as_str(), "std" | "core" | "alloc"))
+}
+
+fn declares_inline(f: &ParsedFile, name: &str) -> bool {
+    struct V<'n>(&'n str, bool);
+    impl<'ast> Visit<'ast> for V<'_> {
+        fn visit_item_mod(&mut self, m: &'ast syn::ItemMod) {
+            self.1 |= m.content.is_some() && m.ident == self.0;
+            visit::visit_item_mod(self, m);
+        }
+    }
+    let mut v = V(name, false);
+    v.visit_file(&f.ast);
+    v.1
+}
+
+/// What a file's `use` lines do to an enum's name.
 #[derive(Debug, Default)]
 struct UseAliases {
     /// The names the file imports the enum under: `S` for `use a::Step as S`.
     names: Vec<String>,
-    /// The file imports another item under the enum's name (`use pgv_txn::
-    /// Effect as Step`), so a bare `Step::Done` there is that item's variant.
+    /// The enum's own name is another item's in this file, so a bare
+    /// `Step::Done` there is that item's variant: another item is imported
+    /// under it (`use pgv_txn::Effect as Step`), or an enum of the same name
+    /// from a place none of the target's declarations is in.
     shadowed: bool,
 }
 
-/// Read `f`'s `use` lines for renames to or from `name`: a match on an
-/// alias is a match on the enum it names, and a match on a name some other
-/// item was renamed to is not a match on the enum of that name
-/// (FIELD_REPORTS 2026-12-18 #121).
-fn use_aliases(f: &ParsedFile, name: &str) -> UseAliases {
-    fn walk(t: &syn::UseTree, name: &str, out: &mut UseAliases) {
-        match t {
-            syn::UseTree::Path(p) => walk(&p.tree, name, out),
-            syn::UseTree::Rename(r) if r.ident == name && r.rename != name && r.rename != "_" => {
-                out.names.push(r.rename.to_string());
-            }
-            syn::UseTree::Rename(r) if r.rename == name && r.ident != name => out.shadowed = true,
-            syn::UseTree::Group(g) => g.items.iter().for_each(|t| walk(t, name, out)),
-            _ => {}
-        }
+/// Read `f`'s `use` lines for what they make of `name`: a match on an alias
+/// is a match on the enum it names, and a match on a name some other item
+/// goes by is not a match on the enum of that name (FIELD_REPORTS 2026-12-18
+/// #121). An alias or import whose path rules out every one of `defs` is of
+/// another enum (2026-12-23 #123).
+fn use_aliases(files: &[ParsedFile], f: &ParsedFile, name: &str, defs: &[Def]) -> UseAliases {
+    let elsewhere = |spelled: &str| {
+        let from = origins(f, name, spelled);
+        !from.is_empty()
+            && !from
+                .iter()
+                .any(|o| defs.iter().any(|d| may_bring(files, f, name, o, d)))
+    };
+    let mut names: Vec<String> = f
+        .uses()
+        .iter()
+        .filter(|u| u.item == name && u.binds != name && u.binds != "_")
+        .map(|u| u.binds.clone())
+        .collect();
+    names.sort();
+    names.dedup();
+    names.retain(|s| !elsewhere(s));
+    UseAliases {
+        names,
+        shadowed: elsewhere(name) || f.uses().iter().any(|u| u.binds == name && u.item != name),
     }
-    struct V<'n>(&'n str, UseAliases);
-    impl<'ast> Visit<'ast> for V<'_> {
-        fn visit_item_use(&mut self, u: &'ast syn::ItemUse) {
-            walk(&u.tree, self.0, &mut self.1);
-        }
-    }
-    let mut v = V(name, UseAliases::default());
-    v.visit_file(&f.ast);
-    v.1
 }
 
 /// The definition one site dispatches on, when two crates define an enum of
@@ -777,37 +973,8 @@ pub(crate) fn definition_at(
     site: &Site,
 ) -> Option<Vec<String>> {
     let (site_file, covered) = (site.file.as_str(), site.variants.as_slice());
-    struct Def<'a> {
-        dir: String,
-        package: Option<String>,
-        generated: bool,
-        variants: &'a Vec<String>,
-        /// The module it is declared in, last segment: its inline `mod`, or
-        /// else the file's own module.
-        module: Option<String>,
-    }
-    let defs: Vec<Def> = files
-        .iter()
-        .flat_map(|f| {
-            let dir = crate::concepts::crate_of(&display_path(&f.path));
-            f.enums()
-                .iter()
-                .filter(|e| e.name == enum_name)
-                .filter(|e| covered.iter().all(|c| e.variants.contains(c)))
-                .map(|e| Def {
-                    module: e
-                        .inline_mods
-                        .last()
-                        .cloned()
-                        .or_else(|| f.module.rsplit("::").next().map(|m| m.replace('-', "_"))),
-                    dir: dir.clone(),
-                    package: crate::parse::crate_name_of(&f.path).map(|n| n.replace('-', "_")),
-                    generated: f.is_generated(),
-                    variants: &e.variants,
-                })
-                .collect::<Vec<_>>()
-        })
-        .collect();
+    let mut defs = defs_of(files, enum_name);
+    defs.retain(|d| covered.iter().all(|c| d.variants.contains(c)));
     // `edit_request::Edit::A` names the module its `Edit` is declared in:
     // only a definition there can be the one matched. With none in sight
     // (prost's code, generated into `OUT_DIR`), the site cannot be scored
@@ -820,29 +987,23 @@ pub(crate) fn definition_at(
                 .map_or_else(|| covered.to_vec(), |d| d.variants.clone()),
         );
     }
+    let file = files.iter().find(|f| display_path(&f.path) == site_file);
+    let from = file.map_or_else(Vec::new, |f| origins(f, enum_name, &site.spelled));
+    if let Some(f) = file.filter(|_| !from.is_empty()) {
+        defs.retain(|d| from.iter().any(|o| may_bring(files, f, enum_name, o, d)));
+    }
     let crates: HashSet<&str> = defs.iter().map(|d| d.dir.as_str()).collect();
     if crates.len() < 2 {
-        return definition_for(sets, covered).cloned();
+        return match defs.iter().min_by_key(|d| d.variants.len()) {
+            Some(d) => Some(d.variants.clone()),
+            None => definition_for(sets, covered).cloned(),
+        };
     }
     let own = crate::concepts::crate_of(site_file);
-    let root = files
-        .iter()
-        .find(|f| display_path(&f.path) == site_file)
-        .and_then(|f| import_root(f, enum_name));
-    // `use fleetpicket_state::Level` names the package `fleetpicket-state`,
-    // which may live in `crates/state`: the package name decides, the
-    // directory only when no manifest names one.
-    let named = |d: &Def, want: &str| match &d.package {
-        Some(p) => p == want,
-        None => std::path::Path::new(&d.dir)
-            .file_name()
-            .and_then(|n| n.to_str())
-            .is_some_and(|n| n.replace('-', "_") == want),
-    };
     let resolved: Vec<&Def> = defs
         .iter()
-        .filter(|d| match &root {
-            Some(ImportRoot::Extern(c)) => named(d, c),
+        .filter(|d| match from.first().map(|o| &o.root) {
+            Some(ImportRoot::Extern(c)) => crate_is(&d.dir, d.package.as_deref(), c),
             Some(ImportRoot::Own) | None => d.dir == own,
         })
         .collect();
@@ -867,6 +1028,8 @@ pub(crate) fn collect_sites(
     spans: bool,
 ) -> Vec<Site> {
     let mut all_sites: Vec<Site> = Vec::new();
+    let sets = variant_sets_of(files, enum_name);
+    let defs = defs_of(files, enum_name);
     let helpers = std::cell::OnceCell::new();
     for f in files {
         // Every site this visitor records names the enum — `enum_variant_of_path`
@@ -887,9 +1050,10 @@ pub(crate) fn collect_sites(
             whole_body: whole_body_matches(&f.ast),
             helpers: &helpers,
             all_files: files,
-            aliases: use_aliases(f, enum_name),
+            aliases: use_aliases(files, f, enum_name, &defs),
             sites: Vec::new(),
-            qualifier: std::cell::RefCell::new(None),
+            sets: &sets,
+            named: std::cell::RefCell::new(Vec::new()),
         };
         v.visit_file(&f.ast);
         all_sites.extend(v.sites);

@@ -29,8 +29,8 @@ use crate::metrics::SortKey;
 use crate::parse::ParsedFile;
 use crate::{
     arith_drift, casts, concepts, conversion_pairs, crate_versions, dead_code, doc_drift,
-    error_swallows, metrics, near_clones, panics, parallel_matches, pass_through, shutdown,
-    stringly, uuid_not_v7, validation, vocabulary,
+    error_swallows, metrics, near_clones, panics, parallel_matches, pass_through, pool_tx,
+    shutdown, stringly, uuid_not_v7, validation, vocabulary,
 };
 
 /// Cyclomatic-complexity threshold above which a fn counts as an audit
@@ -121,6 +121,7 @@ pub const CHECKS: &[&str] = &[
     "error-swallows",
     "panics",
     "shutdown",
+    "pool-in-transaction",
     "clones",
     "near-clones",
     "concepts",
@@ -246,6 +247,7 @@ fn tier_floor(check: &str) -> f64 {
         "error-swallows" => crate::error_swallows::GATING_SCORE,
         "panics" => crate::panics::GATING_SCORE,
         "shutdown" => crate::shutdown::GATING_SCORE,
+        "pool-in-transaction" => crate::pool_tx::GATING_SCORE,
         "clones" => crate::clones::GATING_SCORE,
         "near-clones" => crate::near_clones::GATING_SCORE,
         "concepts" => crate::concepts::GATING_SCORE,
@@ -472,7 +474,7 @@ pub fn run_silent_battery(
     // `sel` is honoured here as well as in `run`. It has to be: this is the
     // baseline half of `--since`, and a baseline that ran a check the current
     // run skipped reports every one of that check's findings as `gone`.
-    let checks: [(&str, &dyn Fn() -> anyhow::Result<usize>); 24] = [
+    let checks: [(&str, &dyn Fn() -> anyhow::Result<usize>); 25] = [
         ("divergence", &|| {
             divergence::run(ctx, None, cfg.divergence_min_score)
         }),
@@ -537,6 +539,7 @@ pub fn run_silent_battery(
         ("shutdown", &|| {
             shutdown::run(ctx, shutdown::AUDIT_MIN_SCORE)
         }),
+        ("pool-in-transaction", &|| pool_tx::run(ctx, 0.0)),
         ("casts", &|| {
             casts::run(ctx, cfg.cast_classes, None, false, cfg.include_unsafe_ptr)
         }),
@@ -1031,6 +1034,19 @@ pub fn run(
         Gate::Tiered,
         Some(20),
         &mut || shutdown::run_counted(ctx, shutdown::AUDIT_MIN_SCORE),
+    )?;
+    section(
+        &format!(
+            "[high] pool-in-transaction — a second pool connection awaited while a \
+             transaction is open; gating at score >= {:.2} (explain: pool-in-transaction)",
+            pool_tx::GATING_SCORE
+        ),
+        "pool-in-transaction",
+        // Tiered: a call handed the pool itself is read off the source. A
+        // helper that reaches the pool on its own is found by name, a lead.
+        Gate::Tiered,
+        Some(20),
+        &mut || pool_tx::run_counted(ctx, 0.0),
     )?;
     section(
         &format!(
